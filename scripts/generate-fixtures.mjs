@@ -1,0 +1,210 @@
+// Generates the canonical mock fixtures in api/fixtures from a fixed seed and a fixed "now",
+// so the output is identical on every run. The Helix Console mock (dev:mock) and the
+// contract tests both read these files.
+//
+//   node scripts/generate-fixtures.mjs
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'api', 'fixtures');
+const NOW = Date.parse('2026-12-08T10:05:00Z');
+const HEARTBEAT_S = 15;
+const LEASE_S = 60;
+const RUN_RETENTION_DAYS = 10;
+const GiB = 1024 ** 3;
+
+// Small deterministic PRNG (mulberry32).
+let seed = 0x7a11;
+const rnd = () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = seed;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
+const int = (lo, hi) => lo + Math.floor(rnd() * (hi - lo + 1));
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+const hex = (n) => Array.from({ length: n }, () => Math.floor(rnd() * 16).toString(16)).join('');
+
+// One worker per state, plus a legacy 9.x worker registered through <masters>.
+const specs = [
+  { id: 'carte-worker-7f9c', name: 'worker-01', state: 'ONLINE', cores: 8, heap: 8, slots: 4, labels: { region: 'eu-west', tier: 'heavy' }, beatAgo: 6, inUse: 3 },
+  { id: 'carte-worker-21ab', name: 'worker-02', state: 'DRAINING', cores: 8, heap: 8, slots: 4, labels: { region: 'eu-west', tier: 'heavy' }, beatAgo: 9, inUse: 1 },
+  { id: 'carte-worker-5d03', name: 'worker-03', state: 'STALE', cores: 4, heap: 4, slots: 2, labels: { region: 'us-east', tier: 'light' }, beatAgo: 52, inUse: 2 },
+  { id: 'carte-worker-90e1', name: 'worker-04', state: 'OFFLINE', cores: 4, heap: 4, slots: 2, labels: { region: 'us-east', tier: 'light' }, beatAgo: 3 * 3600, inUse: 0 },
+  { id: 'carte-worker-c4d7', name: 'worker-05', state: 'PENDING', cores: 16, heap: 16, slots: 8, labels: { region: 'eu-west', tier: 'gpu' }, beatAgo: null, inUse: 0 },
+  { id: 'carte-worker-0b6e', name: 'worker-06', state: 'DEREGISTERED', cores: 8, heap: 8, slots: 4, labels: { region: 'us-east', tier: 'heavy' }, beatAgo: 26 * 3600, inUse: 0 },
+  { id: 'legacy-etl-box', name: 'etl-box (9.4)', state: 'ONLINE', cores: 4, heap: 6, slots: 2, labels: {}, beatAgo: null, inUse: 0, legacy: true },
+];
+
+const JOBS = ['load_dw', 'nightly_customer_sync', 'refresh_marts', 'archive_logs', 'billing_close'];
+const TRANS = ['stg_orders', 'dim_customer', 'fact_sales', 'clean_addresses', 'import_ledger', 'score_leads'];
+const ERRORS = [
+  'Unexpected error during transformation metadata load',
+  'Couldn\'t open database connection [dw_postgres]: Connection refused',
+  'Table input - ERROR: relation "staging.orders_raw" does not exist',
+  'Out of memory: Java heap space',
+];
+
+const workers = specs.map((s) => {
+  const startedAt = NOW - int(2, 40) * 3600_000;
+  const lastBeat = s.beatAgo == null ? null : NOW - s.beatAgo * 1000;
+  const live = ['ONLINE', 'DRAINING', 'STALE'].includes(s.state) && !s.legacy;
+  const heapMax = s.heap * GiB;
+  return {
+    workerId: s.id,
+    name: s.name,
+    advertisedUrl: s.legacy ? 'http://etl-box.corp.local:8081' : `https://${s.name}.internal:8081`,
+    state: s.state,
+    legacy: !!s.legacy,
+    pdiVersion: s.legacy ? '9.4.0.0-343' : '10.1.0.2-301',
+    ...(s.legacy ? {} : { javaVersion: '21.0.5', os: 'Linux 6.6 amd64' }),
+    cpuCores: s.cores,
+    maxHeapBytes: heapMax,
+    slots: s.slots,
+    labels: s.labels,
+    startedAt: iso(startedAt),
+    registeredAt: iso(startedAt + 4000),
+    lastHeartbeatAt: lastBeat == null ? null : iso(lastBeat),
+    leaseExpiresAt: lastBeat == null || ['OFFLINE', 'DEREGISTERED'].includes(s.state) ? null : iso(lastBeat + LEASE_S * 1000),
+    heartbeatSeconds: HEARTBEAT_S,
+    snapshot: live
+      ? {
+          at: iso(lastBeat),
+          metrics: {
+            heapUsedBytes: Math.round(heapMax * (0.25 + rnd() * 0.5)),
+            heapMaxBytes: heapMax,
+            cpuProcessMillis: int(1_000_000, 9_000_000),
+            loadAverage: +(s.inUse * 0.7 + rnd()).toFixed(2),
+            threadCount: int(90, 220),
+            uptimeMs: lastBeat - startedAt,
+            slotsInUse: s.inUse,
+          },
+          runningCount: s.inUse,
+        }
+      : null,
+  };
+});
+
+// 200 runs over the retention window, newest first. Running runs line up with slotsInUse.
+const runs = [];
+for (const w of workers) {
+  for (let i = 0; i < (w.snapshot?.runningCount ?? 0); i++) {
+    const kind = rnd() < 0.5 ? 'job' : 'trans';
+    const startedAt = NOW - int(30, 1800) * 1000;
+    runs.push({
+      workerId: w.workerId, workerName: w.name, carteId: `${hex(8)}-${hex(4)}-${hex(4)}`,
+      trayJobId: rnd() < 0.7 ? `q-${int(88000, 88999)}` : null,
+      kind, name: pick(kind === 'job' ? JOBS : TRANS), state: 'running', status: 'Running',
+      error: null, startedAt: iso(startedAt), endedAt: null, durationMs: null,
+    });
+  }
+}
+const historical = workers.filter((w) => w.state !== 'PENDING');
+while (runs.length < 200) {
+  const w = pick(historical);
+  const kind = rnd() < 0.4 ? 'job' : 'trans';
+  const startedAt = NOW - int(5 * 60, RUN_RETENTION_DAYS * 86400 - 3600) * 1000;
+  const durationMs = int(4, 3600) * 1000;
+  const roll = rnd();
+  const [state, status] =
+    roll < 0.8 ? ['finished', 'Finished'] : roll < 0.93 ? ['failed', 'Finished (with errors)'] : ['stopped', 'Stopped'];
+  runs.push({
+    workerId: w.workerId, workerName: w.name, carteId: `${hex(8)}-${hex(4)}-${hex(4)}`,
+    trayJobId: w.legacy || rnd() < 0.25 ? null : `q-${int(80000, 88999)}`,
+    kind, name: pick(kind === 'job' ? JOBS : TRANS), state, status,
+    error: state === 'failed' ? pick(ERRORS) : null,
+    startedAt: iso(startedAt), endedAt: iso(startedAt + durationMs), durationMs,
+  });
+}
+runs.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+
+// Environment totals derived from the workers and runs above.
+const count = (st) => workers.filter((w) => w.state === st).length;
+const serving = workers.filter((w) => ['ONLINE', 'DRAINING'].includes(w.state));
+const beatAges = workers
+  .filter((w) => ['ONLINE', 'DRAINING', 'STALE'].includes(w.state) && w.lastHeartbeatAt)
+  .map((w) => Math.round((NOW - Date.parse(w.lastHeartbeatAt)) / 1000));
+const last24h = runs.filter((r) => Date.parse(r.startedAt) >= NOW - 86400_000);
+const environment = {
+  at: iso(NOW),
+  workers: Object.fromEntries(['PENDING', 'ONLINE', 'DRAINING', 'STALE', 'OFFLINE', 'DEREGISTERED'].map((s) => [s, count(s)])),
+  slots: {
+    inUse: serving.reduce((n, w) => n + (w.snapshot?.metrics.slotsInUse ?? 0), 0),
+    total: serving.reduce((n, w) => n + w.slots, 0),
+  },
+  queueDepth: 7,
+  runs24h: { total: last24h.length, failed: last24h.filter((r) => r.state === 'failed').length },
+  oldestHeartbeatAgeSeconds: beatAges.length ? Math.max(...beatAges) : null,
+  approvalRequired: true,
+};
+
+// State history per worker, newest first.
+const eventsFor = (w) => {
+  const reg = Date.parse(w.registeredAt);
+  const ev = [{ at: w.registeredAt, fromState: null, toState: environment.approvalRequired && w.state === 'PENDING' ? 'PENDING' : 'ONLINE', reason: 'registered', actor: 'worker' }];
+  const beat = w.lastHeartbeatAt ? Date.parse(w.lastHeartbeatAt) : reg;
+  if (w.state === 'DRAINING') ev.push({ at: iso(NOW - 600_000), fromState: 'ONLINE', toState: 'DRAINING', reason: 'drained by admin', actor: 'admin' });
+  if (w.state === 'STALE' || w.state === 'OFFLINE') ev.push({ at: iso(beat + 3 * HEARTBEAT_S * 1000), fromState: 'ONLINE', toState: 'STALE', reason: 'missed 3 heartbeats', actor: 'reaper' });
+  if (w.state === 'OFFLINE') ev.push({ at: iso(beat + LEASE_S * 1000), fromState: 'STALE', toState: 'OFFLINE', reason: 'lease expired', actor: 'reaper' });
+  if (w.state === 'DEREGISTERED') ev.push({ at: iso(beat + 2000), fromState: 'ONLINE', toState: 'DEREGISTERED', reason: 'clean shutdown', actor: 'worker' });
+  return ev.reverse();
+};
+
+// 24 h of 1-minute metric buckets for the main ONLINE worker.
+const main = workers[0];
+const points = [];
+let load = 1.5, heap = 0.4, slotsUsed = 2;
+for (let t = NOW - 86400_000; t < NOW; t += 60_000) {
+  load = Math.max(0.05, Math.min(main.cpuCores, load + (rnd() - 0.5) * 0.6));
+  heap = Math.max(0.15, Math.min(0.95, heap + (rnd() - 0.5) * 0.04));
+  if (rnd() < 0.08) slotsUsed = int(0, main.slots);
+  points.push({
+    at: iso(t),
+    cpuLoadAvg: +load.toFixed(2), cpuLoadMax: +(load + rnd() * 0.8).toFixed(2),
+    heapUsedAvg: Math.round(main.maxHeapBytes * heap), heapUsedMax: Math.round(main.maxHeapBytes * Math.min(1, heap + 0.05)),
+    slotsInUseAvg: slotsUsed, slotsInUseMax: slotsUsed,
+    threadsAvg: 120 + slotsUsed * 18, threadsMax: 130 + slotsUsed * 20,
+  });
+}
+
+// Example request and response bodies for the worker endpoints.
+const registration = {
+  workerId: main.workerId, name: main.name, advertisedUrl: main.advertisedUrl, pdiVersion: main.pdiVersion,
+  javaVersion: main.javaVersion, os: main.os, cpuCores: main.cpuCores, maxHeapBytes: main.maxHeapBytes,
+  slots: main.slots, labels: main.labels, startedAt: main.startedAt,
+};
+const heartbeat = {
+  seq: 412, at: main.lastHeartbeatAt, metrics: main.snapshot.metrics,
+  runs: runs.filter((r) => r.workerId === main.workerId).slice(0, 3).map((r) => ({
+    carteId: r.carteId, kind: r.kind, name: r.name, status: r.status,
+    ...(r.error ? { error: r.error } : {}),
+    ...(r.startedAt ? { startedAt: r.startedAt } : {}),
+    ...(r.endedAt ? { endedAt: r.endedAt } : {}),
+    ...(r.trayJobId ? { trayJobId: r.trayJobId } : {}),
+  })),
+};
+
+const files = {
+  'environment.json': environment,
+  'workers.json': { workers: [...workers].sort((a, b) => a.name.localeCompare(b.name)) },
+  'worker-detail.json': { ...main, events: eventsFor(main) },
+  'worker-details.json': Object.fromEntries(workers.map((w) => [w.workerId, { ...w, events: eventsFor(w) }])),
+  'runs.json': { runs, nextCursor: null },
+  'metrics.json': { workerId: main.workerId, step: '1m', points },
+  'registration.json': registration,
+  'lease.json': { workerId: main.workerId, workerState: 'ONLINE', leaseSeconds: LEASE_S, heartbeatSeconds: HEARTBEAT_S },
+  'lease-pending.json': { workerId: workers[4].workerId, workerState: 'PENDING', leaseSeconds: LEASE_S, heartbeatSeconds: HEARTBEAT_S },
+  'heartbeat.json': heartbeat,
+  'heartbeat-ack.json': { workerState: 'ONLINE', desiredState: 'ONLINE', leaseSeconds: LEASE_S, heartbeatSeconds: HEARTBEAT_S, acceptedSeq: 412 },
+  'heartbeat-ack-drain.json': { workerState: 'DRAINING', desiredState: 'DRAINING', leaseSeconds: LEASE_S, heartbeatSeconds: HEARTBEAT_S, acceptedSeq: 97 },
+  'error-unknown-worker.json': { error: 'unknown_worker', message: 'No worker carte-worker-7f9c; register again.' },
+};
+
+mkdirSync(OUT, { recursive: true });
+for (const [name, body] of Object.entries(files)) {
+  writeFileSync(join(OUT, name), JSON.stringify(body, null, 2) + '\n');
+}
+console.log(`wrote ${Object.keys(files).length} fixtures to ${OUT}`);

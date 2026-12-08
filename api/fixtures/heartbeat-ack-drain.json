@@ -1,0 +1,7 @@
+{
+  "workerState": "DRAINING",
+  "desiredState": "DRAINING",
+  "leaseSeconds": 60,
+  "heartbeatSeconds": 15,
+  "acceptedSeq": 97
+}

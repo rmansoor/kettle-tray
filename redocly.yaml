@@ -1,0 +1,7 @@
+extends:
+  - recommended
+rules:
+  # Carte 9.x/10.0 post to /kettle/registerSlave/ with the trailing slash; Tray must match it.
+  no-path-trailing-slash: off
+  # The localhost server entry is for local development.
+  no-server-example.com: off

@@ -1,0 +1,25 @@
+name: contract
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Lint the OpenAPI spec
+        run: npm run lint:api
+      - name: Fixtures are up to date
+        run: |
+          npm run fixtures
+          git diff --exit-code -- api/fixtures || { echo "::error::Fixtures are stale; run npm run fixtures and commit."; exit 1; }
+      - name: Fixtures match the spec
+        run: npm run validate

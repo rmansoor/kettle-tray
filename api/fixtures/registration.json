@@ -1,0 +1,16 @@
+{
+  "workerId": "carte-worker-7f9c",
+  "name": "worker-01",
+  "advertisedUrl": "https://worker-01.internal:8081",
+  "pdiVersion": "10.1.0.2-301",
+  "javaVersion": "21.0.5",
+  "os": "Linux 6.6 amd64",
+  "cpuCores": 8,
+  "maxHeapBytes": 8589934592,
+  "slots": 4,
+  "labels": {
+    "region": "eu-west",
+    "tier": "heavy"
+  },
+  "startedAt": "2026-12-07T12:05:00Z"
+}

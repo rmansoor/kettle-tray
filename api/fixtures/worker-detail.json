@@ -1,0 +1,44 @@
+{
+  "workerId": "carte-worker-7f9c",
+  "name": "worker-01",
+  "advertisedUrl": "https://worker-01.internal:8081",
+  "state": "ONLINE",
+  "legacy": false,
+  "pdiVersion": "10.1.0.2-301",
+  "javaVersion": "21.0.5",
+  "os": "Linux 6.6 amd64",
+  "cpuCores": 8,
+  "maxHeapBytes": 8589934592,
+  "slots": 4,
+  "labels": {
+    "region": "eu-west",
+    "tier": "heavy"
+  },
+  "startedAt": "2026-12-07T12:05:00Z",
+  "registeredAt": "2026-12-07T12:05:04Z",
+  "lastHeartbeatAt": "2026-12-08T10:04:54Z",
+  "leaseExpiresAt": "2026-12-08T10:05:54Z",
+  "heartbeatSeconds": 15,
+  "snapshot": {
+    "at": "2026-12-08T10:04:54Z",
+    "metrics": {
+      "heapUsedBytes": 3085801500,
+      "heapMaxBytes": 8589934592,
+      "cpuProcessMillis": 8704329,
+      "loadAverage": 2.34,
+      "threadCount": 181,
+      "uptimeMs": 79194000,
+      "slotsInUse": 3
+    },
+    "runningCount": 3
+  },
+  "events": [
+    {
+      "at": "2026-12-07T12:05:04Z",
+      "fromState": null,
+      "toState": "ONLINE",
+      "reason": "registered",
+      "actor": "worker"
+    }
+  ]
+}

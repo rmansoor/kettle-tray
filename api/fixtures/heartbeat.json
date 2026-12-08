@@ -1,0 +1,38 @@
+{
+  "seq": 412,
+  "at": "2026-12-08T10:04:54Z",
+  "metrics": {
+    "heapUsedBytes": 3085801500,
+    "heapMaxBytes": 8589934592,
+    "cpuProcessMillis": 8704329,
+    "loadAverage": 2.34,
+    "threadCount": 181,
+    "uptimeMs": 79194000,
+    "slotsInUse": 3
+  },
+  "runs": [
+    {
+      "carteId": "77364d55-9f5b-5645",
+      "kind": "trans",
+      "name": "fact_sales",
+      "status": "Running",
+      "startedAt": "2026-12-08T09:49:19Z",
+      "trayJobId": "q-88587"
+    },
+    {
+      "carteId": "e9b5245d-3e19-5e68",
+      "kind": "trans",
+      "name": "dim_customer",
+      "status": "Running",
+      "startedAt": "2026-12-08T09:46:36Z"
+    },
+    {
+      "carteId": "2af16257-2831-8c87",
+      "kind": "trans",
+      "name": "score_leads",
+      "status": "Running",
+      "startedAt": "2026-12-08T09:35:10Z",
+      "trayJobId": "q-88229"
+    }
+  ]
+}

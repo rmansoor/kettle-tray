@@ -1,0 +1,7 @@
+{
+  "workerState": "ONLINE",
+  "desiredState": "ONLINE",
+  "leaseSeconds": 60,
+  "heartbeatSeconds": 15,
+  "acceptedSeq": 412
+}

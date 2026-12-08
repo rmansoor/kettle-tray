@@ -1,0 +1,22 @@
+{
+  "at": "2026-12-08T10:05:00Z",
+  "workers": {
+    "PENDING": 1,
+    "ONLINE": 2,
+    "DRAINING": 1,
+    "STALE": 1,
+    "OFFLINE": 1,
+    "DEREGISTERED": 1
+  },
+  "slots": {
+    "inUse": 4,
+    "total": 10
+  },
+  "queueDepth": 7,
+  "runs24h": {
+    "total": 28,
+    "failed": 6
+  },
+  "oldestHeartbeatAgeSeconds": 52,
+  "approvalRequired": true
+}

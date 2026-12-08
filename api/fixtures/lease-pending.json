@@ -1,0 +1,6 @@
+{
+  "workerId": "carte-worker-c4d7",
+  "workerState": "PENDING",
+  "leaseSeconds": 60,
+  "heartbeatSeconds": 15
+}

@@ -1,0 +1,645 @@
+openapi: 3.1.0
+info:
+  title: Tray worker registry API
+  version: 1.0.0
+  summary: Carte workers register with Tray; Pentaho Server reads the registry for the Helix Console.
+  description: |
+    Tray is the single source of truth for a Kettle (PDI) execution environment.
+
+    * **Worker endpoints** (`POST /workers`, `PUT /workers/{id}/heartbeat`, `DELETE /workers/{id}`)
+      are called by Carte 10.1+ and authenticated with the per-environment **registration token**.
+      A worker may only heartbeat or delete its own `workerId`.
+    * **Admin endpoints** (everything else) are called by the Pentaho Server proxy
+      (`/api/tray/*`) and authenticated with the **admin service token**. The proxy only
+      forwards requests from users with the Administer Security permission.
+    * Legacy PDI 9.x / 10.0 workers register through `POST /kettle/registerSlave/`
+      (phase 3) and show up with `legacy: true` and no live statistics.
+
+    Worker states: `PENDING → ONLINE ⇄ STALE → OFFLINE`, and `ONLINE ⇄ DRAINING`.
+    Any state can move to `DEREGISTERED`, and any state moves back to `ONLINE` (or `PENDING`
+    in approval mode) when the worker registers again. A worker becomes `STALE` after 3 missed
+    heartbeats and `OFFLINE` when its lease ends.
+
+    Defaults decided for the first release:
+
+    * Approval mode (`PENDING` until an admin approves) is **on by default in production**.
+    * Run history is kept for **10 days** by default (configurable).
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://tray.internal:8443/api/v1
+    description: Typical deployment
+  - url: http://localhost:8070/api/v1
+    description: Local development
+tags:
+  - name: worker
+    description: Called by Carte with the registration token.
+  - name: admin
+    description: Called by the Pentaho Server proxy with the admin service token.
+  - name: legacy
+    description: Old `<masters>` registration from PDI 9.x and 10.0 (phase 3).
+
+security:
+  - adminToken: []
+
+paths:
+  /workers:
+    post:
+      tags: [worker]
+      operationId: registerWorker
+      summary: Register or re-register a worker (upsert on workerId)
+      description: |
+        Called once Carte's web server is listening. Registering again with the same
+        `workerId` updates the record and starts a new lease, so a restart keeps its history.
+        Tray rejects an `advertisedUrl` that isn't http/https, or that points to a loopback
+        or link-local address, unless Tray runs in dev mode.
+      security:
+        - registrationToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Registration' }
+      responses:
+        '200':
+          description: Registered. In approval mode `workerState` is `PENDING`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Lease' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      tags: [admin]
+      operationId: listWorkers
+      summary: List workers with their latest snapshot
+      parameters:
+        - name: state
+          in: query
+          description: Only workers in these states.
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/WorkerState' }
+          style: form
+          explode: false
+        - name: label
+          in: query
+          description: Only workers carrying every given label, as `key=value`.
+          schema:
+            type: array
+            items: { type: string, pattern: '^[^=]+=.*$' }
+          style: form
+          explode: true
+        - name: q
+          in: query
+          description: Free-text match on name, worker id and address.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Workers, sorted by name.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workers]
+                properties:
+                  workers:
+                    type: array
+                    items: { $ref: '#/components/schemas/Worker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /workers/{id}:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    get:
+      tags: [admin]
+      operationId: getWorker
+      summary: One worker with its current snapshot and state history
+      responses:
+        '200':
+          description: The worker.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WorkerDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [worker, admin]
+      operationId: deleteWorker
+      summary: Deregister (worker) or remove from the registry (admin)
+      description: |
+        * **Worker, registration token, no `force`:** clean deregistration on shutdown or
+          `stopCarte`. The worker moves to `DEREGISTERED`; its history is kept.
+        * **Admin, admin token, `force=true`:** removes an `OFFLINE` or `DEREGISTERED` worker
+          and its history from the registry. Refused with 409 for any other state.
+      security:
+        - registrationToken: []
+        - adminToken: []
+      parameters:
+        - name: force
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        '204': { description: Deregistered or removed. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /workers/{id}/heartbeat:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    put:
+      tags: [worker]
+      operationId: heartbeat
+      summary: Send metrics and run deltas; renews the lease
+      description: |
+        Sent every `heartbeatSeconds`. `runs` holds every transformation or job whose status
+        changed since the last acknowledged heartbeat, at most 500 entries; the overflow goes
+        in the next beat. Tray drops a beat whose `seq` is not greater than the last one it
+        accepted (still answering 200). A 404 means Tray no longer knows the worker, and the
+        worker must register again.
+      security:
+        - registrationToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Heartbeat' }
+      responses:
+        '200':
+          description: Accepted. The worker should honour `desiredState` and `heartbeatSeconds`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HeartbeatAck' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /workers/{id}/drain:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    post:
+      tags: [admin]
+      operationId: drainWorker
+      summary: Stop dispatching to a worker (phase 2)
+      description: 'The worker finishes its current runs. Its next heartbeat receives `desiredState: DRAINING`.'
+      responses:
+        '200':
+          description: The worker after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /workers/{id}/resume:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    post:
+      tags: [admin]
+      operationId: resumeWorker
+      summary: Resume dispatching to a drained worker (phase 2)
+      responses:
+        '200':
+          description: The worker after the change.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /workers/{id}/approve:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    post:
+      tags: [admin]
+      operationId: approveWorker
+      summary: Approve a PENDING worker (phase 3; approval mode is on by default in production)
+      responses:
+        '200':
+          description: The worker after approval, now `ONLINE`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /workers/{id}/metrics:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    get:
+      tags: [admin]
+      operationId: getWorkerMetrics
+      summary: Time series of CPU, heap, load, slots and threads (phase 2)
+      description: |
+        Tray keeps 1-minute buckets for 7 days and 1-hour roll-ups for 90 days. `step` is
+        rounded up to the finest resolution available for the range.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+          description: Defaults to now.
+        - name: step
+          in: query
+          schema: { type: string, enum: [1m, 5m, 1h], default: 1m }
+      responses:
+        '200':
+          description: The series, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workerId, step, points]
+                properties:
+                  workerId: { type: string }
+                  step: { type: string, enum: [1m, 5m, 1h] }
+                  points:
+                    type: array
+                    items: { $ref: '#/components/schemas/MetricPoint' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /environment:
+    get:
+      tags: [admin]
+      operationId: getEnvironment
+      summary: Totals for the Console summary strip
+      responses:
+        '200':
+          description: Current totals.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Environment' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /runs:
+    get:
+      tags: [admin]
+      operationId: listRuns
+      summary: Run history across workers, newest first (phase 2)
+      description: Kept for 10 days by default (`tray.runs.retention-days`).
+      parameters:
+        - name: worker
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/RunState' }
+        - name: kind
+          in: query
+          schema: { $ref: '#/components/schemas/RunKind' }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 50 }
+        - name: cursor
+          in: query
+          description: The `nextCursor` of the previous page.
+          schema: { type: string }
+      responses:
+        '200':
+          description: One page of runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs:
+                    type: array
+                    items: { $ref: '#/components/schemas/TrayRun' }
+                  nextCursor:
+                    type: [string, 'null']
+                    description: Absent or null on the last page.
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /kettle/registerSlave/:
+    servers:
+      - url: https://tray.internal:8443
+    post:
+      tags: [legacy]
+      operationId: legacyRegisterSlave
+      summary: Legacy one-shot XML registration from `<masters>` (phase 3)
+      description: |
+        Accepts the `SlaveServerDetection` XML that PDI 9.x and 10.0 send. The worker is
+        recorded with `legacy: true` and has no live statistics unless Tray is configured to
+        poll `/kettle/status/?xml=Y`.
+      security:
+        - basicAuth: []
+      requestBody:
+        required: true
+        content:
+          text/xml:
+            schema: { type: string }
+      responses:
+        '200':
+          description: The usual Carte `WebResult` XML.
+          content:
+            text/xml:
+              schema: { type: string }
+        '401':
+          description: Missing or wrong `<masters>` credentials.
+
+components:
+  securitySchemes:
+    registrationToken:
+      type: http
+      scheme: bearer
+      description: Per-environment registration token, rotatable in Tray. Scoped to the worker endpoints.
+    adminToken:
+      type: http
+      scheme: bearer
+      description: Admin service token, held by Pentaho Server in `tray.properties`.
+    basicAuth:
+      type: http
+      scheme: basic
+      description: Legacy `<masters>` credentials.
+
+  parameters:
+    WorkerId:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/WorkerIdValue' }
+
+  responses:
+    BadRequest:
+      description: The request failed validation.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Missing or invalid token.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: The token can't act on this worker.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Unknown worker.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: The worker's state doesn't allow this action.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+
+  schemas:
+    WorkerIdValue:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+      description: Stable id. Kubernetes uses the pod name; otherwise a UUID stored in `$KETTLE_HOME/.kettle/tray-worker-id`.
+
+    WorkerState:
+      type: string
+      enum: [PENDING, ONLINE, DRAINING, STALE, OFFLINE, DEREGISTERED]
+
+    RunKind:
+      type: string
+      enum: [job, trans]
+
+    RunState:
+      type: string
+      description: Normalised from Carte's status words (`Running`, `Finished (with errors)`, ...).
+      enum: [waiting, running, paused, stopped, finished, failed]
+
+    Labels:
+      type: object
+      additionalProperties: { type: string }
+      description: Routing and filter labels, from `<labels>region=eu-west,tier=heavy</labels>`.
+
+    Registration:
+      type: object
+      additionalProperties: false
+      required: [workerId, name, advertisedUrl, pdiVersion, cpuCores, slots, startedAt]
+      properties:
+        workerId: { $ref: '#/components/schemas/WorkerIdValue' }
+        name: { type: string, minLength: 1, description: 'Carte `<slaveserver><name>`.' }
+        advertisedUrl: { type: string, format: uri, pattern: '^https?://', description: The address Tray dials back. }
+        pdiVersion: { type: string, examples: ['10.1.0.2-301'] }
+        javaVersion: { type: string, examples: ['21.0.5'] }
+        os: { type: string, examples: ['Linux 6.6 amd64'] }
+        cpuCores: { type: integer, minimum: 1 }
+        maxHeapBytes: { type: integer, minimum: 0 }
+        slots: { type: integer, minimum: 1, description: Execution slots offered; defaults to CPU cores on the worker. }
+        labels: { $ref: '#/components/schemas/Labels' }
+        startedAt: { type: string, format: date-time }
+
+    Lease:
+      type: object
+      required: [workerId, workerState, leaseSeconds, heartbeatSeconds]
+      properties:
+        workerId: { $ref: '#/components/schemas/WorkerIdValue' }
+        workerState: { $ref: '#/components/schemas/WorkerState' }
+        leaseSeconds: { type: integer, minimum: 1, examples: [60] }
+        heartbeatSeconds: { type: integer, minimum: 1, examples: [15] }
+
+    Metrics:
+      type: object
+      additionalProperties: false
+      required: [heapUsedBytes, heapMaxBytes, threadCount, uptimeMs, slotsInUse]
+      properties:
+        heapUsedBytes: { type: integer, minimum: 0 }
+        heapMaxBytes: { type: integer, minimum: 0 }
+        cpuProcessMillis: { type: integer, minimum: 0 }
+        loadAverage: { type: number, description: 'OS load average; -1 when the OS does not report it.' }
+        threadCount: { type: integer, minimum: 0 }
+        uptimeMs: { type: integer, minimum: 0 }
+        slotsInUse: { type: integer, minimum: 0 }
+
+    RunDelta:
+      type: object
+      additionalProperties: false
+      required: [carteId, kind, name, status]
+      properties:
+        carteId: { type: string, description: Carte object id. }
+        kind: { $ref: '#/components/schemas/RunKind' }
+        name: { type: string }
+        status: { type: string, description: 'Carte status word, e.g. `Finished (with errors)`.' }
+        error: { type: string }
+        startedAt: { type: string, format: date-time }
+        endedAt: { type: string, format: date-time }
+        trayJobId: { type: string, description: 'Set when Tray dispatched the run (Carte variable `TRAY_JOB_ID`).' }
+
+    Heartbeat:
+      type: object
+      additionalProperties: false
+      required: [seq, at, metrics]
+      properties:
+        seq: { type: integer, minimum: 0, description: Increases by one per beat; lets Tray drop duplicate or out-of-order beats. }
+        at: { type: string, format: date-time }
+        metrics: { $ref: '#/components/schemas/Metrics' }
+        runs:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/RunDelta' }
+
+    HeartbeatAck:
+      type: object
+      required: [workerState, leaseSeconds, heartbeatSeconds]
+      properties:
+        workerState: { $ref: '#/components/schemas/WorkerState' }
+        desiredState:
+          type: string
+          enum: [ONLINE, DRAINING]
+          description: '`DRAINING` asks the worker to report draining and keep running its current work.'
+        leaseSeconds: { type: integer, minimum: 1 }
+        heartbeatSeconds: { type: integer, minimum: 1 }
+        acceptedSeq: { type: integer, minimum: 0 }
+
+    WorkerSnapshot:
+      type: object
+      required: [at, metrics, runningCount]
+      properties:
+        at: { type: string, format: date-time, description: Time of the heartbeat that produced it. }
+        metrics: { $ref: '#/components/schemas/Metrics' }
+        runningCount: { type: integer, minimum: 0, description: Runs currently in the running state. }
+
+    Worker:
+      type: object
+      required: [workerId, name, advertisedUrl, state, legacy, slots, labels, registeredAt]
+      properties:
+        workerId: { $ref: '#/components/schemas/WorkerIdValue' }
+        name: { type: string }
+        advertisedUrl: { type: string, format: uri }
+        state: { $ref: '#/components/schemas/WorkerState' }
+        legacy: { type: boolean, description: Registered through `/kettle/registerSlave/`. }
+        pdiVersion: { type: string }
+        javaVersion: { type: string }
+        os: { type: string }
+        cpuCores: { type: integer, minimum: 1 }
+        maxHeapBytes: { type: integer, minimum: 0 }
+        slots: { type: integer, minimum: 0 }
+        labels: { $ref: '#/components/schemas/Labels' }
+        startedAt: { type: string, format: date-time }
+        registeredAt: { type: string, format: date-time }
+        lastHeartbeatAt: { type: [string, 'null'], format: date-time }
+        leaseExpiresAt: { type: [string, 'null'], format: date-time }
+        heartbeatSeconds: { type: integer, minimum: 1 }
+        snapshot:
+          oneOf:
+            - $ref: '#/components/schemas/WorkerSnapshot'
+            - type: 'null'
+          description: Null for legacy workers and for workers that haven't sent a heartbeat yet.
+
+    WorkerEvent:
+      type: object
+      required: [at, toState]
+      properties:
+        at: { type: string, format: date-time }
+        fromState:
+          oneOf:
+            - $ref: '#/components/schemas/WorkerState'
+            - type: 'null'
+        toState: { $ref: '#/components/schemas/WorkerState' }
+        reason: { type: string, examples: [registered, missed 3 heartbeats, lease expired, drained by admin] }
+        actor: { type: string, description: '`worker`, `reaper`, or the admin user name.' }
+
+    WorkerDetail:
+      allOf:
+        - $ref: '#/components/schemas/Worker'
+        - type: object
+          required: [events]
+          properties:
+            events:
+              type: array
+              description: State history, newest first (kept 90 days).
+              items: { $ref: '#/components/schemas/WorkerEvent' }
+
+    MetricPoint:
+      type: object
+      required: [at]
+      properties:
+        at: { type: string, format: date-time, description: Bucket start. }
+        cpuLoadAvg: { type: number }
+        cpuLoadMax: { type: number }
+        heapUsedAvg: { type: integer }
+        heapUsedMax: { type: integer }
+        slotsInUseAvg: { type: number }
+        slotsInUseMax: { type: integer }
+        threadsAvg: { type: number }
+        threadsMax: { type: integer }
+
+    TrayRun:
+      type: object
+      required: [workerId, carteId, kind, name, state, status]
+      properties:
+        workerId: { $ref: '#/components/schemas/WorkerIdValue' }
+        workerName: { type: string }
+        carteId: { type: string }
+        trayJobId: { type: [string, 'null'] }
+        kind: { $ref: '#/components/schemas/RunKind' }
+        name: { type: string }
+        state: { $ref: '#/components/schemas/RunState' }
+        status: { type: string, description: Carte's original status word. }
+        error: { type: [string, 'null'] }
+        startedAt: { type: [string, 'null'], format: date-time }
+        endedAt: { type: [string, 'null'], format: date-time }
+        durationMs: { type: [integer, 'null'], minimum: 0 }
+
+    Environment:
+      type: object
+      required: [at, workers, slots, queueDepth, runs24h, oldestHeartbeatAgeSeconds, approvalRequired]
+      properties:
+        at: { type: string, format: date-time }
+        workers:
+          type: object
+          description: Worker counts by state. Every state is present, zero included.
+          required: [PENDING, ONLINE, DRAINING, STALE, OFFLINE, DEREGISTERED]
+          properties:
+            PENDING: { type: integer, minimum: 0 }
+            ONLINE: { type: integer, minimum: 0 }
+            DRAINING: { type: integer, minimum: 0 }
+            STALE: { type: integer, minimum: 0 }
+            OFFLINE: { type: integer, minimum: 0 }
+            DEREGISTERED: { type: integer, minimum: 0 }
+          additionalProperties: false
+        slots:
+          type: object
+          required: [inUse, total]
+          properties:
+            inUse: { type: integer, minimum: 0 }
+            total: { type: integer, minimum: 0, description: Offered by ONLINE and DRAINING workers. }
+        queueDepth: { type: integer, minimum: 0, description: Runs waiting in Tray's queue. }
+        runs24h:
+          type: object
+          required: [total, failed]
+          properties:
+            total: { type: integer, minimum: 0 }
+            failed: { type: integer, minimum: 0 }
+        oldestHeartbeatAgeSeconds:
+          type: [integer, 'null']
+          minimum: 0
+          description: Among ONLINE, DRAINING and STALE workers; null when there are none.
+        approvalRequired: { type: boolean }
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Machine-readable code.
+          examples: [invalid_request, unauthorized, forbidden, unknown_worker, invalid_state, advertised_url_rejected]
+        message: { type: string }

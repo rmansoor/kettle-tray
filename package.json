@@ -1,0 +1,20 @@
+{
+  "name": "kettle-tray",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tray worker registry for Kettle (PDI) Carte workers: API contract and fixtures",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "fixtures": "node scripts/generate-fixtures.mjs",
+    "lint:api": "redocly lint api/openapi.yaml",
+    "validate": "node scripts/validate-fixtures.mjs",
+    "check": "npm run lint:api && npm run validate"
+  },
+  "devDependencies": {
+    "@redocly/cli": "^2.0.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "yaml": "^2.6.0"
+  }
+}
