@@ -1,0 +1,86 @@
+package io.github.rmansoor.tray.api;
+
+import io.github.rmansoor.tray.api.Dtos.Environment;
+import io.github.rmansoor.tray.api.Dtos.Heartbeat;
+import io.github.rmansoor.tray.api.Dtos.HeartbeatAck;
+import io.github.rmansoor.tray.api.Dtos.Lease;
+import io.github.rmansoor.tray.api.Dtos.Registration;
+import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
+import io.github.rmansoor.tray.api.Dtos.WorkerList;
+import io.github.rmansoor.tray.registry.ApiException;
+import io.github.rmansoor.tray.registry.RegistryService;
+import io.github.rmansoor.tray.registry.WorkerState;
+import io.github.rmansoor.tray.security.TrayRoles;
+import jakarta.validation.Valid;
+import java.util.List;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/** Tray /api/v1, phase 1: registration, heartbeat, deregistration, and the admin reads. */
+@RestController
+@RequestMapping("/api/v1")
+class RegistryController {
+
+  private final RegistryService registry;
+
+  RegistryController(RegistryService registry) {
+    this.registry = registry;
+  }
+
+  @PostMapping("/workers")
+  Lease register(@Valid @RequestBody Registration registration) {
+    return registry.register(registration);
+  }
+
+  @PutMapping("/workers/{id}/heartbeat")
+  HeartbeatAck heartbeat(@PathVariable String id, @Valid @RequestBody Heartbeat heartbeat) {
+    return registry.heartbeat(id, heartbeat);
+  }
+
+  /** The worker deregisters itself; an admin removes an offline worker with force=true. */
+  @DeleteMapping("/workers/{id}")
+  ResponseEntity<Void> delete(
+      @PathVariable String id, @RequestParam(defaultValue = "false") boolean force, Authentication auth) {
+    boolean admin = TrayRoles.isAdmin(auth);
+    if (admin && !force) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Admins remove workers with force=true.");
+    }
+    if (!admin && force) {
+      throw new ApiException(HttpStatus.FORBIDDEN, "forbidden", "Workers can't force-remove; deregister without force.");
+    }
+    if (admin) {
+      registry.forceRemove(id, "admin");
+    } else {
+      registry.deregister(id);
+    }
+    return ResponseEntity.noContent().build();
+  }
+
+  @GetMapping("/workers")
+  WorkerList list(
+      @RequestParam(required = false) List<WorkerState> state,
+      @RequestParam(required = false) List<String> label,
+      @RequestParam(required = false) String q) {
+    return new WorkerList(registry.list(state, label, q));
+  }
+
+  @GetMapping("/workers/{id}")
+  WorkerDetail get(@PathVariable String id) {
+    return registry.get(id);
+  }
+
+  @GetMapping("/environment")
+  Environment environment() {
+    return registry.environment();
+  }
+}

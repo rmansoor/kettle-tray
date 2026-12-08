@@ -1,0 +1,54 @@
+package io.github.rmansoor.tray.security;
+
+import io.github.rmansoor.tray.config.TrayProperties;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
+
+/**
+ * Worker endpoints take the registration token; everything else under /api/v1 takes the admin token.
+ * Health and info are open for load balancers and Kubernetes probes.
+ */
+@Configuration(proxyBeanMethods = false)
+class SecurityConfig {
+
+  @Bean
+  SecurityFilterChain securityFilterChain(HttpSecurity http, TrayProperties props) throws Exception {
+    http
+        .csrf(AbstractHttpConfigurer::disable)
+        .httpBasic(AbstractHttpConfigurer::disable)
+        .formLogin(AbstractHttpConfigurer::disable)
+        .logout(AbstractHttpConfigurer::disable)
+        .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        .addFilterBefore(new BearerTokenFilter(props), AnonymousAuthenticationFilter.class)
+        .authorizeHttpRequests(a -> a
+            .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+            .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+            .requestMatchers(HttpMethod.POST, "/api/v1/workers").hasRole(TrayRoles.WORKER)
+            .requestMatchers(HttpMethod.PUT, "/api/v1/workers/*/heartbeat").hasRole(TrayRoles.WORKER)
+            .requestMatchers(HttpMethod.DELETE, "/api/v1/workers/*").hasAnyRole(TrayRoles.WORKER, TrayRoles.ADMIN)
+            .requestMatchers("/api/v1/**").hasRole(TrayRoles.ADMIN)
+            .anyRequest().denyAll())
+        .exceptionHandling(e -> e
+            .authenticationEntryPoint((req, res, ex) ->
+                error(res, HttpServletResponse.SC_UNAUTHORIZED, "unauthorized", "Missing or invalid bearer token."))
+            .accessDeniedHandler((req, res, ex) ->
+                error(res, HttpServletResponse.SC_FORBIDDEN, "forbidden", "This token can't call this endpoint.")));
+    return http.build();
+  }
+
+  private static void error(HttpServletResponse res, int status, String code, String message) throws IOException {
+    res.setStatus(status);
+    res.setContentType(MediaType.APPLICATION_JSON_VALUE);
+    res.getWriter().write("{\"error\":\"" + code + "\",\"message\":\"" + message + "\"}");
+  }
+}

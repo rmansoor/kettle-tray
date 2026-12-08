@@ -10,22 +10,59 @@ Older Carte versions (9.x, 10.0) can still register through the legacy `<masters
 
 ## Status
 
-This repo holds the `/api/v1` contract (phase 1, CWDI-169). The Tray service itself (Java 21, Spring Boot) comes next in CWDI-172.
+Phase 1 is in progress.
+
+- **Contract** (CWDI-169, done): [`api/openapi.yaml`](api/openapi.yaml), the OpenAPI 3.1 contract for every endpoint in phases 1–3, plus mock data in [`api/fixtures/`](api/fixtures).
+- **Registry service** (CWDI-172): [`server/`](server) is a Java 21, Spring Boot 4 service. It handles registration, heartbeats, deregistration, admin removal, the worker list and detail, environment totals, and the reaper that marks silent workers STALE and then OFFLINE.
+
+Not built yet: run history and metrics (phase 2), drain, resume and approve (phases 2–3), and the legacy `/kettle/registerSlave/` intake (phase 3).
 
 | Path | Contents |
 | --- | --- |
-| [`api/openapi.yaml`](api/openapi.yaml) | OpenAPI 3.1 contract for every endpoint, phases 1–3 |
+| [`api/openapi.yaml`](api/openapi.yaml) | OpenAPI 3.1 contract |
 | [`api/fixtures/`](api/fixtures) | Canonical mock data: 7 workers (every state plus a legacy worker), 200 runs, 24 h of metrics, and example request and response bodies |
-| [`scripts/generate-fixtures.mjs`](scripts/generate-fixtures.mjs) | Seeded generator; output is the same on every run |
-| [`scripts/validate-fixtures.mjs`](scripts/validate-fixtures.mjs) | Checks every fixture against its schema in the spec |
+| [`server/`](server) | The Tray service |
+| [`scripts/`](scripts) | Fixture generator and validator |
+
+## Run Tray
 
 ```sh
-npm ci
-npm run check      # lint the spec and validate the fixtures
-npm run fixtures   # regenerate the fixtures after changing the generator
+cd server
+./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
 ```
 
-CI fails if the spec doesn't lint, if a fixture doesn't match the spec, or if the committed fixtures are out of date.
+The `dev` profile uses an in-memory database, the tokens `dev-registration-token` and `dev-admin-token-0000`, and allows loopback worker addresses. Tray listens on port 8070.
+
+```sh
+curl -X POST localhost:8070/api/v1/workers -H 'Authorization: Bearer dev-registration-token' \
+  -H 'Content-Type: application/json' -d @../api/fixtures/registration.json
+curl localhost:8070/api/v1/environment -H 'Authorization: Bearer dev-admin-token-0000'
+```
+
+Outside dev, Tray won't start without both tokens:
+
+| Setting | Env var | Default |
+| --- | --- | --- |
+| `tray.registration-token` | `TRAY_REGISTRATION_TOKEN` | none (required, at least 16 characters) |
+| `tray.admin-token` | `TRAY_ADMIN_TOKEN` | none (required, at least 16 characters) |
+| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:h2:file:./data/tray`; use PostgreSQL in production |
+| `tray.heartbeat-seconds` | `TRAY_HEARTBEAT_SECONDS` | 15 |
+| `tray.lease-seconds` | `TRAY_LEASE_SECONDS` | 60 |
+| `tray.stale-after-missed-heartbeats` | `TRAY_STALE_AFTER_MISSED_HEARTBEATS` | 3 |
+| `tray.approval-required` | `TRAY_APPROVAL_REQUIRED` | false until the approve endpoint ships (CWDI-179) |
+| `tray.dev-mode` | `TRAY_DEV_MODE` | false |
+| `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
+
+Health and readiness are at `/actuator/health`, `/actuator/health/liveness` and `/actuator/health/readiness`.
+
+## Checks
+
+```sh
+npm ci && npm run check     # lint the spec and validate the fixtures
+cd server && ./mvnw verify  # service tests; responses are checked against the spec
+```
+
+CI runs both. The service tests run on H2 and on PostgreSQL 17.
 
 ## Worker states
 
@@ -39,7 +76,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | --- | --- |
 | Heartbeat interval | 15 s (Tray can change it in each response) |
 | Lease | 60 s |
-| Approval for new workers | On in production |
+| Approval for new workers | On in production (from CWDI-179; off until the approve endpoint exists) |
 | Run history retention | 10 days (configurable) |
 | Worker state history | 90 days |
 | Metrics | 1-minute buckets for 7 days, 1-hour roll-ups for 90 days |
@@ -48,7 +85,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 
 | Link | Auth |
 | --- | --- |
-| Carte → Tray | Bearer registration token, one per environment; a worker can only act on its own `workerId` |
+| Carte → Tray | Bearer registration token, one per environment. Not enforced yet: limiting a worker to its own `workerId` needs a per-worker credential, since every worker shares this token |
 | Pentaho Server → Tray | Bearer admin service token from `tray.properties` |
 | Tray → Carte | Cluster service account (Carte basic auth or JAAS) |
 | Browser → Pentaho Server | Existing session; `/api/tray/*` requires Administer Security |
