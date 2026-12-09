@@ -85,7 +85,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 
 | Link | Auth |
 | --- | --- |
-| Carte → Tray | Bearer registration token, one per environment. Not enforced yet: limiting a worker to its own `workerId` needs a per-worker credential, since every worker shares this token |
+| Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats and deregistering need it, so the shared token can't take over another worker. Tray keeps only a SHA-256 hash. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
 | Pentaho Server → Tray | Bearer admin service token from `tray.properties` |
 | Tray → Carte | Cluster service account (Carte basic auth or JAAS) |
 | Browser → Pentaho Server | Existing session; `/api/tray/*` requires Administer Security |

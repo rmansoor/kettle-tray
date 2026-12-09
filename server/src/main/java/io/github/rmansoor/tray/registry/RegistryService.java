@@ -43,25 +43,50 @@ public class RegistryService {
 
   private final WorkerRepository repo;
   private final AdvertisedUrlPolicy urlPolicy;
+  private final WorkerSecrets secrets;
   private final TrayProperties props;
   private final Clock clock;
   private final JsonMapper json;
 
   public RegistryService(
-      WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, TrayProperties props, Clock clock, JsonMapper json) {
+      WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
+      JsonMapper json) {
     this.repo = repo;
     this.urlPolicy = urlPolicy;
+    this.secrets = secrets;
     this.props = props;
     this.clock = clock;
     this.json = json;
   }
 
-  /** Registers a worker, or re-registers it with the same id (upsert): a restart keeps its history. */
+  /**
+   * Registers a worker, or re-registers it with the same id (upsert): a restart keeps its history.
+   *
+   * <p>Each worker has its own secret. The first registration of an id (or the first after an admin reset)
+   * stores the secret the worker sent, or issues a new one in the lease. Re-registering an id that has a secret
+   * requires that secret, so holding the shared registration token isn't enough to take over another worker.
+   */
   @Transactional
-  public Lease register(Registration r) {
+  public Lease register(Registration r, String presentedSecret) {
     urlPolicy.check(r.advertisedUrl());
     Instant now = clock.instant();
     WorkerRow existing = repo.findForUpdate(r.workerId()).orElse(null);
+    String storedHash = existing == null ? null : repo.findSecretHash(r.workerId());
+    if (storedHash != null && !secrets.matches(presentedSecret, storedHash)) {
+      audit.warn("register refused worker={} url={}: wrong or missing worker secret", r.workerId(), r.advertisedUrl());
+      throw ApiException.workerSecret(r.workerId(), presentedSecret == null);
+    }
+    String issuedSecret = null;
+    String newHash = storedHash;
+    if (storedHash == null) {
+      if (presentedSecret != null && !secrets.acceptable(presentedSecret)) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+            "A worker secret must be " + WorkerSecrets.MIN_LENGTH + " to " + WorkerSecrets.MAX_LENGTH + " characters.");
+      }
+      String secret = presentedSecret != null ? presentedSecret : secrets.generate();
+      issuedSecret = presentedSecret != null ? null : secret;
+      newHash = secrets.hash(secret);
+    }
 
     boolean approved = existing != null ? existing.approved() || !props.approvalRequired() : !props.approvalRequired();
     WorkerState desired = existing != null ? existing.desiredState() : WorkerState.ONLINE;
@@ -76,16 +101,20 @@ public class RegistryService {
       try {
         repo.insert(row);
       } catch (DuplicateKeyException race) {
-        // Another registration for the same id won the insert; this one becomes the update.
-        repo.update(row);
+        // Another registration for the same id won the insert. Don't overwrite it: that caller holds its secret.
+        throw ApiException.invalidState("Worker " + r.workerId() + " was registered at the same moment; retry.");
       }
       repo.insertEvent(r.workerId(), now, null, state, "registered", "worker");
     } else {
       repo.update(row);
       repo.insertEvent(r.workerId(), now, existing.state(), state, "re-registered", "worker");
     }
-    audit.info("register worker={} name={} url={} state={}", r.workerId(), r.name(), r.advertisedUrl(), state);
-    return new Lease(r.workerId(), state, props.leaseSeconds(), props.heartbeatSeconds());
+    if (!java.util.Objects.equals(newHash, storedHash)) {
+      repo.setSecretHash(r.workerId(), newHash);
+    }
+    audit.info("register worker={} name={} url={} state={}{}", r.workerId(), r.name(), r.advertisedUrl(), state,
+        storedHash == null ? (issuedSecret != null ? " secret=issued" : " secret=worker-chosen") : "");
+    return new Lease(r.workerId(), state, props.leaseSeconds(), props.heartbeatSeconds(), issuedSecret);
   }
 
   /**
@@ -94,9 +123,10 @@ public class RegistryService {
    * one is dropped, but still answered.
    */
   @Transactional
-  public HeartbeatAck heartbeat(String workerId, Heartbeat hb) {
+  public HeartbeatAck heartbeat(String workerId, Heartbeat hb, String presentedSecret) {
     Instant now = clock.instant();
     WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    checkSecret(workerId, presentedSecret);
     if (!w.state().isLive()) {
       throw ApiException.unknownWorker(workerId);
     }
@@ -120,9 +150,10 @@ public class RegistryService {
 
   /** Clean deregistration by the worker itself, on shutdown or stopCarte. Repeating it is harmless. */
   @Transactional
-  public void deregister(String workerId) {
+  public void deregister(String workerId, String presentedSecret) {
     Instant now = clock.instant();
     WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    checkSecret(workerId, presentedSecret);
     if (w.state() == WorkerState.DEREGISTERED) {
       return;
     }
@@ -132,6 +163,33 @@ public class RegistryService {
         w.legacy(), w.startedAt(), w.registeredAt(), w.lastHeartbeatAt(), null, w.lastSeq(), w.snapshotJson()));
     repo.insertEvent(workerId, now, w.state(), WorkerState.DEREGISTERED, "deregistered", "worker");
     audit.info("deregister worker={} actor=worker", workerId);
+  }
+
+  /**
+   * Admin reset of a worker's secret, for a rebuilt machine or a pod that lost its volume. The worker's next
+   * registration issues a new secret; until then its heartbeats get 404, which makes it register again.
+   */
+  @Transactional
+  public void resetSecret(String workerId, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    repo.setSecretHash(workerId, null);
+    repo.insertEvent(workerId, clock.instant(), w.state(), w.state(), "secret reset", actor);
+    audit.info("reset-secret worker={} actor={}", workerId, actor);
+  }
+
+  /**
+   * Heartbeats and deregistration need the worker's secret. A worker whose secret an admin reset gets 404, so it
+   * registers again and receives a new one.
+   */
+  private void checkSecret(String workerId, String presentedSecret) {
+    String storedHash = repo.findSecretHash(workerId);
+    if (storedHash == null) {
+      throw ApiException.unknownWorker(workerId);
+    }
+    if (!secrets.matches(presentedSecret, storedHash)) {
+      audit.warn("refused call for worker={}: wrong or missing worker secret", workerId);
+      throw ApiException.workerSecret(workerId, presentedSecret == null);
+    }
   }
 
   /** Admin removal of an OFFLINE or DEREGISTERED worker and its history. */

@@ -7,8 +7,8 @@ info:
     Tray is the single source of truth for a Kettle (PDI) execution environment.
 
     * **Worker endpoints** (`POST /workers`, `PUT /workers/{id}/heartbeat`, `DELETE /workers/{id}`)
-      are called by Carte 10.1+ and authenticated with the per-environment **registration token**.
-      A worker may only heartbeat or delete its own `workerId`.
+      are called by Carte 10.1+ and authenticated with the per-environment **registration token**, plus the
+      worker's own **secret** in `X-Tray-Worker-Secret` (see below).
     * **Admin endpoints** (everything else) are called by the Pentaho Server proxy
       (`/api/tray/*`) and authenticated with the **admin service token**. The proxy only
       forwards requests from users with the Administer Security permission.
@@ -19,6 +19,12 @@ info:
     Any state can move to `DEREGISTERED`, and any state moves back to `ONLINE` (or `PENDING`
     in approval mode) when the worker registers again. A worker becomes `STALE` after 3 missed
     heartbeats and `OFFLINE` when its lease ends.
+
+    Worker secrets (CWDI-182): the first registration of a `workerId` stores the secret the worker sends in
+    `X-Tray-Worker-Secret`, or, when it sends none, issues one in the lease's `workerSecret` (shown once). From
+    then on, re-registering that id, heartbeats and deregistration require the secret, so the shared registration
+    token alone can only create new workers. An admin can reset a worker's secret; its next registration then
+    gets a new one. Tray stores only a SHA-256 hash.
 
     Defaults decided for the first release:
 
@@ -56,6 +62,8 @@ paths:
         or link-local address, unless Tray runs in dev mode.
       security:
         - registrationToken: []
+      parameters:
+        - $ref: '#/components/parameters/WorkerSecret'
       requestBody:
         required: true
         content:
@@ -63,12 +71,20 @@ paths:
             schema: { $ref: '#/components/schemas/Registration' }
       responses:
         '200':
-          description: Registered. In approval mode `workerState` is `PENDING`.
+          description: |
+            Registered. In approval mode `workerState` is `PENDING`. `workerSecret` is present when Tray issued a
+            new secret for this worker.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Lease' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: The id is registered with a secret and the request didn't send it (`worker_secret_required`) or sent another (`worker_secret_mismatch`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409': { $ref: '#/components/responses/Conflict' }
     get:
       tags: [admin]
       operationId: listWorkers
@@ -139,6 +155,7 @@ paths:
         - name: force
           in: query
           schema: { type: boolean, default: false }
+        - $ref: '#/components/parameters/WorkerSecret'
       responses:
         '204': { description: Deregistered or removed. }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -161,6 +178,8 @@ paths:
         worker must register again.
       security:
         - registrationToken: []
+      parameters:
+        - $ref: '#/components/parameters/WorkerSecret'
       requestBody:
         required: true
         content:
@@ -175,6 +194,21 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /workers/{id}/reset-secret:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    post:
+      tags: [admin]
+      operationId: resetWorkerSecret
+      summary: Forget a worker's secret (for a rebuilt machine or a lost volume)
+      description: |
+        The worker's next registration gets a new secret. Until then its heartbeats and deregistration answer 404,
+        which makes it register again.
+      responses:
+        '204': { description: Reset. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /workers/{id}/drain:
@@ -370,6 +404,12 @@ components:
       description: Legacy `<masters>` credentials.
 
   parameters:
+    WorkerSecret:
+      name: X-Tray-Worker-Secret
+      in: header
+      required: false
+      description: The worker's own secret. Required once the worker has one; optional on its first registration.
+      schema: { type: string, minLength: 16, maxLength: 256 }
     WorkerId:
       name: id
       in: path
@@ -454,6 +494,9 @@ components:
         workerState: { $ref: '#/components/schemas/WorkerState' }
         leaseSeconds: { type: integer, minimum: 1, examples: [60] }
         heartbeatSeconds: { type: integer, minimum: 1, examples: [15] }
+        workerSecret:
+          type: string
+          description: Present only when Tray issued a new secret. Keep it; it is never shown again.
 
     Metrics:
       type: object
@@ -641,5 +684,5 @@ components:
         error:
           type: string
           description: Machine-readable code.
-          examples: [invalid_request, unauthorized, forbidden, unknown_worker, invalid_state, advertised_url_rejected]
+          examples: [invalid_request, unauthorized, forbidden, unknown_worker, invalid_state, advertised_url_rejected, worker_secret_required, worker_secret_mismatch]
         message: { type: string }

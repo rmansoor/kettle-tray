@@ -121,6 +121,20 @@ public class WorkerRepository {
         == 1;
   }
 
+  /** The stored secret hash, or null when the worker has none (new, or reset by an admin). */
+  public String findSecretHash(String workerId) {
+    // A list, not Optional/findFirst: the column is NULL after a reset, and those reject a null element.
+    java.util.List<String> rows = jdbc.sql("SELECT secret_hash FROM tray_worker WHERE worker_id = ?")
+        .param(workerId)
+        .query((rs, n) -> rs.getString(1))
+        .list();
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  public void setSecretHash(String workerId, String hash) {
+    jdbc.sql("UPDATE tray_worker SET secret_hash = ? WHERE worker_id = ?").params(hash, workerId).update();
+  }
+
   public void delete(String workerId) {
     jdbc.sql("DELETE FROM tray_worker_event WHERE worker_id = ?").param(workerId).update();
     jdbc.sql("DELETE FROM tray_worker WHERE worker_id = ?").param(workerId).update();
