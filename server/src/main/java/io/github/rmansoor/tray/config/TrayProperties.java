@@ -32,6 +32,17 @@ public record TrayProperties(
     @DefaultValue("false") boolean devMode,
     @DefaultValue("90d") Duration eventRetention) {
 
+  /**
+   * The two tokens must differ. With one shared value, every worker token would be checked as the admin token first
+   * and get full admin rights.
+   */
+  public TrayProperties {
+    if (registrationToken != null && !registrationToken.isBlank() && registrationToken.equals(adminToken)) {
+      throw new IllegalArgumentException(
+          "tray.registration-token and tray.admin-token must be different; with one value every worker would be an admin");
+    }
+  }
+
   /** A worker that has been silent this long is STALE. */
   public Duration staleAfter() {
     return Duration.ofSeconds((long) heartbeatSeconds * staleAfterMissedHeartbeats);

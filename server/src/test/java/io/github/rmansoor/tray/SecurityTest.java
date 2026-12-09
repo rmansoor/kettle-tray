@@ -53,6 +53,14 @@ class SecurityTest extends ApiTestSupport {
   }
 
   @Test
+  void onlyHealthIsOpenAmongActuatorEndpoints() throws Exception {
+    mvc.perform(get("/actuator/health/liveness")).andExpect(status().isOk());
+    mvc.perform(get("/actuator/health/readiness")).andExpect(status().isOk());
+    mvc.perform(get("/actuator/info")).andExpect(status().isUnauthorized());
+    mvc.perform(get("/actuator/info").header("Authorization", "Bearer " + ADMIN_TOKEN)).andExpect(status().isForbidden());
+  }
+
+  @Test
   void pathsOutsideTheApiAreDenied() throws Exception {
     mvc.perform(get("/h2-console").header("Authorization", "Bearer " + ADMIN_TOKEN)).andExpect(status().isForbidden());
     mvc.perform(get("/actuator/env").header("Authorization", "Bearer " + ADMIN_TOKEN)).andExpect(status().isForbidden());

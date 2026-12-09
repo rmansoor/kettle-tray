@@ -16,7 +16,7 @@ import org.springframework.security.web.authentication.AnonymousAuthenticationFi
 
 /**
  * Worker endpoints take the registration token; everything else under /api/v1 takes the admin token.
- * Health and info are open for load balancers and Kubernetes probes.
+ * Only health (and its liveness and readiness groups) is open, for load balancers and Kubernetes probes.
  */
 @Configuration(proxyBeanMethods = false)
 class SecurityConfig {
@@ -32,7 +32,7 @@ class SecurityConfig {
         .addFilterBefore(new BearerTokenFilter(props), AnonymousAuthenticationFilter.class)
         .authorizeHttpRequests(a -> a
             .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
-            .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/info").permitAll()
+            .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
             .requestMatchers(HttpMethod.POST, "/api/v1/workers").hasRole(TrayRoles.WORKER)
             .requestMatchers(HttpMethod.PUT, "/api/v1/workers/*/heartbeat").hasRole(TrayRoles.WORKER)
             .requestMatchers(HttpMethod.DELETE, "/api/v1/workers/*").hasAnyRole(TrayRoles.WORKER, TrayRoles.ADMIN)
