@@ -1,0 +1,241 @@
+package io.github.rmansoor.tray.registry;
+
+import io.github.rmansoor.tray.api.Dtos.Environment;
+import io.github.rmansoor.tray.api.Dtos.Heartbeat;
+import io.github.rmansoor.tray.api.Dtos.HeartbeatAck;
+import io.github.rmansoor.tray.api.Dtos.Lease;
+import io.github.rmansoor.tray.api.Dtos.Registration;
+import io.github.rmansoor.tray.api.Dtos.RunTotals;
+import io.github.rmansoor.tray.api.Dtos.Slots;
+import io.github.rmansoor.tray.api.Dtos.Worker;
+import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
+import io.github.rmansoor.tray.api.Dtos.WorkerEvent;
+import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
+import io.github.rmansoor.tray.config.TrayProperties;
+import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Collection;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+/** The worker registry: registration, heartbeats, deregistration and admin reads. */
+@Service
+public class RegistryService {
+
+  /** Audit trail of register, deregister and remove, with the actor. */
+  private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
+
+  private static final TypeReference<Map<String, String>> LABELS = new TypeReference<>() {};
+
+  private final WorkerRepository repo;
+  private final AdvertisedUrlPolicy urlPolicy;
+  private final TrayProperties props;
+  private final Clock clock;
+  private final JsonMapper json;
+
+  public RegistryService(
+      WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, TrayProperties props, Clock clock, JsonMapper json) {
+    this.repo = repo;
+    this.urlPolicy = urlPolicy;
+    this.props = props;
+    this.clock = clock;
+    this.json = json;
+  }
+
+  /** Registers a worker, or re-registers it with the same id (upsert): a restart keeps its history. */
+  @Transactional
+  public Lease register(Registration r) {
+    urlPolicy.check(r.advertisedUrl());
+    Instant now = clock.instant();
+    WorkerRow existing = repo.findForUpdate(r.workerId()).orElse(null);
+
+    boolean approved = existing != null ? existing.approved() || !props.approvalRequired() : !props.approvalRequired();
+    WorkerState desired = existing != null ? existing.desiredState() : WorkerState.ONLINE;
+    WorkerState state = approved ? desired : WorkerState.PENDING;
+
+    WorkerRow row = new WorkerRow(
+        r.workerId(), r.name(), r.advertisedUrl(), r.pdiVersion(), r.javaVersion(), r.os(), r.cpuCores(),
+        r.maxHeapBytes(), r.slots(), writeLabels(r.labels()), state, desired, approved, false, r.startedAt(),
+        now, null, now.plus(props.lease()), -1, null);
+
+    if (existing == null) {
+      try {
+        repo.insert(row);
+      } catch (DuplicateKeyException race) {
+        // Another registration for the same id won the insert; this one becomes the update.
+        repo.update(row);
+      }
+      repo.insertEvent(r.workerId(), now, null, state, "registered", "worker");
+    } else {
+      repo.update(row);
+      repo.insertEvent(r.workerId(), now, existing.state(), state, "re-registered", "worker");
+    }
+    audit.info("register worker={} name={} url={} state={}", r.workerId(), r.name(), r.advertisedUrl(), state);
+    return new Lease(r.workerId(), state, props.leaseSeconds(), props.heartbeatSeconds());
+  }
+
+  /**
+   * Records a heartbeat and renews the lease. A worker Tray doesn't know, or one that went OFFLINE or
+   * DEREGISTERED, gets 404 and registers again. A beat whose seq isn't newer than the last accepted
+   * one is dropped, but still answered.
+   */
+  @Transactional
+  public HeartbeatAck heartbeat(String workerId, Heartbeat hb) {
+    Instant now = clock.instant();
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    if (!w.state().isLive()) {
+      throw ApiException.unknownWorker(workerId);
+    }
+    if (hb.seq() <= w.lastSeq()) {
+      return ack(w.state(), w.desiredState(), w.lastSeq());
+    }
+
+    WorkerState state = w.state();
+    if (state == WorkerState.STALE) {
+      state = w.approved() ? w.desiredState() : WorkerState.PENDING;
+      repo.insertEvent(workerId, now, WorkerState.STALE, state, "heartbeat resumed", "worker");
+    }
+    // Phase 1 counts busy slots as running runs; CWDI-175 replaces this with the run table.
+    WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), hb.metrics().slotsInUse());
+    repo.update(new WorkerRow(
+        w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),
+        w.maxHeap(), w.slots(), w.labelsJson(), state, w.desiredState(), w.approved(), w.legacy(), w.startedAt(),
+        w.registeredAt(), now, now.plus(props.lease()), hb.seq(), json.writeValueAsString(snapshot)));
+    return ack(state, w.desiredState(), hb.seq());
+  }
+
+  /** Clean deregistration by the worker itself, on shutdown or stopCarte. Repeating it is harmless. */
+  @Transactional
+  public void deregister(String workerId) {
+    Instant now = clock.instant();
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    if (w.state() == WorkerState.DEREGISTERED) {
+      return;
+    }
+    repo.update(new WorkerRow(
+        w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),
+        w.maxHeap(), w.slots(), w.labelsJson(), WorkerState.DEREGISTERED, w.desiredState(), w.approved(),
+        w.legacy(), w.startedAt(), w.registeredAt(), w.lastHeartbeatAt(), null, w.lastSeq(), w.snapshotJson()));
+    repo.insertEvent(workerId, now, w.state(), WorkerState.DEREGISTERED, "deregistered", "worker");
+    audit.info("deregister worker={} actor=worker", workerId);
+  }
+
+  /** Admin removal of an OFFLINE or DEREGISTERED worker and its history. */
+  @Transactional
+  public void forceRemove(String workerId, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    if (w.state() != WorkerState.OFFLINE && w.state() != WorkerState.DEREGISTERED) {
+      throw ApiException.invalidState(
+          "Only OFFLINE or DEREGISTERED workers can be removed; " + workerId + " is " + w.state() + ".");
+    }
+    repo.delete(workerId);
+    audit.info("remove worker={} actor={}", workerId, actor);
+  }
+
+  @Transactional(readOnly = true)
+  public List<Worker> list(Collection<WorkerState> states, Collection<String> labelFilters, String q) {
+    Map<String, String> wanted = parseLabelFilters(labelFilters);
+    String needle = q == null || q.isBlank() ? null : q.toLowerCase(Locale.ROOT);
+    return repo.findAll().stream()
+        .filter(w -> states == null || states.isEmpty() || states.contains(w.state()))
+        .map(this::toWorker)
+        .filter(w -> w.labels().entrySet().containsAll(wanted.entrySet()))
+        .filter(w -> needle == null
+            || w.name().toLowerCase(Locale.ROOT).contains(needle)
+            || w.workerId().toLowerCase(Locale.ROOT).contains(needle)
+            || w.advertisedUrl().toLowerCase(Locale.ROOT).contains(needle))
+        .toList();
+  }
+
+  @Transactional(readOnly = true)
+  public WorkerDetail get(String workerId) {
+    WorkerRow w = repo.find(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    List<WorkerEvent> events = repo.findEvents(workerId).stream()
+        .map(e -> new WorkerEvent(e.at(), e.fromState(), e.toState(), e.reason(), e.actor()))
+        .toList();
+    return new WorkerDetail(toWorker(w), events);
+  }
+
+  @Transactional(readOnly = true)
+  public Environment environment() {
+    Instant now = clock.instant();
+    List<WorkerRow> all = repo.findAll();
+    Map<WorkerState, Integer> counts = new EnumMap<>(WorkerState.class);
+    for (WorkerState s : WorkerState.values()) {
+      counts.put(s, 0);
+    }
+    int inUse = 0;
+    int total = 0;
+    Instant oldest = null;
+    for (WorkerRow w : all) {
+      counts.merge(w.state(), 1, Integer::sum);
+      if (w.state().isServing()) {
+        total += w.slots();
+        WorkerSnapshot s = readSnapshot(w.snapshotJson());
+        inUse += s == null ? 0 : s.metrics().slotsInUse();
+      }
+      if (Set.of(WorkerState.ONLINE, WorkerState.DRAINING, WorkerState.STALE).contains(w.state())
+          && (oldest == null || w.lastSeenAt().isBefore(oldest))) {
+        oldest = w.lastSeenAt();
+      }
+    }
+    Long oldestAge = oldest == null ? null : Math.max(0, Duration.between(oldest, now).toSeconds());
+    // Queue depth and run totals arrive with the dispatcher and run history (phase 2).
+    return new Environment(
+        now, counts, new Slots(inUse, total), 0, new RunTotals(0, 0), oldestAge, props.approvalRequired());
+  }
+
+  private HeartbeatAck ack(WorkerState state, WorkerState desired, long acceptedSeq) {
+    WorkerState desiredState = state == WorkerState.PENDING ? null : desired;
+    return new HeartbeatAck(state, desiredState, props.leaseSeconds(), props.heartbeatSeconds(), acceptedSeq);
+  }
+
+  Worker toWorker(WorkerRow w) {
+    return new Worker(
+        w.workerId(), w.name(), w.advertisedUrl(), w.state(), w.legacy(), w.pdiVersion(), w.javaVersion(), w.os(),
+        w.cpuCores(), w.maxHeap(), w.slots(), readLabels(w.labelsJson()), w.startedAt(), w.registeredAt(),
+        w.lastHeartbeatAt(), w.leaseExpiresAt(), props.heartbeatSeconds(),
+        w.state().isLive() ? readSnapshot(w.snapshotJson()) : null);
+  }
+
+  private static Map<String, String> parseLabelFilters(Collection<String> filters) {
+    Map<String, String> wanted = new LinkedHashMap<>();
+    if (filters == null) {
+      return wanted;
+    }
+    for (String f : filters) {
+      int eq = f.indexOf('=');
+      if (eq <= 0) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request", "label filters look like key=value");
+      }
+      wanted.put(f.substring(0, eq), f.substring(eq + 1));
+    }
+    return wanted;
+  }
+
+  private String writeLabels(Map<String, String> labels) {
+    return json.writeValueAsString(labels == null ? Map.of() : labels);
+  }
+
+  private Map<String, String> readLabels(String s) {
+    return s == null || s.isBlank() ? Map.of() : json.readValue(s, LABELS);
+  }
+
+  private WorkerSnapshot readSnapshot(String s) {
+    return s == null ? null : json.readValue(s, WorkerSnapshot.class);
+  }
+}

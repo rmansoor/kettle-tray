@@ -1,0 +1,119 @@
+package io.github.rmansoor.tray.api;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
+import io.github.rmansoor.tray.registry.WorkerState;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+/** Request and response bodies of the Tray /api/v1 contract (api/openapi.yaml). */
+public final class Dtos {
+
+  private Dtos() {}
+
+  public static final String WORKER_ID_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._-]*$";
+
+  /** POST /workers. */
+  public record Registration(
+      @NotBlank @Size(max = 128) @Pattern(regexp = WORKER_ID_PATTERN) String workerId,
+      @NotBlank @Size(max = 255) String name,
+      @NotBlank @Size(max = 2048) String advertisedUrl,
+      @NotBlank @Size(max = 64) String pdiVersion,
+      @Size(max = 64) String javaVersion,
+      @Size(max = 255) String os,
+      @NotNull @Min(1) Integer cpuCores,
+      @Min(0) Long maxHeapBytes,
+      @NotNull @Min(1) Integer slots,
+      Map<String, String> labels,
+      @NotNull Instant startedAt) {}
+
+  /** Reply to a registration. */
+  public record Lease(String workerId, WorkerState workerState, int leaseSeconds, int heartbeatSeconds) {}
+
+  public record Metrics(
+      @NotNull @Min(0) Long heapUsedBytes,
+      @NotNull @Min(0) Long heapMaxBytes,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Min(0) Long cpuProcessMillis,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Double loadAverage,
+      @NotNull @Min(0) Integer threadCount,
+      @NotNull @Min(0) Long uptimeMs,
+      @NotNull @Min(0) Integer slotsInUse) {}
+
+  public record RunDelta(
+      @NotBlank String carteId,
+      @NotBlank @Pattern(regexp = "job|trans") String kind,
+      @NotBlank String name,
+      @NotBlank String status,
+      String error,
+      Instant startedAt,
+      Instant endedAt,
+      String trayJobId) {}
+
+  /** PUT /workers/{id}/heartbeat. */
+  public record Heartbeat(
+      @NotNull @Min(0) Long seq,
+      @NotNull Instant at,
+      @NotNull @Valid Metrics metrics,
+      @Size(max = 500) List<@Valid RunDelta> runs) {}
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record HeartbeatAck(
+      WorkerState workerState,
+      WorkerState desiredState,
+      int leaseSeconds,
+      int heartbeatSeconds,
+      long acceptedSeq) {}
+
+  public record WorkerSnapshot(Instant at, Metrics metrics, int runningCount) {}
+
+  public record Worker(
+      String workerId,
+      String name,
+      String advertisedUrl,
+      WorkerState state,
+      boolean legacy,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String pdiVersion,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String javaVersion,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String os,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Integer cpuCores,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long maxHeapBytes,
+      int slots,
+      Map<String, String> labels,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Instant startedAt,
+      Instant registeredAt,
+      Instant lastHeartbeatAt,
+      Instant leaseExpiresAt,
+      int heartbeatSeconds,
+      WorkerSnapshot snapshot) {}
+
+  public record WorkerEvent(Instant at, WorkerState fromState, WorkerState toState, String reason, String actor) {}
+
+  /** GET /workers/{id}: the worker plus its state history, newest first. */
+  public record WorkerDetail(@JsonUnwrapped Worker worker, List<WorkerEvent> events) {}
+
+  public record WorkerList(List<Worker> workers) {}
+
+  public record Slots(int inUse, int total) {}
+
+  public record RunTotals(int total, int failed) {}
+
+  /** GET /environment. */
+  public record Environment(
+      Instant at,
+      Map<WorkerState, Integer> workers,
+      Slots slots,
+      int queueDepth,
+      RunTotals runs24h,
+      Long oldestHeartbeatAgeSeconds,
+      boolean approvalRequired) {}
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record ErrorBody(String error, String message) {}
+}
