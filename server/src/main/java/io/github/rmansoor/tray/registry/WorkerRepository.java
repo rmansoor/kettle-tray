@@ -131,6 +131,23 @@ public class WorkerRepository {
     return rows.isEmpty() ? null : rows.get(0);
   }
 
+  /** The hash of the secret an admin last reset, or null. */
+  public String findRevokedSecretHash(String workerId) {
+    java.util.List<String> rows = jdbc.sql("SELECT revoked_secret_hash FROM tray_worker WHERE worker_id = ?")
+        .param(workerId)
+        .query((rs, n) -> rs.getString(1))
+        .list();
+    return rows.isEmpty() ? null : rows.get(0);
+  }
+
+  /** Moves the current secret to revoked; the next registration gets a new one. */
+  public void revokeSecret(String workerId) {
+    jdbc.sql("UPDATE tray_worker SET revoked_secret_hash = secret_hash, secret_hash = NULL WHERE worker_id = ?"
+            + " AND secret_hash IS NOT NULL")
+        .param(workerId)
+        .update();
+  }
+
   public void setSecretHash(String workerId, String hash) {
     jdbc.sql("UPDATE tray_worker SET secret_hash = ? WHERE worker_id = ?").params(hash, workerId).update();
   }

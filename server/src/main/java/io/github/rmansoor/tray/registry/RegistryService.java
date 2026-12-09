@@ -78,6 +78,12 @@ public class RegistryService {
     }
     String issuedSecret = null;
     String newHash = storedHash;
+    if (storedHash == null && presentedSecret != null && existing != null
+        && secrets.matches(presentedSecret, repo.findRevokedSecretHash(r.workerId()))) {
+      // The secret an admin reset: never accept it back. Issue a fresh one; the worker saves it.
+      audit.info("register worker={} presented its revoked secret; issuing a new one", r.workerId());
+      presentedSecret = null;
+    }
     if (storedHash == null) {
       if (presentedSecret != null && !secrets.acceptable(presentedSecret)) {
         throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",
@@ -166,13 +172,14 @@ public class RegistryService {
   }
 
   /**
-   * Admin reset of a worker's secret, for a rebuilt machine or a pod that lost its volume. The worker's next
-   * registration issues a new secret; until then its heartbeats get 404, which makes it register again.
+   * Admin reset of a worker's secret, for a rebuilt machine, a pod that lost its volume, or a leaked secret. The old
+   * secret is revoked: presenting it again gets a freshly issued secret, never the old one back. Until the worker
+   * registers again its heartbeats get 404, which makes it do so.
    */
   @Transactional
   public void resetSecret(String workerId, String actor) {
     WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
-    repo.setSecretHash(workerId, null);
+    repo.revokeSecret(workerId);
     repo.insertEvent(workerId, clock.instant(), w.state(), w.state(), "secret reset", actor);
     audit.info("reset-secret worker={} actor={}", workerId, actor);
   }

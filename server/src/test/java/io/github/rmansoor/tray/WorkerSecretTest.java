@@ -96,6 +96,31 @@ class WorkerSecretTest extends ApiTestSupport {
   }
 
   @Test
+  void aResetSecretIsNeverAcceptedBack() throws Exception {
+    register(registration("w1")).andExpect(status().isOk());
+    String old = secrets.get("w1");
+    resetSecret("w1", ADMIN_TOKEN).andExpect(status().isNoContent());
+
+    // The running worker still holds the old secret and re-registers with it: it gets a new one instead.
+    ResultActions r = registerWithSecret(registration("w1"), old).andExpect(status().isOk())
+        .andExpect(jsonPath("$.workerSecret").isString());
+    String fresh = secrets.get("w1");
+    assertThat(fresh).isNotEqualTo(old);
+    assertMatchesResponse("/workers", "post", 200, body(r));
+    beatWithSecret("w1", heartbeat(1, 0), old).andExpect(status().isForbidden());
+    beatWithSecret("w1", heartbeat(1, 0), fresh).andExpect(status().isOk());
+  }
+
+  @Test
+  void aChosenSecretAfterAResetMustBeANewOne() throws Exception {
+    registerWithSecret(registration("w1"), CHOSEN).andExpect(status().isOk());
+    resetSecret("w1", ADMIN_TOKEN).andExpect(status().isNoContent());
+    registerWithSecret(registration("w1"), "another-chosen-secret-987654321").andExpect(status().isOk())
+        .andExpect(jsonPath("$.workerSecret").doesNotExist());
+    beatWithSecret("w1", heartbeat(1, 0), "another-chosen-secret-987654321").andExpect(status().isOk());
+  }
+
+  @Test
   void onlyAdminsResetSecrets() throws Exception {
     register(registration("w1")).andExpect(status().isOk());
     resetSecret("w1", WORKER_TOKEN).andExpect(status().isForbidden());
