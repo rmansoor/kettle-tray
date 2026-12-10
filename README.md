@@ -51,6 +51,9 @@ Outside dev, Tray won't start without both tokens:
 | `tray.stale-after-missed-heartbeats` | `TRAY_STALE_AFTER_MISSED_HEARTBEATS` | 3 |
 | `tray.approval-required` | `TRAY_APPROVAL_REQUIRED` | false until the approve endpoint ships (CWDI-179) |
 | `tray.dev-mode` | `TRAY_DEV_MODE` | false |
+| `tray.workers.allowed-cidrs` | `TRAY_WORKERS_ALLOWEDCIDRS` | empty: any address except loopback, link-local, wildcard and multicast. Set it to your worker subnets in production, e.g. `10.20.0.0/16,fd00:20::/64`. Checked at registration and on every connection |
+| `tray.workers.connect-timeout` | `TRAY_WORKERS_CONNECTTIMEOUT` | 5s |
+| `tray.workers.read-timeout` | `TRAY_WORKERS_READTIMEOUT` | 30s |
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
 
 Health and readiness are at `/actuator/health`, `/actuator/health/liveness` and `/actuator/health/readiness`.

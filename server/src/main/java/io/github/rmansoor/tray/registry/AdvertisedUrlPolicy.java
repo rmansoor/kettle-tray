@@ -1,6 +1,5 @@
 package io.github.rmansoor.tray.registry;
 
-import io.github.rmansoor.tray.config.TrayProperties;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -16,15 +15,17 @@ import org.springframework.stereotype.Component;
  * Checks the address a worker asks Tray to dial back. Tray calls that address with the cluster
  * service account, so a token holder must not be able to point it at Tray's own host or at a
  * link-local metadata service (SSRF). Outside dev mode Tray rejects non-http(s) URLs and any host
- * that is, or resolves to, a loopback, link-local or wildcard address. A name that doesn't resolve
- * yet is accepted, since DNS for a new pod can lag its first registration.
+ * that is, or resolves to, a loopback, link-local, wildcard or multicast address, and with
+ * {@code tray.workers.allowed-cidrs} set, any address outside those ranges ({@link WorkerAddressRules}).
+ * A name that doesn't resolve yet is accepted, since DNS for a new pod can lag its first
+ * registration; {@code WorkerDialer} checks the address again every time Tray connects.
  */
 @Component
 public class AdvertisedUrlPolicy {
 
   private static final Logger log = LoggerFactory.getLogger(AdvertisedUrlPolicy.class);
 
-  private final boolean devMode;
+  private final WorkerAddressRules rules;
   private final Resolver resolver;
 
   /** Name lookup, replaceable in tests. */
@@ -34,13 +35,17 @@ public class AdvertisedUrlPolicy {
   }
 
   @Autowired
-  public AdvertisedUrlPolicy(TrayProperties props) {
-    this(props.devMode(), InetAddress::getAllByName);
+  public AdvertisedUrlPolicy(WorkerAddressRules rules) {
+    this(rules, InetAddress::getAllByName);
+  }
+
+  AdvertisedUrlPolicy(WorkerAddressRules rules, Resolver resolver) {
+    this.rules = rules;
+    this.resolver = resolver;
   }
 
   AdvertisedUrlPolicy(boolean devMode, Resolver resolver) {
-    this.devMode = devMode;
-    this.resolver = resolver;
+    this(new WorkerAddressRules(devMode, java.util.List.of()), resolver);
   }
 
   public void check(String advertisedUrl) {
@@ -58,11 +63,8 @@ public class AdvertisedUrlPolicy {
     if (host == null || host.isBlank()) {
       throw rejected("advertisedUrl has no host");
     }
-    if (devMode) {
-      return;
-    }
     String bare = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
-    if (bare.equalsIgnoreCase("localhost") || bare.toLowerCase(Locale.ROOT).endsWith(".localhost")) {
+    if (!rules.devMode() && (bare.equalsIgnoreCase("localhost") || bare.toLowerCase(Locale.ROOT).endsWith(".localhost"))) {
       throw rejected("advertisedUrl must not point to localhost");
     }
     InetAddress[] addresses;
@@ -73,9 +75,9 @@ public class AdvertisedUrlPolicy {
       return;
     }
     for (InetAddress a : addresses) {
-      if (a.isLoopbackAddress() || a.isLinkLocalAddress() || a.isAnyLocalAddress()) {
-        throw rejected("advertisedUrl must not point to a loopback, link-local or wildcard address");
-      }
+      rules.refusal(a).ifPresent(why -> {
+        throw rejected("advertisedUrl " + why);
+      });
     }
   }
 

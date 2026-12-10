@@ -3,7 +3,9 @@ package io.github.rmansoor.tray.config;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import io.github.rmansoor.tray.registry.AddressRange;
 import java.time.Duration;
+import java.util.List;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
@@ -19,6 +21,7 @@ import org.springframework.validation.annotation.Validated;
  * @param approvalRequired new workers wait in PENDING until an admin approves them
  * @param devMode allows loopback and link-local advertised URLs, for local testing only
  * @param eventRetention how long worker state history is kept
+ * @param workers rules for the worker addresses Tray connects to
  */
 @Validated
 @ConfigurationProperties("tray")
@@ -30,7 +33,8 @@ public record TrayProperties(
     @DefaultValue("3") @Min(1) int staleAfterMissedHeartbeats,
     @DefaultValue("false") boolean approvalRequired,
     @DefaultValue("false") boolean devMode,
-    @DefaultValue("90d") Duration eventRetention) {
+    @DefaultValue("90d") Duration eventRetention,
+    @DefaultValue Workers workers) {
 
   /**
    * The two tokens must differ. With one shared value, every worker token would be checked as the admin token first
@@ -40,6 +44,30 @@ public record TrayProperties(
     if (registrationToken != null && !registrationToken.isBlank() && registrationToken.equals(adminToken)) {
       throw new IllegalArgumentException(
           "tray.registration-token and tray.admin-token must be different; with one value every worker would be an admin");
+    }
+  }
+
+  /**
+   * Worker address rules ({@code tray.workers.*}).
+   *
+   * @param allowedCidrs when not empty, Tray only connects to workers whose address is in one of these ranges, e.g.
+   *     {@code tray.workers.allowed-cidrs=10.20.0.0/16,fd00:20::/64}; checked at registration and at every connection
+   * @param connectTimeout how long Tray waits to connect to a worker
+   * @param readTimeout how long Tray waits for a worker's answer
+   */
+  public record Workers(
+      @DefaultValue List<String> allowedCidrs,
+      @DefaultValue("5s") Duration connectTimeout,
+      @DefaultValue("30s") Duration readTimeout) {
+
+    /** Fails at startup on a range that doesn't parse, rather than silently allowing everything. */
+    public Workers {
+      allowedCidrs = allowedCidrs == null ? List.of() : allowedCidrs.stream().map(String::trim).filter(c -> !c.isEmpty()).toList();
+      allowedCidrs.forEach(AddressRange::parse);
+    }
+
+    public List<AddressRange> allowedRanges() {
+      return allowedCidrs.stream().map(AddressRange::parse).toList();
     }
   }
 

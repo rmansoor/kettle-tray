@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 class AdvertisedUrlPolicyTest {
@@ -42,5 +43,21 @@ class AdvertisedUrlPolicyTest {
     var policy = new AdvertisedUrlPolicy(true, host -> new InetAddress[] {InetAddress.getLoopbackAddress()});
     assertThatCode(() -> policy.check("http://localhost:8081")).doesNotThrowAnyException();
     assertThatThrownBy(() -> policy.check("ftp://localhost/")).isInstanceOf(ApiException.class);
+  }
+
+  @Test
+  void anAddressOutsideTheAllowedRangesIsRejectedAtRegistration() {
+    var rules = new WorkerAddressRules(false, List.of(AddressRange.parse("10.20.0.0/16")));
+    var outside = new AdvertisedUrlPolicy(rules, host -> new InetAddress[] {InetAddress.getByName("10.30.0.5")});
+    assertThatThrownBy(() -> outside.check("https://worker-09.internal:8081"))
+        .isInstanceOf(ApiException.class)
+        .hasMessageContaining("allowed worker address ranges");
+    var inside = new AdvertisedUrlPolicy(rules, host -> new InetAddress[] {InetAddress.getByName("10.20.1.9")});
+    assertThatCode(() -> inside.check("https://worker-01.internal:8081")).doesNotThrowAnyException();
+  }
+
+  @Test
+  void aMulticastAddressIsRejected() {
+    assertThatThrownBy(() -> resolvingTo("224.0.0.251").check("http://mdns.example:8081")).isInstanceOf(ApiException.class);
   }
 }
