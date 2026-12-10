@@ -34,8 +34,16 @@ public final class Dtos {
       Map<String, String> labels,
       @NotNull Instant startedAt) {}
 
-  /** Reply to a registration. */
-  public record Lease(String workerId, WorkerState workerState, int leaseSeconds, int heartbeatSeconds) {}
+  /**
+   * Reply to a registration. {@code workerSecret} is present only when Tray issued a new secret: keep it and send
+   * it in {@code X-Tray-Worker-Secret} from now on. It is never shown again.
+   */
+  public record Lease(
+      String workerId,
+      WorkerState workerState,
+      int leaseSeconds,
+      int heartbeatSeconds,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String workerSecret) {}
 
   public record Metrics(
       @NotNull @Min(0) Long heapUsedBytes,

@@ -36,6 +36,8 @@ const map = {
   'registration.json': ref('Registration'),
   'lease.json': ref('Lease'),
   'lease-pending.json': ref('Lease'),
+  'lease-reregistered.json': ref('Lease'),
+  'error-worker-secret.json': ref('Error'),
   'heartbeat.json': ref('Heartbeat'),
   'heartbeat-ack.json': ref('HeartbeatAck'),
   'heartbeat-ack-drain.json': ref('HeartbeatAck'),

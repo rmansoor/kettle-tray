@@ -2,5 +2,6 @@
   "workerId": "carte-worker-7f9c",
   "workerState": "ONLINE",
   "leaseSeconds": 60,
-  "heartbeatSeconds": 15
+  "heartbeatSeconds": 15,
+  "workerSecret": "q9Zp1x3TfV0b-sample-secret-4kLm8RwYc2Nd7Ue5Hj"
 }

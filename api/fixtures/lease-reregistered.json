@@ -1,0 +1,6 @@
+{
+  "workerId": "carte-worker-7f9c",
+  "workerState": "ONLINE",
+  "leaseSeconds": 60,
+  "heartbeatSeconds": 15
+}

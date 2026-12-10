@@ -30,14 +30,15 @@ class TrayPropertiesTest {
   @Test
   void trayDoesNotStartWithIdenticalTokens() {
     Throwable failure = null;
+    // Command-line arguments, not default properties: application.properties would override those, and the
+    // test would then run against the on-disk database.
     try (var ctx = new SpringApplicationBuilder(TrayServerApplication.class)
-        .properties(
-            "spring.datasource.url=jdbc:h2:mem:tray-same-token;DB_CLOSE_DELAY=-1",
-            "server.port=0",
-            "tray.reaper.enabled=false",
-            "tray.registration-token=same-token-0123456789",
-            "tray.admin-token=same-token-0123456789")
-        .run()) {
+        .run(
+            "--spring.datasource.url=jdbc:h2:mem:tray-same-token;DB_CLOSE_DELAY=-1",
+            "--server.port=0",
+            "--tray.reaper.enabled=false",
+            "--tray.registration-token=same-token-0123456789",
+            "--tray.admin-token=same-token-0123456789")) {
       // started: that's the bug
     } catch (Exception e) {
       failure = e;

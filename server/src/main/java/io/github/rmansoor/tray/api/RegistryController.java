@@ -9,6 +9,7 @@ import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerList;
 import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.registry.RegistryService;
+import io.github.rmansoor.tray.registry.WorkerSecrets;
 import io.github.rmansoor.tray.registry.WorkerState;
 import io.github.rmansoor.tray.security.TrayRoles;
 import jakarta.validation.Valid;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -38,19 +40,27 @@ class RegistryController {
   }
 
   @PostMapping("/workers")
-  Lease register(@Valid @RequestBody Registration registration) {
-    return registry.register(registration);
+  Lease register(
+      @Valid @RequestBody Registration registration,
+      @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret) {
+    return registry.register(registration, secret);
   }
 
   @PutMapping("/workers/{id}/heartbeat")
-  HeartbeatAck heartbeat(@PathVariable String id, @Valid @RequestBody Heartbeat heartbeat) {
-    return registry.heartbeat(id, heartbeat);
+  HeartbeatAck heartbeat(
+      @PathVariable String id,
+      @Valid @RequestBody Heartbeat heartbeat,
+      @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret) {
+    return registry.heartbeat(id, heartbeat, secret);
   }
 
   /** The worker deregisters itself; an admin removes an offline worker with force=true. */
   @DeleteMapping("/workers/{id}")
   ResponseEntity<Void> delete(
-      @PathVariable String id, @RequestParam(defaultValue = "false") boolean force, Authentication auth) {
+      @PathVariable String id,
+      @RequestParam(defaultValue = "false") boolean force,
+      @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret,
+      Authentication auth) {
     boolean admin = TrayRoles.isAdmin(auth);
     if (admin && !force) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request", "Admins remove workers with force=true.");
@@ -61,8 +71,15 @@ class RegistryController {
     if (admin) {
       registry.forceRemove(id, "admin");
     } else {
-      registry.deregister(id);
+      registry.deregister(id, secret);
     }
+    return ResponseEntity.noContent().build();
+  }
+
+  /** Admin: forget a worker's secret so its next registration gets a new one. */
+  @PostMapping("/workers/{id}/reset-secret")
+  ResponseEntity<Void> resetSecret(@PathVariable String id) {
+    registry.resetSecret(id, "admin");
     return ResponseEntity.noContent().build();
   }
 

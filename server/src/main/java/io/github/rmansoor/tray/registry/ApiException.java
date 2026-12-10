@@ -26,6 +26,14 @@ public class ApiException extends RuntimeException {
     return new ApiException(HttpStatus.NOT_FOUND, "unknown_worker", "No worker " + workerId + "; register again.");
   }
 
+  /** 403 for a missing or wrong worker secret. */
+  public static ApiException workerSecret(String workerId, boolean missing) {
+    return new ApiException(HttpStatus.FORBIDDEN, missing ? "worker_secret_required" : "worker_secret_mismatch",
+        "Worker " + workerId + " is registered with a different secret"
+            + (missing ? ", and none was sent" : "")
+            + ". An admin can reset it (POST /api/v1/workers/" + workerId + "/reset-secret).");
+  }
+
   public static ApiException invalidState(String message) {
     return new ApiException(HttpStatus.CONFLICT, "invalid_state", message);
   }
