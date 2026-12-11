@@ -119,6 +119,79 @@ public class JobRepository {
         .update() == 1;
   }
 
+  // ---- Dispatch (CWDI-189). Each change is one conditional UPDATE, so two writers can't both move a job.
+
+  /** Takes a queued job for a worker; false if it is no longer queued (cancelled, or taken by another Tray). */
+  public boolean claim(String jobId, String workerId, Instant at, String placement) {
+    return jdbc.sql("""
+            UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = NULL, dispatched_at = ?,
+              started_at = NULL, ended_at = NULL, attempts = attempts + 1, placement = ?, error = NULL
+            WHERE job_id = ? AND state = 'QUEUED'""")
+        .params(workerId, ts(at), placement, jobId)
+        .update() == 1;
+  }
+
+  /** Records the Carte id the worker answered with, unless the heartbeat already set it. */
+  public void setCarteId(String jobId, String workerId, String carteId) {
+    jdbc.sql("UPDATE tray_job SET carte_id = ? WHERE job_id = ? AND worker_id = ? AND carte_id IS NULL")
+        .params(carteId, jobId, workerId)
+        .update();
+  }
+
+  /**
+   * The worker didn't start the job: back to the queue, never to that worker again. The refusal doesn't count as an
+   * attempt.
+   */
+  public boolean requeue(String jobId, String workerId, String excludedJson, String error) {
+    return jdbc.sql("""
+            UPDATE tray_job SET state = 'QUEUED', worker_id = NULL, carte_id = NULL, dispatched_at = NULL,
+              attempts = attempts - 1, excluded_workers = ?, error = ?
+            WHERE job_id = ? AND state = 'DISPATCHED' AND worker_id = ? AND carte_id IS NULL""")
+        .params(excludedJson, error, jobId, workerId)
+        .update() == 1;
+  }
+
+  /** Ends a job that is still {@code from}. */
+  public boolean finish(String jobId, JobState from, JobState to, Instant endedAt, String error) {
+    return jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ?, error = ? WHERE job_id = ? AND state = ?")
+        .params(to.name(), ts(endedAt), error, jobId, from.name())
+        .update() == 1;
+  }
+
+  /** A dispatched job the worker reports running: RUNNING, with its Carte id and start time. */
+  public boolean markRunning(String jobId, String workerId, String carteId, Instant startedAt) {
+    return jdbc.sql("""
+            UPDATE tray_job SET state = 'RUNNING', carte_id = ?, started_at = ?
+            WHERE job_id = ? AND state = 'DISPATCHED' AND worker_id = ? AND (carte_id IS NULL OR carte_id = ?)""")
+        .params(carteId, ts(startedAt), jobId, workerId, carteId)
+        .update() == 1;
+  }
+
+  /** A dispatched or running job the worker reports ended. */
+  public boolean markEnded(String jobId, String workerId, String carteId, JobState to, Instant startedAt,
+      Instant endedAt, String error) {
+    return jdbc.sql("""
+            UPDATE tray_job SET state = ?, carte_id = ?, started_at = COALESCE(started_at, ?), ended_at = ?, error = ?
+            WHERE job_id = ? AND state IN ('DISPATCHED', 'RUNNING') AND worker_id = ?
+              AND (carte_id IS NULL OR carte_id = ?)""")
+        .params(to.name(), carteId, ts(startedAt), ts(endedAt), error, jobId, workerId, carteId)
+        .update() == 1;
+  }
+
+  /** Why a queued job is still waiting, written only when it changes. */
+  public void setWaitingReason(String jobId, String reason) {
+    jdbc.sql("""
+            UPDATE tray_job SET placement = ?
+            WHERE job_id = ? AND state = 'QUEUED' AND (placement IS NULL OR placement <> ?)""")
+        .params(reason, jobId, reason)
+        .update();
+  }
+
+  public String findExcludedWorkers(String jobId) {
+    return jdbc.sql("SELECT excluded_workers FROM tray_job WHERE job_id = ?").param(jobId).query(String.class)
+        .optional().orElse(null);
+  }
+
   /** A job Tray handed to a worker that hasn't ended yet. */
   public record ActiveDispatch(String workerId, Instant dispatchedAt) {}
 
