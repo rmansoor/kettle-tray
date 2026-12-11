@@ -25,6 +25,7 @@ import org.springframework.validation.annotation.Validated;
  * @param submitToken optional bearer token for whatever submits jobs (a scheduler, a pipeline): it can submit, read
  *     and cancel jobs and nothing else. Blank: only the admin token can submit
  * @param placement how much free slots, CPU load and free heap count when Tray picks a worker for a job
+ * @param runs how long Tray keeps the run history
  */
 @Validated
 @ConfigurationProperties("tray")
@@ -39,7 +40,8 @@ public record TrayProperties(
     @DefaultValue("90d") Duration eventRetention,
     @DefaultValue Workers workers,
     @DefaultValue("") String submitToken,
-    @DefaultValue Placement placement) {
+    @DefaultValue Placement placement,
+    @DefaultValue Runs runs) {
 
   /**
    * The two tokens must differ. With one shared value, every worker token would be checked as the admin token first
@@ -51,6 +53,7 @@ public record TrayProperties(
           "tray.registration-token and tray.admin-token must be different; with one value every worker would be an admin");
     }
     placement = placement == null ? Placement.defaults() : placement;
+    runs = runs == null ? new Runs(10) : runs;
     submitToken = submitToken == null ? "" : submitToken.trim();
     if (!submitToken.isEmpty()) {
       if (submitToken.length() < 16) {
@@ -91,6 +94,20 @@ public record TrayProperties(
 
     public static Placement defaults() {
       return new Placement(1.0, 0.5, 0.25);
+    }
+  }
+
+  /** @param retentionDays runs not updated for this long are deleted (CWDI-175) */
+  public record Runs(@DefaultValue("10") int retentionDays) {
+
+    public Runs {
+      if (retentionDays < 1) {
+        throw new IllegalArgumentException("tray.runs.retention-days must be at least 1");
+      }
+    }
+
+    public Duration retention() {
+      return Duration.ofDays(retentionDays);
     }
   }
 

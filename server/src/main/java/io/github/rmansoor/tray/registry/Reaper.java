@@ -1,6 +1,7 @@
 package io.github.rmansoor.tray.registry;
 
 import io.github.rmansoor.tray.config.TrayProperties;
+import io.github.rmansoor.tray.runs.RunService;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
 import java.time.Instant;
@@ -23,8 +24,10 @@ public class Reaper {
   private final WorkerRepository repo;
   private final TrayProperties props;
   private final Clock clock;
+  private final RunService runs;
 
-  public Reaper(WorkerRepository repo, TrayProperties props, Clock clock) {
+  public Reaper(WorkerRepository repo, TrayProperties props, Clock clock, RunService runs) {
+    this.runs = runs;
     this.repo = repo;
     this.props = props;
     this.clock = clock;
@@ -48,6 +51,10 @@ public class Reaper {
     int purged = repo.deleteEventsBefore(now.minus(props.eventRetention()));
     if (purged > 0) {
       log.debug("purged {} worker events older than {}", purged, props.eventRetention());
+    }
+    int runsPurged = runs.purgeUpdatedBefore(now.minus(props.runs().retention()));
+    if (runsPurged > 0) {
+      log.debug("purged {} runs older than {} days", runsPurged, props.runs().retentionDays());
     }
     return moved;
   }

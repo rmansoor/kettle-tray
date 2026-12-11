@@ -1,0 +1,136 @@
+package io.github.rmansoor.tray.runs;
+
+import io.github.rmansoor.tray.api.Dtos.RunDelta;
+import io.github.rmansoor.tray.api.Dtos.RunPage;
+import io.github.rmansoor.tray.api.Dtos.RunTotals;
+import io.github.rmansoor.tray.api.Dtos.TrayRun;
+import io.github.rmansoor.tray.registry.ApiException;
+import io.github.rmansoor.tray.runs.RunRepository.Filter;
+import io.github.rmansoor.tray.runs.RunRepository.Position;
+import io.github.rmansoor.tray.runs.RunRepository.RunRow;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.List;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Run history from heartbeats (CWDI-175). */
+@Service
+public class RunService {
+
+  private static final Logger log = LoggerFactory.getLogger(RunService.class);
+  static final int MAX_ERROR = 4000;
+
+  private final RunRepository repo;
+
+  public RunService(RunRepository repo) {
+    this.repo = repo;
+  }
+
+  /**
+   * Stores the runs one heartbeat reports, in the heartbeat's transaction. A malformed entry is skipped and logged:
+   * the heartbeat itself still counts, so a worker never loses its lease over a run it can't describe.
+   */
+  @Transactional
+  public void record(String workerId, List<RunDelta> deltas, Instant now) {
+    if (deltas == null) {
+      return;
+    }
+    for (RunDelta d : deltas) {
+      if (d.carteId().length() > 128) {
+        log.warn("worker {} reported a run with a {}-character carteId; skipped", workerId, d.carteId().length());
+        continue;
+      }
+      String error = d.error() == null || d.error().isBlank() ? null : cut(d.error(), MAX_ERROR);
+      RunState state = RunState.fromCarte(d.status(), error);
+      Instant sortAt = d.startedAt() != null ? d.startedAt() : now;
+      repo.upsert(new RunRow(
+          workerId, null, d.carteId(), jobId(d.trayJobId()), d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
+          error, d.startedAt(), d.endedAt(), now, now, sortAt));
+    }
+  }
+
+  /** Runs that hold a slot on the worker now. */
+  @Transactional(readOnly = true)
+  public int activeCount(String workerId) {
+    return repo.countActive(workerId);
+  }
+
+  @Transactional(readOnly = true)
+  public RunTotals totalsSince(Instant since) {
+    return new RunTotals(repo.countSince(since), repo.countInStateSince(RunState.FAILED, since));
+  }
+
+  @Transactional(readOnly = true)
+  public RunPage page(Filter filter, String cursor, int limit) {
+    if (limit < 1 || limit > 500) {
+      throw invalid("limit must be 1-500");
+    }
+    if (filter.kind() != null && !filter.kind().equals("job") && !filter.kind().equals("trans")) {
+      throw invalid("kind must be job or trans");
+    }
+    List<RunRow> rows = repo.page(filter, decode(cursor), limit + 1);
+    boolean more = rows.size() > limit;
+    List<RunRow> page = more ? rows.subList(0, limit) : rows;
+    String next = more ? encode(page.get(page.size() - 1)) : null;
+    return new RunPage(page.stream().map(RunService::toRun).toList(), next);
+  }
+
+  @Transactional
+  public int purgeUpdatedBefore(Instant cutoff) {
+    return repo.deleteUpdatedBefore(cutoff);
+  }
+
+  static TrayRun toRun(RunRow r) {
+    Long duration = r.startedAt() != null && r.endedAt() != null && !r.endedAt().isBefore(r.startedAt())
+        ? Duration.between(r.startedAt(), r.endedAt()).toMillis()
+        : null;
+    return new TrayRun(r.workerId(), r.workerName(), r.carteId(), r.trayJobId(), r.kind(), r.name(), r.state(),
+        r.status(), r.error(), r.startedAt(), r.endedAt(), duration);
+  }
+
+  /** The cursor is opaque to callers: base64url of "sortAt|workerId|carteId". */
+  static String encode(RunRow last) {
+    String raw = last.sortAt().toEpochMilli() + "|" + last.workerId() + "|" + last.carteId();
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+  }
+
+  static Position decode(String cursor) {
+    if (cursor == null || cursor.isBlank()) {
+      return null;
+    }
+    try {
+      String[] parts = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8).split("\\|", 3);
+      return new Position(Instant.ofEpochMilli(Long.parseLong(parts[0])), parts[1], parts[2]);
+    } catch (RuntimeException e) {
+      throw invalid("cursor is not one this server issued");
+    }
+  }
+
+  /** A trayJobId Carte echoes back is only trusted as a job id when it is one. */
+  private static String jobId(String s) {
+    if (s == null || s.isBlank()) {
+      return null;
+    }
+    try {
+      String canonical = UUID.fromString(s.trim()).toString();
+      return canonical.equalsIgnoreCase(s.trim()) ? canonical : null;
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+  }
+
+  private static String cut(String s, int max) {
+    return s.length() <= max ? s : s.substring(0, max);
+  }
+
+  private static ApiException invalid(String message) {
+    return new ApiException(HttpStatus.BAD_REQUEST, "invalid_request", message);
+  }
+}

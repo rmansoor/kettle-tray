@@ -5,7 +5,6 @@ import io.github.rmansoor.tray.api.Dtos.Heartbeat;
 import io.github.rmansoor.tray.api.Dtos.HeartbeatAck;
 import io.github.rmansoor.tray.api.Dtos.Lease;
 import io.github.rmansoor.tray.api.Dtos.Registration;
-import io.github.rmansoor.tray.api.Dtos.RunTotals;
 import io.github.rmansoor.tray.api.Dtos.Slots;
 import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
@@ -14,6 +13,7 @@ import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.config.TrayProperties;
 import io.github.rmansoor.tray.jobs.JobRepository;
 import io.github.rmansoor.tray.jobs.JobState;
+import io.github.rmansoor.tray.runs.RunService;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
 import java.time.Duration;
@@ -50,11 +50,13 @@ public class RegistryService {
   private final Clock clock;
   private final JsonMapper json;
   private final JobRepository jobs;
+  private final RunService runs;
 
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
-      JsonMapper json, JobRepository jobs) {
+      JsonMapper json, JobRepository jobs, RunService runs) {
     this.jobs = jobs;
+    this.runs = runs;
     this.repo = repo;
     this.urlPolicy = urlPolicy;
     this.secrets = secrets;
@@ -149,8 +151,8 @@ public class RegistryService {
       state = w.approved() ? w.desiredState() : WorkerState.PENDING;
       repo.insertEvent(workerId, now, WorkerState.STALE, state, "heartbeat resumed", "worker");
     }
-    // Phase 1 counts busy slots as running runs; CWDI-175 replaces this with the run table.
-    WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), hb.metrics().slotsInUse());
+    runs.record(workerId, hb.runs(), now);
+    WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), runs.activeCount(workerId));
     repo.update(new WorkerRow(
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),
         w.maxHeap(), w.slots(), w.labelsJson(), state, w.desiredState(), w.approved(), w.legacy(), w.startedAt(),
@@ -263,9 +265,9 @@ public class RegistryService {
       }
     }
     Long oldestAge = oldest == null ? null : Math.max(0, Duration.between(oldest, now).toSeconds());
-    // Run totals arrive with the run history (CWDI-175).
     return new Environment(
-        now, counts, new Slots(inUse, total), jobs.countInState(JobState.QUEUED), new RunTotals(0, 0), oldestAge,
+        now, counts, new Slots(inUse, total), jobs.countInState(JobState.QUEUED),
+        runs.totalsSince(now.minus(java.time.Duration.ofHours(24))), oldestAge,
         props.approvalRequired());
   }
 

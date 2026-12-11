@@ -52,6 +52,7 @@ public abstract class ApiTestSupport {
 
   @BeforeEach
   void resetRegistry() {
+    jdbc.sql("DELETE FROM tray_run").update();
     jdbc.sql("DELETE FROM tray_job").update();
     jdbc.sql("DELETE FROM tray_worker_event").update();
     jdbc.sql("DELETE FROM tray_worker").update();

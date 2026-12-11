@@ -85,7 +85,8 @@ class RegistryApiTest extends ApiTestSupport {
         .andExpect(jsonPath("$.lastHeartbeatAt").value("2026-12-08T10:00:15Z"))
         .andExpect(jsonPath("$.leaseExpiresAt").value("2026-12-08T10:01:15Z"))
         .andExpect(jsonPath("$.snapshot.metrics.slotsInUse").value(3))
-        .andExpect(jsonPath("$.snapshot.runningCount").value(3));
+        // From the run history (CWDI-175): the beat reports one Running run, whatever the slot count says.
+        .andExpect(jsonPath("$.snapshot.runningCount").value(1));
     assertMatches("WorkerDetail", body(worker));
   }
 

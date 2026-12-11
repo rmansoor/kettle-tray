@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import io.github.rmansoor.tray.jobs.JobState;
 import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.registry.WorkerState;
+import io.github.rmansoor.tray.runs.RunState;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -114,6 +115,24 @@ public final class Dtos {
   public record Slots(int inUse, int total) {}
 
   public record RunTotals(int total, int failed) {}
+
+  /** One run in the history (contract: TrayRun). */
+  public record TrayRun(
+      String workerId,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String workerName,
+      String carteId,
+      String trayJobId,
+      String kind,
+      String name,
+      RunState state,
+      String status,
+      String error,
+      Instant startedAt,
+      Instant endedAt,
+      Long durationMs) {}
+
+  /** GET /runs: one page, newest first. */
+  public record RunPage(List<TrayRun> runs, String nextCursor) {}
 
   /** GET /environment. */
   public record Environment(
