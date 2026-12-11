@@ -100,8 +100,7 @@ public class RunRepository {
       params.add(ts(f.to()));
     }
     if (after != null) {
-      where.append("""
-           AND (r.sort_at < ? OR (r.sort_at = ? AND (r.worker_id > ? OR (r.worker_id = ? AND r.carte_id > ?))))""");
+      where.append(" AND (r.sort_at < ? OR (r.sort_at = ? AND (r.worker_id > ? OR (r.worker_id = ? AND r.carte_id > ?))))");
       params.add(ts(after.sortAt()));
       params.add(ts(after.sortAt()));
       params.add(after.workerId());
