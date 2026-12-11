@@ -6,13 +6,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.rmansoor.tray.config.TrayProperties;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 
 class TrayPropertiesTest {
 
   private static TrayProperties props(String registration, String admin) {
-    return new TrayProperties(registration, admin, 15, 60, 3, false, false, Duration.ofDays(90));
+    return new TrayProperties(registration, admin, 15, 60, 3, false, false, Duration.ofDays(90), workers(List.of()));
+  }
+
+  private static TrayProperties.Workers workers(List<String> cidrs) {
+    return new TrayProperties.Workers(cidrs, Duration.ofSeconds(5), Duration.ofSeconds(30));
+  }
+
+  @Test
+  void allowedWorkerRangesAreParsedAndABadOneIsRefused() {
+    assertThat(workers(List.of(" 10.20.0.0/16 ", "", "fd00:20::/64")).allowedRanges())
+        .extracting(Object::toString)
+        .containsExactly("10.20.0.0/16", "fd00:20::/64");
+    assertThatThrownBy(() -> workers(List.of("10.20.0.0/33"))).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> workers(List.of("workers.internal/24"))).isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
