@@ -36,6 +36,10 @@ class SecurityConfig {
             .requestMatchers(HttpMethod.POST, "/api/v1/workers").hasRole(TrayRoles.WORKER)
             .requestMatchers(HttpMethod.PUT, "/api/v1/workers/*/heartbeat").hasRole(TrayRoles.WORKER)
             .requestMatchers(HttpMethod.DELETE, "/api/v1/workers/*").hasAnyRole(TrayRoles.WORKER, TrayRoles.ADMIN)
+            // Jobs (CWDI-187): a submitter submits, reads one job and cancels it; listing the queue is admin-only.
+            .requestMatchers(HttpMethod.POST, "/api/v1/jobs", "/api/v1/jobs/*/cancel")
+                .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
+            .requestMatchers(HttpMethod.GET, "/api/v1/jobs/*").hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
             .requestMatchers("/api/v1/**").hasRole(TrayRoles.ADMIN)
             .anyRequest().denyAll())
         .exceptionHandling(e -> e

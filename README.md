@@ -45,6 +45,7 @@ Outside dev, Tray won't start without both tokens:
 | --- | --- | --- |
 | `tray.registration-token` | `TRAY_REGISTRATION_TOKEN` | none (required, at least 16 characters) |
 | `tray.admin-token` | `TRAY_ADMIN_TOKEN` | none (required, at least 16 characters) |
+| `tray.submit-token` | `TRAY_SUBMIT_TOKEN` | empty: only the admin token can submit jobs. At least 16 characters, different from the other two. It can submit, read and cancel jobs, nothing else |
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:h2:file:./data/tray`; use PostgreSQL in production |
 | `tray.heartbeat-seconds` | `TRAY_HEARTBEAT_SECONDS` | 15 |
 | `tray.lease-seconds` | `TRAY_LEASE_SECONDS` | 60 |
@@ -55,6 +56,22 @@ Outside dev, Tray won't start without both tokens:
 | `tray.workers.connect-timeout` | `TRAY_WORKERS_CONNECTTIMEOUT` | 5s |
 | `tray.workers.read-timeout` | `TRAY_WORKERS_READTIMEOUT` | 30s |
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
+
+### Jobs (CWDI-186)
+
+A scheduler or pipeline queues Kettle jobs and transformations with the submit token:
+
+```bash
+curl -X POST https://tray.internal:8443/api/v1/jobs \
+  -H "Authorization: Bearer $TRAY_SUBMIT_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"kind":"job","source":{"type":"file","path":"/etl/load_dw.kjb"},
+       "parameters":{"RUN_DATE":"2026-12-10"},"requiredLabels":{"region":"eu-west"},"priority":7}'
+```
+
+The queue is in Tray's database, so it survives a restart. Higher `priority` (0-9, default 5) goes first, then
+submission order. Answers list parameter and variable *names* only: their values can hold credentials, and Tray
+keeps them only to hand them to Carte. `GET /api/v1/jobs/{id}` and `POST /api/v1/jobs/{id}/cancel` (queued jobs
+only) work with the submit token; listing the queue (`GET /api/v1/jobs`) is admin-only.
 
 Health and readiness are at `/actuator/health`, `/actuator/health/liveness` and `/actuator/health/readiness`.
 
@@ -90,10 +107,13 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | --- | --- |
 | Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats and deregistering need it, so the shared token can't take over another worker. Tray keeps only a SHA-256 hash. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
 | Pentaho Server → Tray | Bearer admin service token from `tray.properties` |
+| Scheduler / pipeline → Tray | Bearer submit token (`tray.submit-token`): submit, read and cancel jobs only |
 | Tray → Carte | Cluster service account (Carte basic auth or JAAS) |
-| Browser → Pentaho Server | Existing session; `/api/tray/*` requires Administer Security |
+| Browser → Pentaho Server | Existing session; `/pentaho/plugin/helix-tray/api/*` requires Administer Security |
 
-Tray rejects an `advertisedUrl` that points to a loopback or link-local address unless it runs in dev mode.
+Tray rejects an `advertisedUrl` that points to a loopback, link-local, wildcard or multicast address unless it runs
+in dev mode, and with `tray.workers.allowed-cidrs` set, any address outside those ranges. It checks the address
+again on every connection and connects only to the address it checked (CWDI-183).
 
 ## License
 

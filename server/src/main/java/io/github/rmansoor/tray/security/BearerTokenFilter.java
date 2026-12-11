@@ -23,10 +23,12 @@ class BearerTokenFilter extends OncePerRequestFilter {
 
   private final byte[] registrationToken;
   private final byte[] adminToken;
+  private final byte[] submitToken;
 
   BearerTokenFilter(TrayProperties props) {
     this.registrationToken = props.registrationToken().getBytes(StandardCharsets.UTF_8);
     this.adminToken = props.adminToken().getBytes(StandardCharsets.UTF_8);
+    this.submitToken = props.submitToken().isEmpty() ? null : props.submitToken().getBytes(StandardCharsets.UTF_8);
   }
 
   @Override
@@ -37,6 +39,7 @@ class BearerTokenFilter extends OncePerRequestFilter {
       byte[] presented = header.substring(7).trim().getBytes(StandardCharsets.UTF_8);
       String role = MessageDigest.isEqual(presented, adminToken) ? TrayRoles.ADMIN
           : MessageDigest.isEqual(presented, registrationToken) ? TrayRoles.WORKER
+          : submitToken != null && MessageDigest.isEqual(presented, submitToken) ? TrayRoles.SUBMITTER
           : null;
       if (role != null) {
         var auth = new UsernamePasswordAuthenticationToken(

@@ -1,0 +1,18 @@
+{
+  "kind": "job",
+  "source": {
+    "type": "file",
+    "path": "/etl/load_dw.kjb"
+  },
+  "name": "load_dw",
+  "parameters": {
+    "RUN_DATE": "2026-12-08",
+    "DB_PASSWORD": "never-returned"
+  },
+  "requiredLabels": {
+    "region": "eu-west"
+  },
+  "priority": 7,
+  "timeoutSeconds": 3600,
+  "maxAttempts": 1
+}

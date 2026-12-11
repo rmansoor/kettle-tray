@@ -12,6 +12,8 @@ import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerEvent;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.config.TrayProperties;
+import io.github.rmansoor.tray.jobs.JobRepository;
+import io.github.rmansoor.tray.jobs.JobState;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
 import java.time.Duration;
@@ -47,10 +49,12 @@ public class RegistryService {
   private final TrayProperties props;
   private final Clock clock;
   private final JsonMapper json;
+  private final JobRepository jobs;
 
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
-      JsonMapper json) {
+      JsonMapper json, JobRepository jobs) {
+    this.jobs = jobs;
     this.repo = repo;
     this.urlPolicy = urlPolicy;
     this.secrets = secrets;
@@ -259,9 +263,10 @@ public class RegistryService {
       }
     }
     Long oldestAge = oldest == null ? null : Math.max(0, Duration.between(oldest, now).toSeconds());
-    // Queue depth and run totals arrive with the dispatcher and run history (phase 2).
+    // Run totals arrive with the run history (CWDI-175).
     return new Environment(
-        now, counts, new Slots(inUse, total), 0, new RunTotals(0, 0), oldestAge, props.approvalRequired());
+        now, counts, new Slots(inUse, total), jobs.countInState(JobState.QUEUED), new RunTotals(0, 0), oldestAge,
+        props.approvalRequired());
   }
 
   private HeartbeatAck ack(WorkerState state, WorkerState desired, long acceptedSeq) {

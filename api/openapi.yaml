@@ -12,6 +12,9 @@ info:
     * **Admin endpoints** (everything else) are called by the Pentaho Server proxy
       (`/api/tray/*`) and authenticated with the **admin service token**. The proxy only
       forwards requests from users with the Administer Security permission.
+    * **Job endpoints** (`/jobs`, CWDI-186): a scheduler or pipeline submits Kettle jobs and transformations with
+      the **submit token**; Tray queues them and runs each on the least-used eligible worker. Admins can use them
+      too.
     * Legacy PDI 9.x / 10.0 workers register through `POST /kettle/registerSlave/`
       (phase 3) and show up with `legacy: true` and no live statistics.
 
@@ -45,6 +48,8 @@ tags:
     description: Called by the Pentaho Server proxy with the admin service token.
   - name: legacy
     description: Old `<masters>` registration from PDI 9.x and 10.0 (phase 3).
+  - name: jobs
+    description: Submitted with the submit token (or the admin token); queued and dispatched by Tray (CWDI-186).
 
 security:
   - adminToken: []
@@ -361,6 +366,105 @@ paths:
                     description: Absent or null on the last page.
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /jobs:
+    post:
+      tags: [jobs]
+      operationId: submitJob
+      summary: Queue a Kettle job or transformation
+      description: |
+        Tray queues the run and dispatches it to the least-used eligible worker (CWDI-188). The answer
+        never echoes parameter or variable values, only their names: they can hold credentials.
+      security:
+        - submitToken: []
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JobSubmission' }
+      responses:
+        '201':
+          description: Queued.
+          headers:
+            Location:
+              schema: { type: string }
+              description: '`/api/v1/jobs/{jobId}`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    get:
+      tags: [jobs, admin]
+      operationId: listJobs
+      summary: Jobs, queued ones first in the order they will be dispatched, then the newest others
+      parameters:
+        - name: state
+          in: query
+          description: Repeat to match several states.
+          schema:
+            type: array
+            items: { $ref: '#/components/schemas/JobState' }
+          style: form
+          explode: true
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        '200':
+          description: Jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs:
+                    type: array
+                    items: { $ref: '#/components/schemas/Job' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /jobs/{jobId}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [jobs]
+      operationId: getJob
+      summary: One job
+      security:
+        - submitToken: []
+        - adminToken: []
+      responses:
+        '200':
+          description: The job.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/JobNotFound' }
+
+  /jobs/{jobId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      tags: [jobs]
+      operationId: cancelJob
+      summary: Cancel a job that is still queued
+      description: Only `QUEUED` jobs can be cancelled for now; stopping a running one arrives with CWDI-190.
+      security:
+        - submitToken: []
+        - adminToken: []
+      responses:
+        '200':
+          description: Cancelled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/JobNotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /kettle/registerSlave/:
     servers:
       - url: https://tray.internal:8443
@@ -402,6 +506,12 @@ components:
       type: http
       scheme: basic
       description: Legacy `<masters>` credentials.
+    submitToken:
+      type: http
+      scheme: bearer
+      description: |
+        Held by whatever submits work (a scheduler, a pipeline). It can submit jobs, read a job and cancel it, and
+        nothing else. Optional: without `tray.submit-token`, only the admin token can submit.
 
   parameters:
     WorkerSecret:
@@ -410,6 +520,11 @@ components:
       required: false
       description: The worker's own secret. Required once the worker has one; optional on its first registration.
       schema: { type: string, minLength: 16, maxLength: 256 }
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     WorkerId:
       name: id
       in: path
@@ -437,8 +552,13 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
+    JobNotFound:
+      description: Unknown job.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
     Conflict:
-      description: The worker's state doesn't allow this action.
+      description: The worker's or job's state doesn't allow this action.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -664,7 +784,7 @@ components:
           properties:
             inUse: { type: integer, minimum: 0 }
             total: { type: integer, minimum: 0, description: Offered by ONLINE and DRAINING workers. }
-        queueDepth: { type: integer, minimum: 0, description: Runs waiting in Tray's queue. }
+        queueDepth: { type: integer, minimum: 0, description: Jobs waiting in Tray's queue (`QUEUED`). }
         runs24h:
           type: object
           required: [total, failed]
@@ -677,6 +797,80 @@ components:
           description: Among ONLINE, DRAINING and STALE workers; null when there are none.
         approvalRequired: { type: boolean }
 
+    JobState:
+      type: string
+      description: |
+        `QUEUED` → `DISPATCHED` (sent to a worker) → `RUNNING` → `FINISHED` or `FAILED`. A queued job can be
+        `CANCELLED`; a running one whose worker disappears is `LOST` (and queued again if it allows retries).
+      enum: [QUEUED, DISPATCHED, RUNNING, FINISHED, FAILED, CANCELLED, LOST]
+
+    JobSource:
+      type: object
+      additionalProperties: false
+      required: [type, path]
+      properties:
+        type:
+          type: string
+          enum: [file, repository]
+          description: '`file`: a .ktr/.kjb path or URL the worker can read. `repository`: a path in the PDI repository.'
+        path: { type: string, minLength: 1, maxLength: 1024, examples: [/etl/load_dw.kjb, /public/etl/load_dw] }
+        repository: { type: string, maxLength: 255, description: 'Repository name, for `repository` sources.' }
+
+    NamedValues:
+      type: object
+      maxProperties: 100
+      propertyNames: { pattern: '^[A-Za-z_][A-Za-z0-9_.-]{0,127}$' }
+      additionalProperties: { type: string, maxLength: 4096 }
+
+    JobSubmission:
+      type: object
+      additionalProperties: false
+      required: [kind, source]
+      properties:
+        kind: { $ref: '#/components/schemas/RunKind' }
+        source: { $ref: '#/components/schemas/JobSource' }
+        name: { type: string, maxLength: 255, description: Shown in lists; defaults to the file name. }
+        parameters: { $ref: '#/components/schemas/NamedValues' }
+        variables: { $ref: '#/components/schemas/NamedValues' }
+        requiredLabels:
+          $ref: '#/components/schemas/Labels'
+          description: Only workers with every one of these labels may run it.
+        priority: { type: integer, minimum: 0, maximum: 9, default: 5, description: Higher runs first. }
+        timeoutSeconds: { type: integer, minimum: 1, maximum: 604800 }
+        maxAttempts:
+          type: integer
+          minimum: 1
+          maximum: 5
+          default: 1
+          description: More than 1 lets Tray re-queue a run whose worker was lost. ETL isn't always safe to repeat.
+
+    Job:
+      type: object
+      required: [jobId, state, kind, name, source, parameterNames, variableNames, requiredLabels, priority, maxAttempts,
+        attempts, submittedAt, submittedBy]
+      properties:
+        jobId: { type: string, format: uuid }
+        state: { $ref: '#/components/schemas/JobState' }
+        kind: { $ref: '#/components/schemas/RunKind' }
+        name: { type: string }
+        source: { $ref: '#/components/schemas/JobSource' }
+        parameterNames: { type: array, items: { type: string }, description: Names only; values are never returned. }
+        variableNames: { type: array, items: { type: string }, description: Names only; values are never returned. }
+        requiredLabels: { $ref: '#/components/schemas/Labels' }
+        priority: { type: integer }
+        timeoutSeconds: { type: [integer, 'null'] }
+        maxAttempts: { type: integer }
+        attempts: { type: integer, minimum: 0 }
+        submittedAt: { type: string, format: date-time }
+        submittedBy: { type: string, description: '`submitter` or `admin`.' }
+        workerId: { type: [string, 'null'] }
+        carteId: { type: [string, 'null'] }
+        dispatchedAt: { type: [string, 'null'], format: date-time }
+        startedAt: { type: [string, 'null'], format: date-time }
+        endedAt: { type: [string, 'null'], format: date-time }
+        placement: { type: [string, 'null'], description: Why Tray chose this worker (CWDI-188). }
+        error: { type: [string, 'null'] }
+
     Error:
       type: object
       required: [error]
@@ -684,5 +878,5 @@ components:
         error:
           type: string
           description: Machine-readable code.
-          examples: [invalid_request, unauthorized, forbidden, unknown_worker, invalid_state, advertised_url_rejected, worker_secret_required, worker_secret_mismatch]
+          examples: [invalid_request, unauthorized, forbidden, unknown_worker, unknown_job, invalid_state, advertised_url_rejected, worker_secret_required, worker_secret_mismatch]
         message: { type: string }
