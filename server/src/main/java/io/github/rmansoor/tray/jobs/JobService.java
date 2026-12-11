@@ -1,6 +1,7 @@
 package io.github.rmansoor.tray.jobs;
 
 import io.github.rmansoor.tray.api.Dtos.Job;
+import io.github.rmansoor.tray.api.Dtos.JobAttempt;
 import io.github.rmansoor.tray.api.Dtos.JobSource;
 import io.github.rmansoor.tray.api.Dtos.JobSubmission;
 import io.github.rmansoor.tray.api.Dtos.PlacementPreview;
@@ -8,7 +9,9 @@ import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.jobs.placement.PlacementService;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.registry.ApiException;
+import io.github.rmansoor.tray.registry.WorkerRepository;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +24,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -41,9 +45,16 @@ public class JobService {
   private final Clock clock;
   private final JsonMapper json;
   private final PlacementService placement;
+  private final WorkerRepository workers;
+  private final CarteClient carte;
+  private final TransactionTemplate tx;
 
-  public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement) {
+  public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
+      WorkerRepository workers, CarteClient carte, TransactionTemplate tx) {
     this.placement = placement;
+    this.workers = workers;
+    this.carte = carte;
+    this.tx = tx;
     this.repo = repo;
     this.clock = clock;
     this.json = json;
@@ -85,17 +96,54 @@ public class JobService {
     return repo.list(states == null ? List.of() : states, limit).stream().map(this::toJob).toList();
   }
 
-  /** Only a queued job can be cancelled for now; stopping a running one comes with CWDI-190. */
-  @Transactional
+  /**
+   * Cancels a job that hasn't ended. A queued one simply leaves the queue; one a worker holds is marked CANCELLED
+   * first, so its run reports can't move it any more, and then Tray asks Carte to stop the run (CWDI-190). Not one
+   * transaction on purpose: the call to Carte must not hold a database lock.
+   */
   public Job cancel(String requestedId, String actor) {
     String jobId = checkId(requestedId);
-    JobRow j = repo.findForUpdate(jobId).orElseThrow(() -> unknownJob(jobId));
-    if (j.state() != JobState.QUEUED) {
-      throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; only QUEUED jobs can be cancelled.");
+    JobRow j = repo.find(jobId).orElseThrow(() -> unknownJob(jobId));
+    Instant now = clock.instant();
+    String why = "cancelled by " + actor;
+    switch (j.state()) {
+      case QUEUED -> {
+        if (!repo.compareAndSetState(jobId, JobState.QUEUED, JobState.CANCELLED, now, why)) {
+          return cancel(requestedId, actor); // dispatched meanwhile: cancel it there
+        }
+        audit.info("job {} cancelled by {}", jobId, actor);
+      }
+      case DISPATCHED, RUNNING -> {
+        Boolean ended = tx.execute(status -> {
+          boolean ok = repo.endActive(jobId, j.state(), j.workerId(), JobState.CANCELLED, now, why);
+          if (ok) {
+            repo.recordAttempt(jobId, "CANCELLED", true, now, why);
+          }
+          return ok;
+        });
+        if (!Boolean.TRUE.equals(ended)) {
+          return cancel(requestedId, actor); // it moved meanwhile: look again
+        }
+        String problem = workers.find(j.workerId())
+            .map(w -> carte.stop(w.advertisedUrl(), j.kind(), repo.findCarteName(jobId), j.carteId()))
+            .orElse("the worker is gone");
+        audit.info("job {} cancelled by {} on {}; {}", jobId, actor, j.workerId(),
+            problem == null ? "Carte stopped the run" : problem);
+      }
+      default -> throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; it has already ended.");
     }
-    repo.compareAndSetState(jobId, JobState.QUEUED, JobState.CANCELLED, clock.instant(), "cancelled by " + actor);
-    audit.info("job {} cancelled by {}", jobId, actor);
     return toJob(repo.find(jobId).orElseThrow());
+  }
+
+  /** Every time the job was sent to a worker, oldest first. */
+  @Transactional(readOnly = true)
+  public List<JobAttempt> attempts(String requestedId) {
+    String jobId = checkId(requestedId);
+    repo.find(jobId).orElseThrow(() -> unknownJob(jobId));
+    return repo.findAttempts(jobId).stream()
+        .map(a -> new JobAttempt(a.attempt(), a.counted(), a.workerId(), a.carteId(), a.dispatchedAt(),
+            a.startedAt(), a.endedAt(), a.outcome(), a.error()))
+        .toList();
   }
 
   /** Where a queued job would run now, without dispatching it. */

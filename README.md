@@ -58,6 +58,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
 | `tray.carte.username`, `tray.carte.password` | `TRAY_CARTE_USERNAME`, `TRAY_CARTE_PASSWORD` | empty: no Authorization header. Carte's cluster account, used to dispatch jobs |
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
+| `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 10: runs not updated for this many days are deleted |
 | `tray.placement.slots-weight`, `load-weight`, `heap-weight` | `TRAY_PLACEMENT_SLOTSWEIGHT`, ... | 1, 0.5, 0.25 |
 
@@ -93,6 +94,13 @@ connects only to the address it checked (CWDI-183) and signs in with `tray.carte
 queue; when every worker that could run it has refused, it fails. A job Carte rejects as invalid (400) fails at once.
 If Carte doesn't answer in time, the job stays `DISPATCHED` and the next heartbeat says whether it started, so a job
 never runs twice.
+
+Tray also watches the jobs workers hold (CWDI-190). If a worker goes `OFFLINE` (its lease ends) or deregisters, or
+doesn't report a dispatched run within `tray.dispatch.ack-timeout` (2 min), its job is `LOST`, or goes back in the
+queue while it has attempts left (`maxAttempts`, default 1: ETL isn't always safe to run twice). A `STALE` worker
+isn't given up on yet: it usually comes back with its runs still going. A run past its `timeoutSeconds` is stopped on
+Carte (`stopTrans` / `stopJob`) and the job fails. Cancelling a dispatched or running job stops it on Carte too.
+`GET /api/v1/jobs/{id}/attempts` lists every dispatch: the worker, the Carte run and how it ended.
 
 Health and readiness are at `/actuator/health`, `/actuator/health/liveness` and `/actuator/health/readiness`.
 

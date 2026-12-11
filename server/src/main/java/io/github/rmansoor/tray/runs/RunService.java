@@ -59,7 +59,7 @@ public class RunService {
       repo.upsert(new RunRow(
           workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
           error, startedAt, endedAt, now, now, sortAt));
-      tracker.onRun(workerId, trayJobId, d.carteId(), state, error, startedAt, endedAt, now);
+      tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now);
     }
   }
 

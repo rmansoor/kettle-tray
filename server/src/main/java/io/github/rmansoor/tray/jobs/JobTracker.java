@@ -25,8 +25,8 @@ public class JobTracker {
     this.jobs = jobs;
   }
 
-  public void onRun(String workerId, String trayJobId, String carteId, RunState state, String error,
-      Instant startedAt, Instant endedAt, Instant now) {
+  public void onRun(String workerId, String trayJobId, String carteId, String carteName, RunState state,
+      String error, Instant startedAt, Instant endedAt, Instant now) {
     if (trayJobId == null) {
       return;
     }
@@ -34,6 +34,7 @@ public class JobTracker {
     switch (state) {
       case WAITING, RUNNING, PAUSED -> {
         if (jobs.markRunning(trayJobId, workerId, carteId, started)) {
+          jobs.setCarteName(trayJobId, carteName);
           audit.info("job {} running on {} ({})", trayJobId, workerId, carteId);
         }
       }
@@ -42,7 +43,9 @@ public class JobTracker {
         String why = state == RunState.STOPPED
             ? "stopped on the worker"
             : state == RunState.FAILED ? (error == null ? "the run failed on the worker" : error) : null;
-        if (jobs.markEnded(trayJobId, workerId, carteId, to, started, endedAt != null ? endedAt : now, why)) {
+        Instant ended = endedAt != null ? endedAt : now;
+        if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, why)) {
+          jobs.recordAttempt(trayJobId, to.name(), true, ended, why);
           audit.info("job {} {} on {} ({})", trayJobId, to, workerId, carteId);
         }
       }

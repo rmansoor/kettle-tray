@@ -53,6 +53,11 @@ class JobController {
     return jobs.previewPlacement(jobId);
   }
 
+  @GetMapping("/{jobId}/attempts")
+  Dtos.JobAttempts attempts(@PathVariable String jobId) {
+    return new Dtos.JobAttempts(jobs.attempts(jobId));
+  }
+
   @PostMapping("/{jobId}/cancel")
   Job cancel(@PathVariable String jobId, Authentication auth) {
     return jobs.cancel(jobId, caller(auth));

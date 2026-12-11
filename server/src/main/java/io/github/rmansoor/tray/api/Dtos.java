@@ -189,6 +189,20 @@ public final class Dtos {
 
   public record JobList(List<Job> jobs) {}
 
+  /** One time Tray sent the job to a worker (CWDI-190). {@code counted} is false for a refusal. */
+  public record JobAttempt(
+      int attempt,
+      boolean counted,
+      String workerId,
+      String carteId,
+      Instant dispatchedAt,
+      Instant startedAt,
+      Instant endedAt,
+      String outcome,
+      String error) {}
+
+  public record JobAttempts(List<JobAttempt> attempts) {}
+
   /** GET /jobs/{id}/placement: where a queued job would run now (CWDI-188). */
   public record PlacementPreview(
       String jobId, String workerId, String reason, List<PlacementDecision.Candidate> candidates) {}

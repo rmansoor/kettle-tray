@@ -38,12 +38,16 @@ class DispatchTest extends ApiTestSupport {
   private static final ObjectMapper JSON = new ObjectMapper();
 
   @Autowired Dispatcher dispatcher;
+  @Autowired io.github.rmansoor.tray.jobs.JobSupervisor supervisor;
+  @Autowired io.github.rmansoor.tray.registry.Reaper reaper;
 
   /** A Carte that answers /kettle/trayRun as told, and keeps what it was sent. */
   static final class StubCarte {
     final HttpServer server;
     final List<JsonNode> bodies = new CopyOnWriteArrayList<>();
     final List<String> auth = new CopyOnWriteArrayList<>();
+    /** Path and query of every stopTrans / stopJob call. */
+    final List<String> stops = new CopyOnWriteArrayList<>();
     volatile int status = 200;
     volatile String answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
     volatile long delayMs;
@@ -64,6 +68,16 @@ class DispatchTest extends ApiTestSupport {
         ex.getResponseBody().write(b);
         ex.close();
       });
+      for (String stop : new String[] {"/kettle/stopTrans", "/kettle/stopJob"}) {
+        server.createContext(stop, ex -> {
+          stops.add(ex.getRequestURI().getPath() + "?" + ex.getRequestURI().getQuery());
+          byte[] b = "<?xml version=\"1.0\"?><webresult><result>OK</result><message>stopped</message></webresult>"
+              .getBytes(StandardCharsets.UTF_8);
+          ex.sendResponseHeaders(200, b.length);
+          ex.getResponseBody().write(b);
+          ex.close();
+        });
+      }
       server.start();
     }
 
@@ -285,5 +299,163 @@ class DispatchTest extends ApiTestSupport {
     assertThat(dispatcher.dispatchOnce()).isZero();
     assertThat(w.bodies).isEmpty();
     adminGet("/api/v1/jobs/{id}", id).andExpect(jsonPath("$.state").value("CANCELLED"));
+  }
+
+  // ---- CWDI-190: lost workers, timeouts, retries, cancelling running jobs.
+
+  private JsonNode attempts(String id) throws Exception {
+    String body = body(mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+        .get("/api/v1/jobs/{id}/attempts", id).header("Authorization", "Bearer " + SUBMIT_TOKEN))
+        .andExpect(status().isOk()));
+    ContractValidator.assertMatchesResponse("/jobs/{jobId}/attempts", "get", 200, body);
+    return JSON.readTree(body).get("attempts");
+  }
+
+  /** Lets {@code gone} miss its heartbeats while the others keep beating, then runs the reaper. */
+  private void silence(String gone, Duration d, String... alive) throws Exception {
+    clock.advance(d);
+    for (String w : alive) {
+      beatRuns(w, 0, "");
+    }
+    reaper.run();
+  }
+
+  @Test
+  void aJobWhoseWorkerGoesOfflineIsLostWhenItHasNoAttemptsLeft() throws Exception {
+    worker("w1", 0);
+    worker("w2", 3);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+
+    silence("w1", Duration.ofSeconds(46), "w2");
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("STALE"));
+    assertThat(supervisor.superviseOnce()).as("a STALE worker usually comes back: not lost yet").isZero();
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+
+    silence("w1", Duration.ofSeconds(15), "w2");
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("OFFLINE"));
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 went OFFLINE while it held the job");
+    JsonNode a = attempts(id);
+    assertThat(a).hasSize(1);
+    assertThat(a.get(0).get("outcome").asText()).isEqualTo("LOST");
+    assertThat(a.get(0).get("workerId").asText()).isEqualTo("w1");
+    assertThat(a.get(0).get("carteId").asText()).isEqualTo("carte-1");
+    assertThat(a.get(0).get("counted").asBoolean()).isTrue();
+  }
+
+  @Test
+  void aLostJobWithAttemptsLeftRunsAgainElsewhereUntilTheyRunOut() throws Exception {
+    worker("w1", 0);
+    worker("w2", 1);
+    worker("w3", 2);
+    String id = submit("\"maxAttempts\":2");
+    dispatcher.dispatchOnce();
+    assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
+
+    silence("w1", Duration.ofSeconds(61), "w2", "w3");
+    supervisor.superviseOnce();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("attempts").asInt()).isEqualTo(1);
+    assertThat(j.get("workerId").isNull()).isTrue();
+
+    dispatcher.dispatchOnce();
+    j = job(id);
+    assertThat(j.get("workerId").asText()).isEqualTo("w2");
+    assertThat(j.get("attempts").asInt()).isEqualTo(2);
+
+    silence("w2", Duration.ofSeconds(61), "w3");
+    supervisor.superviseOnce();
+    j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("error").asText()).startsWith("attempt 2 of 2 lost: worker w2 went OFFLINE");
+    assertThat(attempts(id)).extracting(n -> n.get("workerId").asText() + ":" + n.get("outcome").asText())
+        .containsExactly("w1:LOST", "w2:LOST");
+  }
+
+  @Test
+  void aJobItsWorkerNeverReportsIsLostAfterTheAckTimeout() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    silence("w1", Duration.ofSeconds(119), "w1");
+    assertThat(supervisor.superviseOnce()).isZero();
+    silence("w1", Duration.ofSeconds(1), "w1");
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 didn't report the run within 2m");
+  }
+
+  @Test
+  void aRunPastItsTimeoutIsStoppedOnCarteAndFails() throws Exception {
+    StubCarte w = worker("w1", 0);
+    String id = submit("\"timeoutSeconds\":60");
+    dispatcher.dispatchOnce();
+    clock.advance(Duration.ofSeconds(5));
+    beatRuns("w1", 1, run("carte-1", id, "Running", null).replace("2026-12-08T10:00:01Z", "2026-12-08T10:00:05Z"));
+
+    silence("w1", Duration.ofSeconds(59), "w1");
+    assertThat(supervisor.superviseOnce()).isZero();
+    silence("w1", Duration.ofSeconds(1), "w1");
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+
+    assertThat(w.stops).containsExactly("/kettle/stopTrans/?xml=Y&name=load_dw&id=carte-1");
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("error").asText()).isEqualTo("timed out after 1m; Carte stopped the run");
+    assertThat(attempts(id).get(0).get("outcome").asText()).isEqualTo("TIMED_OUT");
+
+    // Carte's report of the stopped run arrives later and changes nothing.
+    beatRuns("w1", 0, run("carte-1", id, "Stopped", "2026-12-08T10:01:06Z"));
+    assertThat(job(id).get("error").asText()).isEqualTo("timed out after 1m; Carte stopped the run");
+  }
+
+  @Test
+  void cancellingARunningJobStopsItOnCarte() throws Exception {
+    StubCarte w = worker("w1", 0);
+    w.answer = "{\"carteId\":\"carte-9\",\"name\":\"nightly job\"}";
+    String id = submit(null).toString();
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-9", id, "Running", null));
+
+    mvc.perform(post("/api/v1/jobs/{id}/cancel", id).header("Authorization", "Bearer " + SUBMIT_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("CANCELLED"))
+        .andExpect(jsonPath("$.error").value("cancelled by submitter"));
+    assertThat(w.stops).containsExactly("/kettle/stopTrans/?xml=Y&name=nightly+job&id=carte-9");
+    assertThat(attempts(id).get(0).get("outcome").asText()).isEqualTo("CANCELLED");
+
+    beatRuns("w1", 0, run("carte-9", id, "Stopped", "2026-12-08T10:00:20Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("CANCELLED");
+    mvc.perform(post("/api/v1/jobs/{id}/cancel", id).header("Authorization", "Bearer " + SUBMIT_TOKEN))
+        .andExpect(status().isConflict());
+  }
+
+  @Test
+  void everyDispatchIsInTheAttemptHistory() throws Exception {
+    StubCarte refuses = worker("a", 0);
+    worker("b", 1);
+    refuses.status = 500;
+    refuses.answer = "{\"error\":\"start_failed\",\"message\":\"disk full\"}";
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    dispatcher.dispatchOnce();
+    beatRuns("b", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+
+    JsonNode a = attempts(id);
+    assertThat(a).hasSize(2);
+    assertThat(a.get(0).get("outcome").asText()).isEqualTo("REFUSED");
+    assertThat(a.get(0).get("counted").asBoolean()).isFalse();
+    assertThat(a.get(0).get("workerId").asText()).isEqualTo("a");
+    assertThat(a.get(0).get("error").asText()).contains("disk full");
+    assertThat(a.get(1).get("outcome").asText()).isEqualTo("FINISHED");
+    assertThat(a.get(1).get("workerId").asText()).isEqualTo("b");
+    assertThat(a.get(1).get("attempt").asInt()).isEqualTo(1);
+    assertThat(job(id).get("attempts").asInt()).isEqualTo(1);
   }
 }

@@ -472,14 +472,45 @@ paths:
         '404': { $ref: '#/components/responses/JobNotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
+  /jobs/{jobId}/attempts:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [jobs]
+      operationId: listJobAttempts
+      summary: Every time the job was sent to a worker, oldest first
+      description: |
+        One entry per dispatch (CWDI-190): the worker, the Carte run and how it ended. A worker's refusal is listed
+        with `counted: false`: it doesn't use up one of the job's `maxAttempts`.
+      security:
+        - submitToken: []
+        - adminToken: []
+      responses:
+        '200':
+          description: The attempts.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [attempts]
+                properties:
+                  attempts:
+                    type: array
+                    items: { $ref: '#/components/schemas/JobAttempt' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/JobNotFound' }
+
   /jobs/{jobId}/cancel:
     parameters:
       - $ref: '#/components/parameters/JobId'
     post:
       tags: [jobs]
       operationId: cancelJob
-      summary: Cancel a job that is still queued
-      description: Only `QUEUED` jobs can be cancelled for now; stopping a running one arrives with CWDI-190.
+      summary: Cancel a job that hasn't ended
+      description: |
+        A `QUEUED` job leaves the queue. A `DISPATCHED` or `RUNNING` one is marked `CANCELLED` and Tray asks its
+        worker's Carte to stop the run (`stopTrans` / `stopJob`, CWDI-190). A job that has ended answers 409.
       security:
         - submitToken: []
         - adminToken: []
@@ -828,9 +859,28 @@ components:
     JobState:
       type: string
       description: |
-        `QUEUED` → `DISPATCHED` (sent to a worker) → `RUNNING` → `FINISHED` or `FAILED`. A queued job can be
-        `CANCELLED`; a running one whose worker disappears is `LOST` (and queued again if it allows retries).
+        `QUEUED` → `DISPATCHED` (sent to a worker) → `RUNNING` → `FINISHED` or `FAILED`. Any job that hasn't ended
+        can be `CANCELLED`. A job whose worker goes `OFFLINE` or deregisters, or that its worker never reports within
+        `tray.dispatch.ack-timeout`, is `LOST`, or queued again while it has attempts left (`maxAttempts`). A run
+        past `timeoutSeconds` is stopped on Carte and the job is `FAILED`.
       enum: [QUEUED, DISPATCHED, RUNNING, FINISHED, FAILED, CANCELLED, LOST]
+
+    JobAttempt:
+      type: object
+      additionalProperties: false
+      required: [attempt, counted, workerId, carteId, dispatchedAt, startedAt, endedAt, outcome, error]
+      properties:
+        attempt: { type: integer, minimum: 0, description: The job's attempt number when this dispatch ended. }
+        counted: { type: boolean, description: "False for a refusal, which doesn't use up an attempt." }
+        workerId: { type: [string, 'null'] }
+        carteId: { type: [string, 'null'] }
+        dispatchedAt: { type: [string, 'null'], format: date-time }
+        startedAt: { type: [string, 'null'], format: date-time }
+        endedAt: { type: string, format: date-time }
+        outcome:
+          type: string
+          enum: [FINISHED, FAILED, LOST, TIMED_OUT, CANCELLED, REFUSED, REJECTED]
+        error: { type: [string, 'null'] }
 
     JobSource:
       type: object
