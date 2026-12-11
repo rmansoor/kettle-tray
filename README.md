@@ -56,6 +56,8 @@ Outside dev, Tray won't start without both tokens:
 | `tray.workers.connect-timeout` | `TRAY_WORKERS_CONNECTTIMEOUT` | 5s |
 | `tray.workers.read-timeout` | `TRAY_WORKERS_READTIMEOUT` | 30s |
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
+| `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 10: runs not updated for this many days are deleted |
+| `tray.placement.slots-weight`, `load-weight`, `heap-weight` | `TRAY_PLACEMENT_SLOTSWEIGHT`, ... | 1, 0.5, 0.25 |
 
 ### Jobs (CWDI-186)
 

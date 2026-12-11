@@ -324,8 +324,12 @@ paths:
     get:
       tags: [admin]
       operationId: listRuns
-      summary: Run history across workers, newest first (phase 2)
-      description: Kept for 10 days by default (`tray.runs.retention-days`).
+      summary: Run history across workers, newest first
+      description: |
+        Every transformation and job workers report in their heartbeats (CWDI-175), one entry per worker and Carte
+        object id, updated in place as its status changes. Newest first by `startedAt`, or by when Tray first heard
+        of the run when Carte didn't say when it started. A run not updated for `tray.runs.retention-days` (default
+        10) is deleted.
       parameters:
         - name: worker
           in: query
@@ -364,6 +368,7 @@ paths:
                   nextCursor:
                     type: [string, 'null']
                     description: Absent or null on the last page.
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /jobs:
@@ -700,7 +705,7 @@ components:
       properties:
         at: { type: string, format: date-time, description: Time of the heartbeat that produced it. }
         metrics: { $ref: '#/components/schemas/Metrics' }
-        runningCount: { type: integer, minimum: 0, description: Runs currently in the running state. }
+        runningCount: { type: integer, minimum: 0, description: 'Runs on the worker now `running` or `paused`, from the run history.' }
 
     Worker:
       type: object
