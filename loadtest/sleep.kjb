@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Load-test job (CWDI-192): waits SLEEP_SECONDS on Carte, holding one slot. -->
+<job>
+  <name>tray-loadtest-sleep</name>
+  <parameters><parameter><name>SLEEP_SECONDS</name><default_value>5</default_value><description/></parameter></parameters>
+  <entries>
+    <entry><name>START</name><type>SPECIAL</type><start>Y</start><dummy>N</dummy><repeat>N</repeat><schedulerType>0</schedulerType>
+      <intervalSeconds>0</intervalSeconds><intervalMinutes>60</intervalMinutes><hour>12</hour><minutes>0</minutes><weekDay>1</weekDay>
+      <DayOfMonth>1</DayOfMonth><parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>50</xloc><yloc>50</yloc></entry>
+    <entry><name>Sleep</name><type>DELAY</type><maximumTimeout>${SLEEP_SECONDS}</maximumTimeout><scaletime>0</scaletime>
+      <parallel>N</parallel><draw>Y</draw><nr>0</nr><xloc>200</xloc><yloc>50</yloc></entry>
+  </entries>
+  <hops><hop><from>START</from><to>Sleep</to><from_nr>0</from_nr><to_nr>0</to_nr><enabled>Y</enabled><evaluation>Y</evaluation><unconditional>Y</unconditional></hop></hops>
+</job>
