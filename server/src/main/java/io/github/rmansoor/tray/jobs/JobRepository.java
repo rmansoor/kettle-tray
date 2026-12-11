@@ -192,6 +192,74 @@ public class JobRepository {
         .optional().orElse(null);
   }
 
+  // ---- Failures and retries (CWDI-190).
+
+  /** How one dispatch of a job ended. */
+  public record AttemptRow(int attempt, boolean counted, String workerId, String carteId, Instant dispatchedAt,
+      Instant startedAt, Instant endedAt, String outcome, String error) {}
+
+  /**
+   * Records the job's current dispatch (its worker, Carte id and times as the row holds them now) as one attempt.
+   * Call it while the row still names the worker: after a final state, before a requeue.
+   */
+  public void recordAttempt(String jobId, String outcome, boolean counted, Instant endedAt, String error) {
+    jdbc.sql("""
+            INSERT INTO tray_job_attempt (job_id, attempt, counted, worker_id, carte_id, dispatched_at, started_at,
+              ended_at, outcome, error)
+            SELECT job_id, attempts, ?, worker_id, carte_id, dispatched_at, started_at, ?, ?, ?
+            FROM tray_job WHERE job_id = ? AND worker_id IS NOT NULL""")
+        .params(counted, ts(endedAt), outcome, error, jobId)
+        .update();
+  }
+
+  public List<AttemptRow> findAttempts(String jobId) {
+    return jdbc.sql("""
+            SELECT attempt, counted, worker_id, carte_id, dispatched_at, started_at, ended_at, outcome, error
+            FROM tray_job_attempt WHERE job_id = ? ORDER BY id""")
+        .param(jobId)
+        .query((rs, i) -> new AttemptRow(rs.getInt("attempt"), rs.getBoolean("counted"), rs.getString("worker_id"),
+            rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"),
+            instant(rs, "ended_at"), rs.getString("outcome"), rs.getString("error")))
+        .list();
+  }
+
+  public void setCarteName(String jobId, String carteName) {
+    jdbc.sql("UPDATE tray_job SET carte_name = ? WHERE job_id = ? AND carte_name IS NULL")
+        .params(carteName, jobId)
+        .update();
+  }
+
+  public String findCarteName(String jobId) {
+    return jdbc.sql("SELECT carte_name FROM tray_job WHERE job_id = ?").param(jobId).query(String.class)
+        .optional().orElse(null);
+  }
+
+  /** Jobs a worker holds now: dispatched or running. */
+  public List<JobRow> findActive() {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state IN ('DISPATCHED', 'RUNNING') ORDER BY queue_seq")
+        .query(JobRepository::map)
+        .list();
+  }
+
+  /** A lost job with attempts left: back in the queue, keeping its attempt count. */
+  public boolean requeueLost(String jobId, JobState from, String workerId, String error) {
+    return jdbc.sql("""
+            UPDATE tray_job SET state = 'QUEUED', worker_id = NULL, carte_id = NULL, carte_name = NULL,
+              dispatched_at = NULL, started_at = NULL, ended_at = NULL, error = ?
+            WHERE job_id = ? AND state = ? AND worker_id = ?""")
+        .params(error, jobId, from.name(), workerId)
+        .update() == 1;
+  }
+
+  /** Ends a job its worker holds (lost, timed out, cancelled), if it is still {@code from} on that worker. */
+  public boolean endActive(String jobId, JobState from, String workerId, JobState to, Instant endedAt, String error) {
+    return jdbc.sql("""
+            UPDATE tray_job SET state = ?, ended_at = ?, error = ?
+            WHERE job_id = ? AND state = ? AND worker_id = ?""")
+        .params(to.name(), ts(endedAt), error, jobId, from.name(), workerId)
+        .update() == 1;
+  }
+
   /** A job Tray handed to a worker that hasn't ended yet. */
   public record ActiveDispatch(String workerId, Instant dispatchedAt) {}
 

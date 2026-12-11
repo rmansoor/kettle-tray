@@ -13,7 +13,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 class TrayPropertiesTest {
 
   private static TrayProperties props(String registration, String admin) {
-    return new TrayProperties(registration, admin, 15, 60, 3, false, false, Duration.ofDays(90), workers(List.of()), "", TrayProperties.Placement.defaults(), null, null);
+    return new TrayProperties(registration, admin, 15, 60, 3, false, false, Duration.ofDays(90), workers(List.of()), "", TrayProperties.Placement.defaults(), null, null, null);
   }
 
   private static TrayProperties.Workers workers(List<String> cidrs) {
@@ -33,11 +33,11 @@ class TrayPropertiesTest {
   void aSubmitTokenMustBeLongAndDifferFromTheOthers() {
     var w = workers(List.of());
     assertThatThrownBy(() -> new TrayProperties("worker-token-0123456789", "admin-token-0123456789", 15, 60, 3, false,
-        false, Duration.ofDays(90), w, "short", null, null, null)).hasMessageContaining("at least 16");
+        false, Duration.ofDays(90), w, "short", null, null, null, null)).hasMessageContaining("at least 16");
     assertThatThrownBy(() -> new TrayProperties("worker-token-0123456789", "admin-token-0123456789", 15, 60, 3, false,
-        false, Duration.ofDays(90), w, "admin-token-0123456789", null, null, null)).hasMessageContaining("must differ");
+        false, Duration.ofDays(90), w, "admin-token-0123456789", null, null, null, null)).hasMessageContaining("must differ");
     assertThat(new TrayProperties("worker-token-0123456789", "admin-token-0123456789", 15, 60, 3, false, false,
-        Duration.ofDays(90), w, "  ", null, null, null).submitToken()).isEmpty();
+        Duration.ofDays(90), w, "  ", null, null, null, null).submitToken()).isEmpty();
   }
 
   @Test

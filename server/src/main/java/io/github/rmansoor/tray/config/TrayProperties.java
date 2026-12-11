@@ -27,6 +27,7 @@ import org.springframework.validation.annotation.Validated;
  * @param placement how much free slots, CPU load and free heap count when Tray picks a worker for a job
  * @param runs how long Tray keeps the run history
  * @param carte the account Tray uses to call workers' Carte (basic auth), e.g. to dispatch jobs
+ * @param dispatch how long a dispatched job may go unreported before Tray counts it lost
  */
 @Validated
 @ConfigurationProperties("tray")
@@ -43,7 +44,8 @@ public record TrayProperties(
     @DefaultValue("") String submitToken,
     @DefaultValue Placement placement,
     @DefaultValue Runs runs,
-    @DefaultValue Carte carte) {
+    @DefaultValue Carte carte,
+    @DefaultValue Dispatch dispatch) {
 
   /**
    * The two tokens must differ. With one shared value, every worker token would be checked as the admin token first
@@ -57,6 +59,7 @@ public record TrayProperties(
     placement = placement == null ? Placement.defaults() : placement;
     runs = runs == null ? new Runs(10) : runs;
     carte = carte == null ? new Carte("", "") : carte;
+    dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2)) : dispatch;
     submitToken = submitToken == null ? "" : submitToken.trim();
     if (!submitToken.isEmpty()) {
       if (submitToken.length() < 16) {
@@ -113,6 +116,19 @@ public record TrayProperties(
     @Override
     public String toString() {
       return "Carte[username=" + username + ", password=" + (password.isEmpty() ? "" : "****") + "]";
+    }
+  }
+
+  /**
+   * @param ackTimeout a job still DISPATCHED this long after Tray sent it, with no run reported by its worker, is
+   *     lost (CWDI-190)
+   */
+  public record Dispatch(@DefaultValue("2m") Duration ackTimeout) {
+
+    public Dispatch {
+      if (ackTimeout == null || ackTimeout.isNegative() || ackTimeout.isZero()) {
+        throw new IllegalArgumentException("tray.dispatch.ack-timeout must be positive");
+      }
     }
   }
 

@@ -103,6 +103,9 @@ public class Dispatcher {
     return switch (outcome) {
       case Started s -> {
         jobs.setCarteId(job.jobId(), worker.workerId(), s.carteId());
+        if (s.name() != null) {
+          jobs.setCarteName(job.jobId(), s.name());
+        }
         log.info("job {} started on {} as {}", job.jobId(), worker.workerId(), s.carteId());
         yield true;
       }
@@ -111,7 +114,9 @@ public class Dispatcher {
         yield true;
       }
       case Rejected r -> {
-        jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, clock.instant(), cap(r.message()));
+        if (jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, clock.instant(), cap(r.message()))) {
+          jobs.recordAttempt(job.jobId(), "REJECTED", true, clock.instant(), cap(r.message()));
+        }
         audit.info("job {} failed: {} rejected it: {}", job.jobId(), worker.workerId(), r.message());
         yield false;
       }
@@ -119,6 +124,7 @@ public class Dispatcher {
         Set<String> more = new LinkedHashSet<>(excluded);
         more.add(worker.workerId());
         String why = cap(worker.workerId() + ": " + r.message());
+        jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), cap(r.message()));
         if (jobs.requeue(job.jobId(), worker.workerId(), json.writeValueAsString(List.copyOf(more)), why)) {
           audit.info("job {} back in the queue: {}", job.jobId(), why);
         }

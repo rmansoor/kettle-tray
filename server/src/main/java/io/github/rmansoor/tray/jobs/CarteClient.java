@@ -38,7 +38,7 @@ public class CarteClient {
   public sealed interface Outcome {}
 
   /** The worker started it. */
-  public record Started(String carteId) implements Outcome {}
+  public record Started(String carteId, String name) implements Outcome {}
 
   /** The job itself is wrong (400): no worker will start it, so it fails now. */
   public record Rejected(String message) implements Outcome {}
@@ -86,11 +86,7 @@ public class CarteClient {
     HttpPost post = new HttpPost(target.resolve(PATH));
     post.setEntity(new StringEntity(json.writeValueAsString(body), ContentType.APPLICATION_JSON));
     post.setHeader("Accept", "application/json");
-    if (!account.username().isBlank()) {
-      String basic = Base64.getEncoder()
-          .encodeToString((account.username() + ":" + account.password()).getBytes(StandardCharsets.UTF_8));
-      post.setHeader("Authorization", "Basic " + basic);
-    }
+    authorize(post);
     try {
       return dialer.execute(target, post, response -> {
         int status = response.getCode();
@@ -109,6 +105,44 @@ public class CarteClient {
     }
   }
 
+  /**
+   * Asks Carte to stop a run ({@code stopTrans} / {@code stopJob}, which find it by name and id). Null when Carte
+   * stopped it; otherwise why not, for the job's record. Best effort: the caller ends the job either way.
+   */
+  public String stop(String advertisedUrl, String kind, String carteName, String carteId) {
+    if (carteId == null || carteName == null) {
+      return "Tray doesn't know the run's Carte id and name, so it couldn't ask Carte to stop it";
+    }
+    try {
+      WorkerTarget target = dialer.target(advertisedUrl);
+      String path = ("trans".equals(kind) ? "/kettle/stopTrans/" : "/kettle/stopJob/")
+          + "?xml=Y&name=" + java.net.URLEncoder.encode(carteName, StandardCharsets.UTF_8)
+          + "&id=" + java.net.URLEncoder.encode(carteId, StandardCharsets.UTF_8);
+      org.apache.hc.client5.http.classic.methods.HttpGet get =
+          new org.apache.hc.client5.http.classic.methods.HttpGet(target.resolve(path));
+      authorize(get);
+      return dialer.execute(target, get, response -> {
+        String text = response.getEntity() == null ? "" : read(response.getEntity().getContent());
+        if (response.getCode() == 200 && text.contains("<result>OK</result>")) {
+          return null;
+        }
+        return "Carte didn't stop the run (HTTP " + response.getCode() + ")";
+      });
+    } catch (WorkerAddressRefused e) {
+      return "couldn't reach the worker to stop the run: " + e.getMessage();
+    } catch (IOException e) {
+      return "couldn't reach the worker to stop the run: " + e.getClass().getSimpleName();
+    }
+  }
+
+  private void authorize(org.apache.hc.core5.http.HttpRequest request) {
+    if (!account.username().isBlank()) {
+      String basic = Base64.getEncoder()
+          .encodeToString((account.username() + ":" + account.password()).getBytes(StandardCharsets.UTF_8));
+      request.setHeader("Authorization", "Basic " + basic);
+    }
+  }
+
   Outcome classify(int status, String text) {
     JsonNode answer = parse(text);
     String message = answer != null && answer.path("message").isString() ? answer.path("message").asString() : null;
@@ -116,7 +150,7 @@ public class CarteClient {
       String carteId = answer == null ? null : answer.path("carteId").asString(null);
       return carteId == null || carteId.isBlank()
           ? new Unknown("the worker answered 200 without a carteId")
-          : new Started(carteId);
+          : new Started(carteId, answer.path("name").asString(null));
     }
     if (status == 400) {
       return new Rejected("the worker refused the job as invalid: " + (message == null ? "HTTP 400" : message));
