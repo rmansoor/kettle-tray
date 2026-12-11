@@ -1,0 +1,323 @@
+{
+  "jobs": [
+    {
+      "jobId": "6f1c2d7e-0001-4a1b-8c2d-000000000001",
+      "state": "QUEUED",
+      "kind": "job",
+      "name": "refresh_marts",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_1.kjb"
+      },
+      "parameterNames": [
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 9,
+      "timeoutSeconds": 3600,
+      "maxAttempts": 1,
+      "attempts": 0,
+      "submittedAt": "2026-12-08T09:46:00Z",
+      "submittedBy": "submitter",
+      "workerId": null,
+      "carteId": null,
+      "dispatchedAt": null,
+      "startedAt": null,
+      "endedAt": null,
+      "placement": null,
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0002-4a1b-8c2d-000000000002",
+      "state": "QUEUED",
+      "kind": "job",
+      "name": "export_claims",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_2.kjb"
+      },
+      "parameterNames": [
+        "DB_PASSWORD",
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 7,
+      "timeoutSeconds": null,
+      "maxAttempts": 1,
+      "attempts": 0,
+      "submittedAt": "2026-12-08T09:47:00Z",
+      "submittedBy": "submitter",
+      "workerId": null,
+      "carteId": null,
+      "dispatchedAt": null,
+      "startedAt": null,
+      "endedAt": null,
+      "placement": null,
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0003-4a1b-8c2d-000000000003",
+      "state": "QUEUED",
+      "kind": "trans",
+      "name": "nightly_close",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_3.ktr"
+      },
+      "parameterNames": [
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 5,
+      "timeoutSeconds": 3600,
+      "maxAttempts": 1,
+      "attempts": 0,
+      "submittedAt": "2026-12-08T09:48:00Z",
+      "submittedBy": "submitter",
+      "workerId": null,
+      "carteId": null,
+      "dispatchedAt": null,
+      "startedAt": null,
+      "endedAt": null,
+      "placement": null,
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0004-4a1b-8c2d-000000000004",
+      "state": "QUEUED",
+      "kind": "job",
+      "name": "sync_crm",
+      "source": {
+        "type": "repository",
+        "path": "/public/etl/job_4",
+        "repository": "prod"
+      },
+      "parameterNames": [
+        "DB_PASSWORD",
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 5,
+      "timeoutSeconds": null,
+      "maxAttempts": 1,
+      "attempts": 0,
+      "submittedAt": "2026-12-08T09:49:00Z",
+      "submittedBy": "admin",
+      "workerId": null,
+      "carteId": null,
+      "dispatchedAt": null,
+      "startedAt": null,
+      "endedAt": null,
+      "placement": null,
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0005-4a1b-8c2d-000000000005",
+      "state": "QUEUED",
+      "kind": "job",
+      "name": "score_risk",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_5.kjb"
+      },
+      "parameterNames": [
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {
+        "tier": "heavy"
+      },
+      "priority": 5,
+      "timeoutSeconds": 3600,
+      "maxAttempts": 1,
+      "attempts": 0,
+      "submittedAt": "2026-12-08T09:50:00Z",
+      "submittedBy": "submitter",
+      "workerId": null,
+      "carteId": null,
+      "dispatchedAt": null,
+      "startedAt": null,
+      "endedAt": null,
+      "placement": null,
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0006-4a1b-8c2d-000000000006",
+      "state": "QUEUED",
+      "kind": "trans",
+      "name": "archive_logs",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_6.ktr"
+      },
+      "parameterNames": [
+        "DB_PASSWORD",
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 3,
+      "timeoutSeconds": null,
+      "maxAttempts": 1,
+      "attempts": 0,
+      "submittedAt": "2026-12-08T09:51:00Z",
+      "submittedBy": "submitter",
+      "workerId": null,
+      "carteId": null,
+      "dispatchedAt": null,
+      "startedAt": null,
+      "endedAt": null,
+      "placement": null,
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0007-4a1b-8c2d-000000000007",
+      "state": "QUEUED",
+      "kind": "job",
+      "name": "rebuild_cube",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_7.kjb"
+      },
+      "parameterNames": [
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 5,
+      "timeoutSeconds": 3600,
+      "maxAttempts": 1,
+      "attempts": 0,
+      "submittedAt": "2026-12-08T09:52:00Z",
+      "submittedBy": "submitter",
+      "workerId": null,
+      "carteId": null,
+      "dispatchedAt": null,
+      "startedAt": null,
+      "endedAt": null,
+      "placement": null,
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0008-4a1b-8c2d-000000000008",
+      "state": "RUNNING",
+      "kind": "job",
+      "name": "push_feeds",
+      "source": {
+        "type": "repository",
+        "path": "/public/etl/job_8",
+        "repository": "prod"
+      },
+      "parameterNames": [
+        "DB_PASSWORD",
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 5,
+      "timeoutSeconds": null,
+      "maxAttempts": 1,
+      "attempts": 1,
+      "submittedAt": "2026-12-08T09:53:00Z",
+      "submittedBy": "admin",
+      "workerId": "carte-worker-7f9c",
+      "carteId": "b2c1-8",
+      "dispatchedAt": "2026-12-08T09:59:00Z",
+      "startedAt": "2026-12-08T09:59:02Z",
+      "endedAt": null,
+      "placement": "carte-worker-7f9c: 1 of 4 slots free, load 0.29/core, 5.2 GiB heap free (3 eligible)",
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0009-4a1b-8c2d-000000000009",
+      "state": "DISPATCHED",
+      "kind": "trans",
+      "name": "audit_extract",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_9.ktr"
+      },
+      "parameterNames": [
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 5,
+      "timeoutSeconds": 3600,
+      "maxAttempts": 1,
+      "attempts": 1,
+      "submittedAt": "2026-12-08T09:54:00Z",
+      "submittedBy": "submitter",
+      "workerId": "carte-worker-7f9c",
+      "carteId": "b2c1-9",
+      "dispatchedAt": "2026-12-08T10:05:00Z",
+      "startedAt": null,
+      "endedAt": null,
+      "placement": "carte-worker-7f9c: 1 of 4 slots free, load 0.29/core, 5.2 GiB heap free (3 eligible)",
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0010-4a1b-8c2d-000000000010",
+      "state": "FINISHED",
+      "kind": "job",
+      "name": "billing_run",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_10.kjb"
+      },
+      "parameterNames": [
+        "DB_PASSWORD",
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {
+        "tier": "heavy"
+      },
+      "priority": 5,
+      "timeoutSeconds": null,
+      "maxAttempts": 1,
+      "attempts": 1,
+      "submittedAt": "2026-12-08T09:55:00Z",
+      "submittedBy": "submitter",
+      "workerId": "carte-worker-7f9c",
+      "carteId": "b2c1-10",
+      "dispatchedAt": "2026-12-08T09:51:00Z",
+      "startedAt": "2026-12-08T09:51:02Z",
+      "endedAt": "2026-12-08T09:56:00Z",
+      "placement": "carte-worker-7f9c: 1 of 4 slots free, load 0.29/core, 5.2 GiB heap free (3 eligible)",
+      "error": null
+    },
+    {
+      "jobId": "6f1c2d7e-0011-4a1b-8c2d-000000000011",
+      "state": "CANCELLED",
+      "kind": "job",
+      "name": "load_dw",
+      "source": {
+        "type": "file",
+        "path": "/etl/job_11.kjb"
+      },
+      "parameterNames": [
+        "RUN_DATE"
+      ],
+      "variableNames": [],
+      "requiredLabels": {},
+      "priority": 9,
+      "timeoutSeconds": 3600,
+      "maxAttempts": 1,
+      "attempts": 0,
+      "submittedAt": "2026-12-08T09:56:00Z",
+      "submittedBy": "submitter",
+      "workerId": null,
+      "carteId": null,
+      "dispatchedAt": null,
+      "startedAt": null,
+      "endedAt": "2026-12-08T09:53:00Z",
+      "placement": null,
+      "error": "cancelled by admin"
+    }
+  ]
+}

@@ -33,6 +33,7 @@ public abstract class ApiTestSupport {
 
   public static final String WORKER_TOKEN = "test-registration-token";
   public static final String ADMIN_TOKEN = "test-admin-token-123456";
+  public static final String SUBMIT_TOKEN = "test-submit-token-7890";
   public static final Instant T0 = Instant.parse("2026-12-08T10:00:00Z");
 
   @TestConfiguration
@@ -51,6 +52,7 @@ public abstract class ApiTestSupport {
 
   @BeforeEach
   void resetRegistry() {
+    jdbc.sql("DELETE FROM tray_job").update();
     jdbc.sql("DELETE FROM tray_worker_event").update();
     jdbc.sql("DELETE FROM tray_worker").update();
     secrets.clear();

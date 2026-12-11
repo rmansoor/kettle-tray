@@ -1,0 +1,58 @@
+package io.github.rmansoor.tray.api;
+
+import io.github.rmansoor.tray.api.Dtos.Job;
+import io.github.rmansoor.tray.api.Dtos.JobList;
+import io.github.rmansoor.tray.api.Dtos.JobSubmission;
+import io.github.rmansoor.tray.jobs.JobService;
+import io.github.rmansoor.tray.jobs.JobState;
+import io.github.rmansoor.tray.security.TrayRoles;
+import jakarta.validation.Valid;
+import java.net.URI;
+import java.util.List;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/** The job queue (CWDI-187): submit with the submit token or the admin token; listing is admin-only. */
+@RestController
+@RequestMapping("/api/v1/jobs")
+class JobController {
+
+  private final JobService jobs;
+
+  JobController(JobService jobs) {
+    this.jobs = jobs;
+  }
+
+  @PostMapping
+  ResponseEntity<Job> submit(@Valid @RequestBody JobSubmission submission, Authentication auth) {
+    Job job = jobs.submit(submission, caller(auth));
+    return ResponseEntity.created(URI.create("/api/v1/jobs/" + job.jobId())).body(job);
+  }
+
+  @GetMapping
+  JobList list(@RequestParam(required = false) List<JobState> state, @RequestParam(defaultValue = "100") int limit) {
+    return new JobList(jobs.list(state, limit));
+  }
+
+  @GetMapping("/{jobId}")
+  Job get(@PathVariable String jobId) {
+    return jobs.get(jobId);
+  }
+
+  @PostMapping("/{jobId}/cancel")
+  Job cancel(@PathVariable String jobId, Authentication auth) {
+    return jobs.cancel(jobId, caller(auth));
+  }
+
+  /** "admin" or "submitter": who queued or cancelled a job, for the record. */
+  private static String caller(Authentication auth) {
+    return TrayRoles.isAdmin(auth) ? "admin" : "submitter";
+  }
+}

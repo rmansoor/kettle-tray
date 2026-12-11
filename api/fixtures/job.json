@@ -1,0 +1,30 @@
+{
+  "jobId": "6f1c2d7e-0008-4a1b-8c2d-000000000008",
+  "state": "RUNNING",
+  "kind": "job",
+  "name": "push_feeds",
+  "source": {
+    "type": "repository",
+    "path": "/public/etl/job_8",
+    "repository": "prod"
+  },
+  "parameterNames": [
+    "DB_PASSWORD",
+    "RUN_DATE"
+  ],
+  "variableNames": [],
+  "requiredLabels": {},
+  "priority": 5,
+  "timeoutSeconds": null,
+  "maxAttempts": 1,
+  "attempts": 1,
+  "submittedAt": "2026-12-08T09:53:00Z",
+  "submittedBy": "admin",
+  "workerId": "carte-worker-7f9c",
+  "carteId": "b2c1-8",
+  "dispatchedAt": "2026-12-08T09:59:00Z",
+  "startedAt": "2026-12-08T09:59:02Z",
+  "endedAt": null,
+  "placement": "carte-worker-7f9c: 1 of 4 slots free, load 0.29/core, 5.2 GiB heap free (3 eligible)",
+  "error": null
+}

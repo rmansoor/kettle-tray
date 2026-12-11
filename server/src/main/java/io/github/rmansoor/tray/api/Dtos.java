@@ -2,8 +2,10 @@ package io.github.rmansoor.tray.api;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
+import io.github.rmansoor.tray.jobs.JobState;
 import io.github.rmansoor.tray.registry.WorkerState;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -121,6 +123,51 @@ public final class Dtos {
       RunTotals runs24h,
       Long oldestHeartbeatAgeSeconds,
       boolean approvalRequired) {}
+
+  /** Where a job's .ktr / .kjb comes from: a file or URL the worker can read, or a PDI repository path. */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record JobSource(
+      @NotBlank @Pattern(regexp = "file|repository") String type,
+      @NotBlank @Size(max = 1024) String path,
+      @Size(max = 255) String repository) {}
+
+  /** POST /jobs. Parameter and variable names are checked in JobService (pattern, count, value length). */
+  public record JobSubmission(
+      @NotNull @Pattern(regexp = "job|trans") String kind,
+      @NotNull @Valid JobSource source,
+      @Size(max = 255) String name,
+      Map<String, String> parameters,
+      Map<String, String> variables,
+      Map<String, String> requiredLabels,
+      @Min(0) @Max(9) Integer priority,
+      @Min(1) @Max(604_800) Integer timeoutSeconds,
+      @Min(1) @Max(5) Integer maxAttempts) {}
+
+  /** A job as the API shows it: parameter and variable values are never returned, only their names. */
+  public record Job(
+      String jobId,
+      JobState state,
+      String kind,
+      String name,
+      JobSource source,
+      List<String> parameterNames,
+      List<String> variableNames,
+      Map<String, String> requiredLabels,
+      int priority,
+      Integer timeoutSeconds,
+      int maxAttempts,
+      int attempts,
+      Instant submittedAt,
+      String submittedBy,
+      String workerId,
+      String carteId,
+      Instant dispatchedAt,
+      Instant startedAt,
+      Instant endedAt,
+      String placement,
+      String error) {}
+
+  public record JobList(List<Job> jobs) {}
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record ErrorBody(String error, String message) {}

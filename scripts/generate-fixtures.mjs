@@ -187,8 +187,61 @@ const heartbeat = {
   })),
 };
 
+// Jobs (CWDI-187): fixed, no PRNG, so earlier fixtures don't shift. The 7 QUEUED ones match environment.queueDepth.
+const jobId = (n) => `6f1c2d7e-${String(n).padStart(4, '0')}-4a1b-8c2d-${String(n).padStart(12, '0')}`;
+const job = (n, state, extra = {}) => ({
+  jobId: jobId(n),
+  state,
+  kind: n % 3 === 0 ? 'trans' : 'job',
+  name: ['load_dw', 'refresh_marts', 'export_claims', 'nightly_close', 'sync_crm', 'score_risk', 'archive_logs', 'rebuild_cube', 'push_feeds', 'audit_extract', 'billing_run'][n % 11],
+  source: n % 4 === 0 ? { type: 'repository', path: `/public/etl/job_${n}`, repository: 'prod' } : { type: 'file', path: `/etl/job_${n}.${n % 3 === 0 ? 'ktr' : 'kjb'}` },
+  parameterNames: n % 2 ? ['RUN_DATE'] : ['DB_PASSWORD', 'RUN_DATE'],
+  variableNames: [],
+  requiredLabels: n % 5 === 0 ? { tier: 'heavy' } : {},
+  priority: [9, 9, 7, 5, 5, 5, 3, 5, 5, 5, 5][n % 11],
+  timeoutSeconds: n % 2 ? 3600 : null,
+  maxAttempts: 1,
+  attempts: ['QUEUED', 'CANCELLED'].includes(state) ? 0 : 1,
+  submittedAt: iso(NOW - (20 - n) * 60_000),
+  submittedBy: n % 4 === 0 ? 'admin' : 'submitter',
+  workerId: null,
+  carteId: null,
+  dispatchedAt: null,
+  startedAt: null,
+  endedAt: null,
+  placement: null,
+  error: null,
+  ...extra,
+});
+const placed = (n, minutesAgo) => ({
+  workerId: workers[0].workerId,
+  carteId: `b2c1-${n}`,
+  dispatchedAt: iso(NOW - minutesAgo * 60_000),
+  placement: `${workers[0].workerId}: 1 of 4 slots free, load 0.29/core, 5.2 GiB heap free (3 eligible)`,
+});
+const jobs = [
+  ...[1, 2, 3, 4, 5, 6, 7].map((n) => job(n, 'QUEUED')),
+  job(8, 'RUNNING', { ...placed(8, 6), startedAt: iso(NOW - 6 * 60_000 + 2000) }),
+  job(9, 'DISPATCHED', placed(9, 0)),
+  job(10, 'FINISHED', { ...placed(10, 14), startedAt: iso(NOW - 14 * 60_000 + 2000), endedAt: iso(NOW - 9 * 60_000) }),
+  job(11, 'CANCELLED', { endedAt: iso(NOW - 12 * 60_000), error: 'cancelled by admin' }),
+];
+const submission = {
+  kind: 'job',
+  source: { type: 'file', path: '/etl/load_dw.kjb' },
+  name: 'load_dw',
+  parameters: { RUN_DATE: '2026-12-08', DB_PASSWORD: 'never-returned' },
+  requiredLabels: { region: 'eu-west' },
+  priority: 7,
+  timeoutSeconds: 3600,
+  maxAttempts: 1,
+};
+
 const files = {
   'environment.json': environment,
+  'jobs.json': { jobs },
+  'job.json': jobs[7],
+  'job-submission.json': submission,
   'workers.json': { workers: [...workers].sort((a, b) => a.name.localeCompare(b.name)) },
   'worker-detail.json': { ...main, events: eventsFor(main) },
   'worker-details.json': Object.fromEntries(workers.map((w) => [w.workerId, { ...w, events: eventsFor(w) }])),

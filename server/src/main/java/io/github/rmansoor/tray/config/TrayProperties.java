@@ -22,6 +22,8 @@ import org.springframework.validation.annotation.Validated;
  * @param devMode allows loopback and link-local advertised URLs, for local testing only
  * @param eventRetention how long worker state history is kept
  * @param workers rules for the worker addresses Tray connects to
+ * @param submitToken optional bearer token for whatever submits jobs (a scheduler, a pipeline): it can submit, read
+ *     and cancel jobs and nothing else. Blank: only the admin token can submit
  */
 @Validated
 @ConfigurationProperties("tray")
@@ -34,7 +36,8 @@ public record TrayProperties(
     @DefaultValue("false") boolean approvalRequired,
     @DefaultValue("false") boolean devMode,
     @DefaultValue("90d") Duration eventRetention,
-    @DefaultValue Workers workers) {
+    @DefaultValue Workers workers,
+    @DefaultValue("") String submitToken) {
 
   /**
    * The two tokens must differ. With one shared value, every worker token would be checked as the admin token first
@@ -44,6 +47,16 @@ public record TrayProperties(
     if (registrationToken != null && !registrationToken.isBlank() && registrationToken.equals(adminToken)) {
       throw new IllegalArgumentException(
           "tray.registration-token and tray.admin-token must be different; with one value every worker would be an admin");
+    }
+    submitToken = submitToken == null ? "" : submitToken.trim();
+    if (!submitToken.isEmpty()) {
+      if (submitToken.length() < 16) {
+        throw new IllegalArgumentException("tray.submit-token must be at least 16 characters");
+      }
+      if (submitToken.equals(registrationToken) || submitToken.equals(adminToken)) {
+        throw new IllegalArgumentException(
+            "tray.submit-token must differ from tray.registration-token and tray.admin-token");
+      }
     }
   }
 
