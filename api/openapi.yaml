@@ -929,12 +929,18 @@ components:
         submittedAt: { type: string, format: date-time }
         submittedBy: { type: string, description: '`submitter` or `admin`.' }
         workerId: { type: [string, 'null'] }
-        carteId: { type: [string, 'null'] }
+        carteId: { type: [string, 'null'], description: "The run's Carte object id on the worker, once known." }
         dispatchedAt: { type: [string, 'null'], format: date-time }
         startedAt: { type: [string, 'null'], format: date-time }
         endedAt: { type: [string, 'null'], format: date-time }
-        placement: { type: [string, 'null'], description: Why Tray chose this worker (CWDI-188). }
-        error: { type: [string, 'null'] }
+        placement:
+          type: [string, 'null']
+          description: 'Why Tray chose this worker (CWDI-188); while queued, `waiting: ...` and why no worker can take it.'
+        error:
+          type: [string, 'null']
+          description: |
+            Why the job failed, or, while it is queued again, why the last worker didn't start it (that worker is
+            then skipped for this job). A refusal doesn't count as an attempt.
 
     Error:
       type: object

@@ -1,0 +1,289 @@
+package io.github.rmansoor.tray;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import io.github.rmansoor.tray.jobs.Dispatcher;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.TestPropertySource;
+
+/** Dispatch end to end against stub Cartes on 127.0.0.1 (CWDI-189). */
+@TestPropertySource(properties = {
+    "tray.dev-mode=true",
+    "tray.carte.username=cluster",
+    "tray.carte.password=cluster-pass",
+    "tray.workers.read-timeout=1s"})
+class DispatchTest extends ApiTestSupport {
+
+  private static final ObjectMapper JSON = new ObjectMapper();
+
+  @Autowired Dispatcher dispatcher;
+
+  /** A Carte that answers /kettle/trayRun as told, and keeps what it was sent. */
+  static final class StubCarte {
+    final HttpServer server;
+    final List<JsonNode> bodies = new CopyOnWriteArrayList<>();
+    final List<String> auth = new CopyOnWriteArrayList<>();
+    volatile int status = 200;
+    volatile String answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
+    volatile long delayMs;
+
+    StubCarte() throws IOException {
+      server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+      server.createContext("/kettle/trayRun", ex -> {
+        bodies.add(JSON.readTree(ex.getRequestBody()));
+        auth.add(ex.getRequestHeaders().getFirst("Authorization"));
+        try {
+          Thread.sleep(delayMs);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
+        byte[] b = answer.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().add("Content-Type", "application/json");
+        ex.sendResponseHeaders(status, b.length);
+        ex.getResponseBody().write(b);
+        ex.close();
+      });
+      server.start();
+    }
+
+    String url() {
+      return "http://127.0.0.1:" + server.getAddress().getPort();
+    }
+  }
+
+  private final Map<String, StubCarte> cartes = new HashMap<>();
+  private final Map<String, Long> seqs = new HashMap<>();
+
+  @BeforeEach
+  void noCartes() {
+    cartes.clear();
+    seqs.clear();
+  }
+
+  @AfterEach
+  void stopCartes() {
+    cartes.values().forEach(c -> c.server.stop(0));
+  }
+
+  private StubCarte worker(String id, int slotsInUse) throws Exception {
+    StubCarte c = new StubCarte();
+    cartes.put(id, c);
+    register(registration(id, id, c.url(), "{\"region\":\"eu\"}")).andExpect(status().isOk());
+    beatRuns(id, slotsInUse, "");
+    return c;
+  }
+
+  private void beatRuns(String id, int slotsInUse, String runsJson) throws Exception {
+    long seq = seqs.merge(id, 1L, Long::sum);
+    beat(id, """
+        {"seq":%d,"at":"2026-12-08T10:00:15Z","metrics":{"heapUsedBytes":1073741824,"heapMaxBytes":8589934592,
+         "loadAverage":0.5,"threadCount":90,"uptimeMs":60000,"slotsInUse":%d},"runs":[%s]}"""
+        .formatted(seq, slotsInUse, runsJson)).andExpect(status().isOk());
+  }
+
+  private static String run(String carteId, String jobId, String status, String endedAt) {
+    return """
+        {"carteId":"%s","kind":"trans","name":"load_dw","status":"%s","startedAt":"2026-12-08T10:00:01Z"%s,
+         "trayJobId":"%s"}""".formatted(carteId, status, endedAt == null ? "" : ",\"endedAt\":\"" + endedAt + "\"", jobId);
+  }
+
+  private String submit(String extra) throws Exception {
+    String body = """
+        {"kind":"trans","source":{"type":"file","path":"/etl/load_dw.ktr"},
+         "parameters":{"DB_PASSWORD":"s3cret"},"variables":{"REGION":"eu"}%s}""".formatted(extra == null ? "" : "," + extra);
+    String answer = body(mvc.perform(post("/api/v1/jobs").header("Authorization", "Bearer " + SUBMIT_TOKEN)
+        .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isCreated()));
+    return JSON.readTree(answer).get("jobId").asText();
+  }
+
+  private JsonNode job(String id) throws Exception {
+    return JSON.readTree(body(adminGet("/api/v1/jobs/{id}", id).andExpect(status().isOk())));
+  }
+
+  @Test
+  void aJobGoesToTheLeastUsedWorkerAndFollowsItsRun() throws Exception {
+    StubCarte busy = worker("busy", 3);
+    StubCarte idle = worker("idle", 0);
+    String id = submit(null);
+
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(busy.bodies).isEmpty();
+    assertThat(idle.bodies).hasSize(1);
+    JsonNode sent = idle.bodies.get(0);
+    assertThat(sent.get("trayJobId").asText()).isEqualTo(id);
+    assertThat(sent.get("kind").asText()).isEqualTo("trans");
+    assertThat(sent.at("/source/path").asText()).isEqualTo("/etl/load_dw.ktr");
+    assertThat(sent.at("/parameters/DB_PASSWORD").asText()).as("values go to Carte, in the body").isEqualTo("s3cret");
+    assertThat(sent.at("/variables/REGION").asText()).isEqualTo("eu");
+    assertThat(idle.auth.get(0)).isEqualTo("Basic " + Base64.getEncoder()
+        .encodeToString("cluster:cluster-pass".getBytes(StandardCharsets.UTF_8)));
+
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(j.get("workerId").asText()).isEqualTo("idle");
+    assertThat(j.get("carteId").asText()).isEqualTo("carte-1");
+    assertThat(j.get("attempts").asInt()).isEqualTo(1);
+    assertThat(j.get("placement").asText()).startsWith("idle: 4 of 4 slots free");
+    ContractValidator.assertMatches("Job", j.toString());
+    assertThat(dispatcher.dispatchOnce()).as("nothing left to send").isZero();
+
+    clock.advance(Duration.ofSeconds(5));
+    beatRuns("idle", 1, run("carte-1", id, "Running", null));
+    j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("RUNNING");
+    assertThat(j.get("startedAt").asText()).isEqualTo("2026-12-08T10:00:01Z");
+
+    beatRuns("idle", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FINISHED");
+    assertThat(j.get("endedAt").asText()).isEqualTo("2026-12-08T10:00:09Z");
+    assertThat(j.get("error").isNull()).isTrue();
+  }
+
+  @Test
+  void aFailedRunFailsTheJobAndOtherRunsCantMoveIt() throws Exception {
+    worker("w1", 0);
+    worker("w2", 2);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
+
+    // Another run that copied the variable, or a report from the wrong worker, changes nothing.
+    beatRuns("w1", 1, run("someone-else", id, "Finished", "2026-12-08T10:00:05Z"));
+    beatRuns("w2", 1, run("carte-1", id, "Finished", "2026-12-08T10:00:05Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
+
+    beatRuns("w1", 0, run("carte-1", id, "Finished (with errors)", "2026-12-08T10:00:07Z").replace("}",
+        ",\"error\":\"Table output: duplicate key\"}"));
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("error").asText()).isEqualTo("Table output: duplicate key");
+  }
+
+  @Test
+  void aRefusingWorkerIsSkippedAndTheJobGoesElsewhere() throws Exception {
+    StubCarte first = worker("a-first", 0);
+    StubCarte second = worker("b-second", 1);
+    first.status = 404;
+    first.answer = "{\"error\":\"not_found\",\"message\":\"no file /etl/load_dw.ktr on this worker\"}";
+    String id = submit(null);
+
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("attempts").asInt()).as("a refusal is not an attempt").isZero();
+    assertThat(j.get("error").asText()).isEqualTo("a-first: no file /etl/load_dw.ktr on this worker");
+
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(first.bodies).hasSize(1);
+    assertThat(second.bodies).hasSize(1);
+    j = job(id);
+    assertThat(j.get("workerId").asText()).isEqualTo("b-second");
+    assertThat(j.get("error").isNull()).isTrue();
+  }
+
+  @Test
+  void whenEveryMatchingWorkerRefusesTheJobFails() throws Exception {
+    StubCarte old = worker("old-plugin", 0);
+    old.status = 404;
+    old.answer = "<html>Not found</html>";
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    dispatcher.dispatchOnce();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("error").asText()).contains("Every worker that could run it refused it")
+        .contains("older than CWDI-189");
+  }
+
+  @Test
+  void anInvalidJobFailsAtOnce() throws Exception {
+    StubCarte w = worker("w1", 0);
+    w.status = 400;
+    w.answer = "{\"error\":\"invalid_request\",\"message\":\"parameters has an invalid name\"}";
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("error").asText()).contains("parameters has an invalid name");
+    assertThat(j.get("attempts").asInt()).isEqualTo(1);
+  }
+
+  @Test
+  void anUnreachableWorkerIsSkipped() throws Exception {
+    int closed;
+    try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      closed = s.getLocalPort();
+    }
+    register(registration("gone", "gone", "http://127.0.0.1:" + closed, "{}")).andExpect(status().isOk());
+    seqs.put("gone", 0L);
+    beatRuns("gone", 0, "");
+    StubCarte up = worker("up", 2);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    assertThat(job(id).get("error").asText()).startsWith("gone: the worker can't be reached");
+    dispatcher.dispatchOnce();
+    assertThat(job(id).get("workerId").asText()).isEqualTo("up");
+    assertThat(up.bodies).hasSize(1);
+  }
+
+  @Test
+  void withoutAnAnswerTheJobWaitsForTheHeartbeatInsteadOfRunningTwice() throws Exception {
+    StubCarte slow = worker("slow", 0);
+    worker("other", 3);
+    slow.delayMs = 2_000;
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(j.get("carteId").isNull()).isTrue();
+    assertThat(dispatcher.dispatchOnce()).as("not sent again").isZero();
+
+    beatRuns("slow", 1, run("carte-late", id, "Running", null));
+    j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("RUNNING");
+    assertThat(j.get("carteId").asText()).isEqualTo("carte-late");
+  }
+
+  @Test
+  void aJobNoWorkerCanTakeWaitsAndSaysWhy() throws Exception {
+    worker("w1", 4);
+    String id = submit("\"requiredLabels\":{\"region\":\"eu\"}");
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("placement").asText()).isEqualTo("waiting: no eligible worker: w1 no free slot");
+  }
+
+  @Test
+  void aCancelledJobIsNeverSent() throws Exception {
+    StubCarte w = worker("w1", 0);
+    String id = submit(null);
+    mvc.perform(post("/api/v1/jobs/{id}/cancel", id).header("Authorization", "Bearer " + SUBMIT_TOKEN))
+        .andExpect(status().isOk());
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    assertThat(w.bodies).isEmpty();
+    adminGet("/api/v1/jobs/{id}", id).andExpect(jsonPath("$.state").value("CANCELLED"));
+  }
+}

@@ -56,6 +56,8 @@ Outside dev, Tray won't start without both tokens:
 | `tray.workers.connect-timeout` | `TRAY_WORKERS_CONNECTTIMEOUT` | 5s |
 | `tray.workers.read-timeout` | `TRAY_WORKERS_READTIMEOUT` | 30s |
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
+| `tray.carte.username`, `tray.carte.password` | `TRAY_CARTE_USERNAME`, `TRAY_CARTE_PASSWORD` | empty: no Authorization header. Carte's cluster account, used to dispatch jobs |
+| `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 10: runs not updated for this many days are deleted |
 | `tray.placement.slots-weight`, `load-weight`, `heap-weight` | `TRAY_PLACEMENT_SLOTSWEIGHT`, ... | 1, 0.5, 0.25 |
 
@@ -82,6 +84,15 @@ of the share of slots free, 1 - load per core and the share of heap free (`tray.
 `load-weight`, `heap-weight`; defaults 1, 0.5, 0.25). On a tie, the worker that has waited longest since its last
 job wins. `GET /api/v1/jobs/{id}/placement` (admin) shows where a queued job would go now and why every other
 worker was passed over.
+
+Every `tray.dispatch.interval` (2 s) Tray sends queued jobs to their workers with `POST /kettle/trayRun`, which the
+Tray Carte plugin adds (CWDI-189). Parameter and variable values go in the request body, never in a URL. Tray
+connects only to the address it checked (CWDI-183) and signs in with `tray.carte.username` / `tray.carte.password`
+(Carte's cluster account). From then on the worker's heartbeat moves the job: `DISPATCHED → RUNNING → FINISHED` or
+`FAILED`. A worker that refuses the job or can't be reached is skipped for that job and the job goes back in the
+queue; when every worker that could run it has refused, it fails. A job Carte rejects as invalid (400) fails at once.
+If Carte doesn't answer in time, the job stays `DISPATCHED` and the next heartbeat says whether it started, so a job
+never runs twice.
 
 Health and readiness are at `/actuator/health`, `/actuator/health/liveness` and `/actuator/health/readiness`.
 

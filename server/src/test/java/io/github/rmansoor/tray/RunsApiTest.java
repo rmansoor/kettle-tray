@@ -105,6 +105,17 @@ class RunsApiTest extends ApiTestSupport {
   }
 
   @Test
+  void aPlaceholderStartTimeFromAnOlderPluginIsDropped() throws Exception {
+    online("w1");
+    beat("w1", beatWithRuns(1, 0, run("c-1", "trans", "t", "Running", "1899-12-31T23:00:00Z", null, null)))
+        .andExpect(status().isOk());
+    adminGet("/api/v1/runs")
+        .andExpect(jsonPath("$.runs[0].startedAt").isEmpty())
+        .andExpect(jsonPath("$.runs[0].durationMs").isEmpty());
+    adminGet("/api/v1/environment").andExpect(jsonPath("$.runs24h.total").value(1));
+  }
+
+  @Test
   void runsPageNewestFirstWithFilters() throws Exception {
     online("w1");
     online("w2");

@@ -26,6 +26,7 @@ import org.springframework.validation.annotation.Validated;
  *     and cancel jobs and nothing else. Blank: only the admin token can submit
  * @param placement how much free slots, CPU load and free heap count when Tray picks a worker for a job
  * @param runs how long Tray keeps the run history
+ * @param carte the account Tray uses to call workers' Carte (basic auth), e.g. to dispatch jobs
  */
 @Validated
 @ConfigurationProperties("tray")
@@ -41,7 +42,8 @@ public record TrayProperties(
     @DefaultValue Workers workers,
     @DefaultValue("") String submitToken,
     @DefaultValue Placement placement,
-    @DefaultValue Runs runs) {
+    @DefaultValue Runs runs,
+    @DefaultValue Carte carte) {
 
   /**
    * The two tokens must differ. With one shared value, every worker token would be checked as the admin token first
@@ -54,6 +56,7 @@ public record TrayProperties(
     }
     placement = placement == null ? Placement.defaults() : placement;
     runs = runs == null ? new Runs(10) : runs;
+    carte = carte == null ? new Carte("", "") : carte;
     submitToken = submitToken == null ? "" : submitToken.trim();
     if (!submitToken.isEmpty()) {
       if (submitToken.length() < 16) {
@@ -94,6 +97,22 @@ public record TrayProperties(
 
     public static Placement defaults() {
       return new Placement(1.0, 0.5, 0.25);
+    }
+  }
+
+  /**
+   * Carte's basic-auth account (the cluster user in Carte's pwd/kettle.pwd). Blank username: no Authorization header.
+   */
+  public record Carte(@DefaultValue("") String username, @DefaultValue("") String password) {
+
+    public Carte {
+      username = username == null ? "" : username;
+      password = password == null ? "" : password;
+    }
+
+    @Override
+    public String toString() {
+      return "Carte[username=" + username + ", password=" + (password.isEmpty() ? "" : "****") + "]";
     }
   }
 

@@ -1,0 +1,51 @@
+package io.github.rmansoor.tray.jobs;
+
+import io.github.rmansoor.tray.runs.RunState;
+import java.time.Instant;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+
+/**
+ * Moves a dispatched job as its worker reports the run (CWDI-189): {@code DISPATCHED → RUNNING → FINISHED | FAILED}.
+ *
+ * <p>A report only counts when it comes from the worker Tray sent the job to and, once Tray knows it, for the same
+ * Carte run. So a stale run from an earlier attempt, or a run that merely copied the {@code TRAY_JOB_ID} variable,
+ * can't move the job. A report that arrives before Carte's answer to the dispatch is accepted and fills in the
+ * Carte id.
+ */
+@Component
+public class JobTracker {
+
+  private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
+
+  private final JobRepository jobs;
+
+  public JobTracker(JobRepository jobs) {
+    this.jobs = jobs;
+  }
+
+  public void onRun(String workerId, String trayJobId, String carteId, RunState state, String error,
+      Instant startedAt, Instant endedAt, Instant now) {
+    if (trayJobId == null) {
+      return;
+    }
+    Instant started = startedAt != null ? startedAt : now;
+    switch (state) {
+      case WAITING, RUNNING, PAUSED -> {
+        if (jobs.markRunning(trayJobId, workerId, carteId, started)) {
+          audit.info("job {} running on {} ({})", trayJobId, workerId, carteId);
+        }
+      }
+      case FINISHED, FAILED, STOPPED -> {
+        JobState to = state == RunState.FINISHED ? JobState.FINISHED : JobState.FAILED;
+        String why = state == RunState.STOPPED
+            ? "stopped on the worker"
+            : state == RunState.FAILED ? (error == null ? "the run failed on the worker" : error) : null;
+        if (jobs.markEnded(trayJobId, workerId, carteId, to, started, endedAt != null ? endedAt : now, why)) {
+          audit.info("job {} {} on {} ({})", trayJobId, to, workerId, carteId);
+        }
+      }
+    }
+  }
+}

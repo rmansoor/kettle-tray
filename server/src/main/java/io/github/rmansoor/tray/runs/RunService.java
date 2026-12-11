@@ -4,6 +4,7 @@ import io.github.rmansoor.tray.api.Dtos.RunDelta;
 import io.github.rmansoor.tray.api.Dtos.RunPage;
 import io.github.rmansoor.tray.api.Dtos.RunTotals;
 import io.github.rmansoor.tray.api.Dtos.TrayRun;
+import io.github.rmansoor.tray.jobs.JobTracker;
 import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.runs.RunRepository.Filter;
 import io.github.rmansoor.tray.runs.RunRepository.Position;
@@ -28,9 +29,11 @@ public class RunService {
   static final int MAX_ERROR = 4000;
 
   private final RunRepository repo;
+  private final JobTracker tracker;
 
-  public RunService(RunRepository repo) {
+  public RunService(RunRepository repo, JobTracker tracker) {
     this.repo = repo;
+    this.tracker = tracker;
   }
 
   /**
@@ -49,10 +52,14 @@ public class RunService {
       }
       String error = d.error() == null || d.error().isBlank() ? null : cut(d.error(), MAX_ERROR);
       RunState state = RunState.fromCarte(d.status(), error);
-      Instant sortAt = d.startedAt() != null ? d.startedAt() : now;
+      Instant startedAt = plausible(d.startedAt());
+      Instant endedAt = plausible(d.endedAt());
+      Instant sortAt = startedAt != null ? startedAt : now;
+      String trayJobId = jobId(d.trayJobId());
       repo.upsert(new RunRow(
-          workerId, null, d.carteId(), jobId(d.trayJobId()), d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
-          error, d.startedAt(), d.endedAt(), now, now, sortAt));
+          workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
+          error, startedAt, endedAt, now, now, sortAt));
+      tracker.onRun(workerId, trayJobId, d.carteId(), state, error, startedAt, endedAt, now);
     }
   }
 
@@ -111,6 +118,17 @@ public class RunService {
     } catch (RuntimeException e) {
       throw invalid("cursor is not one this server issued");
     }
+  }
+
+  /** Before this, a time is a placeholder, not when the run ran. */
+  static final Instant EARLIEST = Instant.parse("2000-01-01T00:00:00Z");
+
+  /**
+   * Tray plugins before CWDI-189 sent Kettle's log date range as run times: 1900 for the start, and the start for the
+   * end. Drop an obvious placeholder rather than sort the history by it.
+   */
+  static Instant plausible(Instant t) {
+    return t == null || t.isBefore(EARLIEST) ? null : t;
   }
 
   /** A trayJobId Carte echoes back is only trusted as a job id when it is one. */

@@ -1,0 +1,153 @@
+package io.github.rmansoor.tray.jobs;
+
+import io.github.rmansoor.tray.jobs.CarteClient.Outcome;
+import io.github.rmansoor.tray.jobs.CarteClient.Refused;
+import io.github.rmansoor.tray.jobs.CarteClient.Rejected;
+import io.github.rmansoor.tray.jobs.CarteClient.Started;
+import io.github.rmansoor.tray.jobs.CarteClient.Unknown;
+import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
+import io.github.rmansoor.tray.jobs.placement.PlacementService;
+import io.github.rmansoor.tray.registry.WorkerRepository;
+import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Component;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Sends queued jobs to workers (CWDI-189): in queue order, each to the worker {@link PlacementService} picks, through
+ * the worker's {@code /kettle/trayRun}. From then on the worker's heartbeat moves the job ({@link JobTracker}).
+ *
+ * <p>Not transactional on purpose: each state change is one conditional UPDATE, and the call to Carte happens
+ * outside any transaction, so a slow worker never holds a database lock.
+ */
+@Component
+public class Dispatcher {
+
+  private static final Logger log = LoggerFactory.getLogger(Dispatcher.class);
+  private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
+  private static final TypeReference<Map<String, String>> MAP = new TypeReference<>() {};
+  private static final TypeReference<List<String>> LIST = new TypeReference<>() {};
+  /** Jobs looked at per pass; the rest wait for the next pass (every tray.dispatch.interval). */
+  static final int BATCH = 50;
+
+  private final JobRepository jobs;
+  private final WorkerRepository workers;
+  private final PlacementService placement;
+  private final CarteClient carte;
+  private final Clock clock;
+  private final JsonMapper json;
+
+  public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
+      Clock clock, JsonMapper json) {
+    this.jobs = jobs;
+    this.workers = workers;
+    this.placement = placement;
+    this.carte = carte;
+    this.clock = clock;
+    this.json = json;
+  }
+
+  /** One pass over the queue; returns how many jobs a worker started. */
+  public int dispatchOnce() {
+    int started = 0;
+    for (JobRow job : jobs.findQueued(BATCH)) {
+      try {
+        if (dispatch(job)) {
+          started++;
+        }
+      } catch (RuntimeException e) {
+        log.error("dispatching job {} failed; it stays queued", job.jobId(), e);
+      }
+    }
+    return started;
+  }
+
+  /** True when a worker started the job (or may have: see {@link Unknown}). */
+  boolean dispatch(JobRow job) {
+    Set<String> excluded = excluded(job.jobId());
+    PlacementDecision d = placement.place(map(job.requiredLabelsJson()), excluded);
+    if (!d.placed()) {
+      if (!excluded.isEmpty() && onlyRefusalsLeft(d)) {
+        String last = job.error() == null ? "" : " Last: " + job.error();
+        if (jobs.finish(job.jobId(), JobState.QUEUED, JobState.FAILED, clock.instant(),
+            cap("Every worker that could run it refused it." + last))) {
+          audit.info("job {} failed: every matching worker refused it", job.jobId());
+        }
+      } else {
+        jobs.setWaitingReason(job.jobId(), cap("waiting: " + d.reason()));
+      }
+      return false;
+    }
+    WorkerRow worker = workers.find(d.workerId()).orElse(null);
+    if (worker == null) {
+      return false; // deregistered between placement and now; the next pass places it again
+    }
+    Instant now = clock.instant();
+    if (!jobs.claim(job.jobId(), worker.workerId(), now, d.reason())) {
+      return false; // cancelled meanwhile, or another Tray took it
+    }
+    audit.info("job {} dispatched to {} ({})", job.jobId(), worker.workerId(), d.reason());
+
+    Outcome outcome = carte.start(worker.advertisedUrl(), job.jobId(), job.kind(), job.sourceType(), job.sourcePath(),
+        job.sourceRepository(), map(job.parametersJson()), map(job.variablesJson()));
+    return switch (outcome) {
+      case Started s -> {
+        jobs.setCarteId(job.jobId(), worker.workerId(), s.carteId());
+        log.info("job {} started on {} as {}", job.jobId(), worker.workerId(), s.carteId());
+        yield true;
+      }
+      case Unknown u -> {
+        log.warn("job {} on {}: {}", job.jobId(), worker.workerId(), u.message());
+        yield true;
+      }
+      case Rejected r -> {
+        jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, clock.instant(), cap(r.message()));
+        audit.info("job {} failed: {} rejected it: {}", job.jobId(), worker.workerId(), r.message());
+        yield false;
+      }
+      case Refused r -> {
+        Set<String> more = new LinkedHashSet<>(excluded);
+        more.add(worker.workerId());
+        String why = cap(worker.workerId() + ": " + r.message());
+        if (jobs.requeue(job.jobId(), worker.workerId(), json.writeValueAsString(List.copyOf(more)), why)) {
+          audit.info("job {} back in the queue: {}", job.jobId(), why);
+        }
+        yield false;
+      }
+    };
+  }
+
+  /**
+   * No worker can take the job, and none ever will without a change: every worker with its labels refused it, and
+   * no other is merely busy, draining, stale or pending.
+   */
+  static boolean onlyRefusalsLeft(PlacementDecision d) {
+    return d.candidates().stream()
+        .map(PlacementDecision.Candidate::excludedBecause)
+        .noneMatch(why -> why != null && (why.startsWith("no free slot") || why.equals("draining")
+            || why.equals("stale") || why.equals("pending")));
+  }
+
+  private Set<String> excluded(String jobId) {
+    String text = jobs.findExcludedWorkers(jobId);
+    return text == null || text.isBlank() ? Set.of() : new LinkedHashSet<>(json.readValue(text, LIST));
+  }
+
+  private Map<String, String> map(String text) {
+    return text == null || text.isBlank() ? Map.of() : new TreeMap<>(json.readValue(text, MAP));
+  }
+
+  private static String cap(String s) {
+    return s.length() <= 1000 ? s : s.substring(0, 999) + "…";
+  }
+}
