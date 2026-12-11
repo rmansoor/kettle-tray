@@ -45,6 +45,7 @@ const map = {
   'jobs.json': responseSchema('/jobs', 'get'),
   'job.json': ref('Job'),
   'job-submission.json': ref('JobSubmission'),
+  'job-placement.json': ref('PlacementPreview'),
 };
 
 let failed = 0;

@@ -24,6 +24,7 @@ import org.springframework.validation.annotation.Validated;
  * @param workers rules for the worker addresses Tray connects to
  * @param submitToken optional bearer token for whatever submits jobs (a scheduler, a pipeline): it can submit, read
  *     and cancel jobs and nothing else. Blank: only the admin token can submit
+ * @param placement how much free slots, CPU load and free heap count when Tray picks a worker for a job
  */
 @Validated
 @ConfigurationProperties("tray")
@@ -37,7 +38,8 @@ public record TrayProperties(
     @DefaultValue("false") boolean devMode,
     @DefaultValue("90d") Duration eventRetention,
     @DefaultValue Workers workers,
-    @DefaultValue("") String submitToken) {
+    @DefaultValue("") String submitToken,
+    @DefaultValue Placement placement) {
 
   /**
    * The two tokens must differ. With one shared value, every worker token would be checked as the admin token first
@@ -48,6 +50,7 @@ public record TrayProperties(
       throw new IllegalArgumentException(
           "tray.registration-token and tray.admin-token must be different; with one value every worker would be an admin");
     }
+    placement = placement == null ? Placement.defaults() : placement;
     submitToken = submitToken == null ? "" : submitToken.trim();
     if (!submitToken.isEmpty()) {
       if (submitToken.length() < 16) {
@@ -68,6 +71,29 @@ public record TrayProperties(
    * @param connectTimeout how long Tray waits to connect to a worker
    * @param readTimeout how long Tray waits for a worker's answer
    */
+  /**
+   * Weights of the least-used score (CWDI-188). Each part is 0..1 (1 = idle): the share of slots free, 1 - load
+   * per core (capped at 1), the share of heap free. A weight of 0 ignores that part.
+   */
+  public record Placement(
+      @DefaultValue("1.0") double slotsWeight,
+      @DefaultValue("0.5") double loadWeight,
+      @DefaultValue("0.25") double heapWeight) {
+
+    public Placement {
+      if (slotsWeight < 0 || loadWeight < 0 || heapWeight < 0) {
+        throw new IllegalArgumentException("tray.placement weights can't be negative");
+      }
+      if (slotsWeight + loadWeight + heapWeight == 0) {
+        throw new IllegalArgumentException("at least one tray.placement weight must be above 0");
+      }
+    }
+
+    public static Placement defaults() {
+      return new Placement(1.0, 0.5, 0.25);
+    }
+  }
+
   public record Workers(
       @DefaultValue List<String> allowedCidrs,
       @DefaultValue("5s") Duration connectTimeout,

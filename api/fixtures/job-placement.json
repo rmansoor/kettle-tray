@@ -1,0 +1,43 @@
+{
+  "jobId": "6f1c2d7e-0001-4a1b-8c2d-000000000001",
+  "workerId": "carte-worker-7f9c",
+  "reason": "carte-worker-7f9c: 3 of 4 slots free, load 0.29/core, 62% heap free; best of 2 eligible",
+  "candidates": [
+    {
+      "workerId": "carte-worker-7f9c",
+      "score": 0.7412,
+      "freeSlots": 3,
+      "excludedBecause": null
+    },
+    {
+      "workerId": "carte-worker-21ab",
+      "score": 0.4018,
+      "freeSlots": 1,
+      "excludedBecause": null
+    },
+    {
+      "workerId": "carte-worker-5d03",
+      "score": null,
+      "freeSlots": 0,
+      "excludedBecause": "stale"
+    },
+    {
+      "workerId": "carte-worker-90e1",
+      "score": null,
+      "freeSlots": 0,
+      "excludedBecause": "offline"
+    },
+    {
+      "workerId": "carte-worker-c4d7",
+      "score": null,
+      "freeSlots": 0,
+      "excludedBecause": "pending"
+    },
+    {
+      "workerId": "carte-worker-0b6e",
+      "score": null,
+      "freeSlots": 0,
+      "excludedBecause": "deregistered"
+    }
+  ]
+}
