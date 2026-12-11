@@ -154,6 +154,56 @@ class JobApiTest extends ApiTestSupport {
   }
 
   @Test
+  void thePlacementPreviewPicksTheLeastUsedMatchingWorker() throws Exception {
+    register(registration("busy-eu", "busy", "https://busy.internal:8081", "{\"region\":\"eu-west\"}")).andExpect(status().isOk());
+    register(registration("idle-eu", "idle", "https://idle.internal:8081", "{\"region\":\"eu-west\"}")).andExpect(status().isOk());
+    register(registration("idle-us", "us", "https://us.internal:8081", "{\"region\":\"us-east\"}")).andExpect(status().isOk());
+    beat("busy-eu", heartbeat(1, 3)).andExpect(status().isOk());
+    beat("idle-eu", heartbeat(1, 1)).andExpect(status().isOk());
+    beat("idle-us", heartbeat(1, 0)).andExpect(status().isOk());
+    String id = submittedId("""
+        {"kind":"job","source":{"type":"file","path":"/etl/a.kjb"},"requiredLabels":{"region":"eu-west"}}""");
+
+    ResultActions r = adminGet("/api/v1/jobs/{id}/placement", id)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.workerId").value("idle-eu"))
+        .andExpect(jsonPath("$.reason").value("idle-eu: 3 of 4 slots free, load 0.30/core, 63% heap free; best of 2 eligible"))
+        .andExpect(jsonPath("$.candidates[*].workerId", contains("idle-eu", "busy-eu", "idle-us")))
+        .andExpect(jsonPath("$.candidates[2].excludedBecause").value("lacks label region=eu-west"));
+    assertMatchesResponse("/jobs/{jobId}/placement", "get", 200, body(r));
+
+    // Two jobs Tray just dispatched to idle-eu, after its heartbeat, fill it up to 3 of 4 like busy-eu.
+    clock.advance(Duration.ofSeconds(5));
+    for (int i = 0; i < 2; i++) {
+      jdbc.sql("""
+              INSERT INTO tray_job (job_id, state, kind, name, source_type, source_path, parameters, variables,
+                required_labels, priority, max_attempts, attempts, submitted_at, submitted_by, worker_id, dispatched_at)
+              VALUES (?, 'DISPATCHED', 'job', 'x', 'file', '/x.kjb', '{}', '{}', '{}', 5, 1, 1, ?, 'admin', 'idle-eu', ?)""")
+          .params(java.util.UUID.randomUUID().toString(), java.time.OffsetDateTime.now(clock), java.time.OffsetDateTime.now(clock))
+          .update();
+    }
+    adminGet("/api/v1/jobs/{id}/placement", id)
+        .andExpect(jsonPath("$.workerId").value("busy-eu"))
+        .andExpect(jsonPath("$.candidates[?(@.workerId=='idle-eu')].freeSlots", contains(1)));
+
+    // Only a queued job has a placement to preview, and only an admin can ask.
+    as(SUBMIT_TOKEN, "GET", "/api/v1/jobs/{id}/placement", id).andExpect(status().isForbidden());
+    as(SUBMIT_TOKEN, "POST", "/api/v1/jobs/{id}/cancel", id).andExpect(status().isOk());
+    adminGet("/api/v1/jobs/{id}/placement", id).andExpect(status().isConflict());
+  }
+
+  @Test
+  void withNoMatchingWorkerThePreviewSaysWhy() throws Exception {
+    String id = submittedId(job("/etl/a.kjb", 5));
+    ResultActions r = adminGet("/api/v1/jobs/{id}/placement", id)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.workerId").isEmpty())
+        .andExpect(jsonPath("$.reason").value("no worker is registered"))
+        .andExpect(jsonPath("$.candidates", hasSize(0)));
+    assertMatchesResponse("/jobs/{jobId}/placement", "get", 200, body(r));
+  }
+
+  @Test
   void whoCanDoWhat() throws Exception {
     String id = submittedId(job("/etl/a.kjb", 5));
     // The submit token submits, reads one job and cancels; it can't list the queue or touch workers.

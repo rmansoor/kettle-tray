@@ -444,6 +444,29 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/JobNotFound' }
 
+  /jobs/{jobId}/placement:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [jobs]
+      operationId: previewPlacement
+      summary: Where a queued job would run now, and why
+      description: |
+        Runs the placement policy (CWDI-188) for a queued job without dispatching it: the worker it would go to,
+        the reason, and every worker considered. Eligible means `ONLINE`, every required label, and a free slot
+        once jobs dispatched since the worker's last heartbeat are counted. The least-used score is a weighted
+        mean of the share of slots free, 1 - load per core and the share of heap free (`tray.placement.*`).
+      responses:
+        '200':
+          description: The placement Tray would make now.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PlacementPreview' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/JobNotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /jobs/{jobId}/cancel:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -843,6 +866,43 @@ components:
           maximum: 5
           default: 1
           description: More than 1 lets Tray re-queue a run whose worker was lost. ETL isn't always safe to repeat.
+
+    PlacementPreview:
+      type: object
+      additionalProperties: false
+      required: [jobId, workerId, reason, candidates]
+      properties:
+        jobId: { type: string, format: uuid }
+        workerId:
+          type: [string, 'null']
+          description: The worker the job would go to; null when none can take it now (the job stays queued).
+        reason:
+          type: string
+          maxLength: 1000
+          example: 'carte-worker-7f9c: 3 of 4 slots free, load 0.29/core, 62% heap free; best of 3 eligible'
+        candidates:
+          type: array
+          description: Every worker, eligible ones first from best to worst, then the excluded ones by id.
+          items: { $ref: '#/components/schemas/PlacementCandidate' }
+
+    PlacementCandidate:
+      type: object
+      additionalProperties: false
+      required: [workerId, score, freeSlots, excludedBecause]
+      properties:
+        workerId: { type: string }
+        score:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+          description: 1 is idle, 0 is fully busy; null for an excluded worker.
+        freeSlots:
+          type: integer
+          minimum: 0
+          description: Slots free, after jobs dispatched since the last heartbeat.
+        excludedBecause:
+          type: [string, 'null']
+          description: Why the worker can't take the job, e.g. `draining`, `lacks label region=eu-west`, `no free slot`.
 
     Job:
       type: object

@@ -3,12 +3,16 @@ package io.github.rmansoor.tray.jobs;
 import io.github.rmansoor.tray.api.Dtos.Job;
 import io.github.rmansoor.tray.api.Dtos.JobSource;
 import io.github.rmansoor.tray.api.Dtos.JobSubmission;
+import io.github.rmansoor.tray.api.Dtos.PlacementPreview;
+import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
+import io.github.rmansoor.tray.jobs.placement.PlacementService;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.registry.ApiException;
 import java.time.Clock;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -36,8 +40,10 @@ public class JobService {
   private final JobRepository repo;
   private final Clock clock;
   private final JsonMapper json;
+  private final PlacementService placement;
 
-  public JobService(JobRepository repo, Clock clock, JsonMapper json) {
+  public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement) {
+    this.placement = placement;
     this.repo = repo;
     this.clock = clock;
     this.json = json;
@@ -90,6 +96,18 @@ public class JobService {
     repo.compareAndSetState(jobId, JobState.QUEUED, JobState.CANCELLED, clock.instant(), "cancelled by " + actor);
     audit.info("job {} cancelled by {}", jobId, actor);
     return toJob(repo.find(jobId).orElseThrow());
+  }
+
+  /** Where a queued job would run now, without dispatching it. */
+  @Transactional(readOnly = true)
+  public PlacementPreview previewPlacement(String requestedId) {
+    String jobId = checkId(requestedId);
+    JobRow j = repo.find(jobId).orElseThrow(() -> unknownJob(jobId));
+    if (j.state() != JobState.QUEUED) {
+      throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; only a QUEUED job has a placement to preview.");
+    }
+    PlacementDecision d = placement.place(readMap(j.requiredLabelsJson()), Set.of());
+    return new PlacementPreview(jobId, d.workerId(), d.reason(), d.candidates());
   }
 
   @Transactional(readOnly = true)

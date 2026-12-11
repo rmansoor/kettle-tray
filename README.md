@@ -73,6 +73,14 @@ submission order. Answers list parameter and variable *names* only: their values
 keeps them only to hand them to Carte. `GET /api/v1/jobs/{id}` and `POST /api/v1/jobs/{id}/cancel` (queued jobs
 only) work with the submit token; listing the queue (`GET /api/v1/jobs`) is admin-only.
 
+Tray sends each job to the least-used worker that can take it (CWDI-188). A worker can take it when it is `ONLINE`
+(not draining or stale), has every `requiredLabels` entry, and has a free slot; jobs Tray dispatched after the
+worker's last heartbeat count as busy, so a burst spreads out. Among those, the highest score wins: a weighted mean
+of the share of slots free, 1 - load per core and the share of heap free (`tray.placement.slots-weight`,
+`load-weight`, `heap-weight`; defaults 1, 0.5, 0.25). On a tie, the worker that has waited longest since its last
+job wins. `GET /api/v1/jobs/{id}/placement` (admin) shows where a queued job would go now and why every other
+worker was passed over.
+
 Health and readiness are at `/actuator/health`, `/actuator/health/liveness` and `/actuator/health/readiness`.
 
 ## Checks

@@ -3,6 +3,7 @@ package io.github.rmansoor.tray.api;
 import io.github.rmansoor.tray.api.Dtos.Job;
 import io.github.rmansoor.tray.api.Dtos.JobList;
 import io.github.rmansoor.tray.api.Dtos.JobSubmission;
+import io.github.rmansoor.tray.api.Dtos.PlacementPreview;
 import io.github.rmansoor.tray.jobs.JobService;
 import io.github.rmansoor.tray.jobs.JobState;
 import io.github.rmansoor.tray.security.TrayRoles;
@@ -44,6 +45,12 @@ class JobController {
   @GetMapping("/{jobId}")
   Job get(@PathVariable String jobId) {
     return jobs.get(jobId);
+  }
+
+  /** Admin only (falls under /api/v1/** in SecurityConfig). */
+  @GetMapping("/{jobId}/placement")
+  PlacementPreview placement(@PathVariable String jobId) {
+    return jobs.previewPlacement(jobId);
   }
 
   @PostMapping("/{jobId}/cancel")

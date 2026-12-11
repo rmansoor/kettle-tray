@@ -6,8 +6,11 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -114,6 +117,27 @@ public class JobRepository {
             WHERE job_id = ? AND state = ?""")
         .params(to.name(), ts(endedAt), error, jobId, from.name())
         .update() == 1;
+  }
+
+  /** A job Tray handed to a worker that hasn't ended yet. */
+  public record ActiveDispatch(String workerId, Instant dispatchedAt) {}
+
+  public List<ActiveDispatch> findActiveDispatches() {
+    return jdbc.sql("""
+            SELECT worker_id, dispatched_at FROM tray_job
+            WHERE state IN ('DISPATCHED', 'RUNNING') AND worker_id IS NOT NULL""")
+        .query((rs, i) -> new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at")))
+        .list();
+  }
+
+  /** When each worker last got a job from Tray. */
+  public Map<String, Instant> findLastDispatchByWorker() {
+    Map<String, Instant> last = new HashMap<>();
+    jdbc.sql("""
+            SELECT worker_id, MAX(dispatched_at) AS last_at FROM tray_job
+            WHERE worker_id IS NOT NULL GROUP BY worker_id""")
+        .query((RowCallbackHandler) rs -> last.put(rs.getString("worker_id"), instant(rs, "last_at")));
+    return last;
   }
 
   private static JobRow map(ResultSet rs, int row) throws SQLException {

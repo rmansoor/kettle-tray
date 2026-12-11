@@ -3,6 +3,7 @@ package io.github.rmansoor.tray.api;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import io.github.rmansoor.tray.jobs.JobState;
+import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.registry.WorkerState;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -168,6 +169,10 @@ public final class Dtos {
       String error) {}
 
   public record JobList(List<Job> jobs) {}
+
+  /** GET /jobs/{id}/placement: where a queued job would run now (CWDI-188). */
+  public record PlacementPreview(
+      String jobId, String workerId, String reason, List<PlacementDecision.Candidate> candidates) {}
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record ErrorBody(String error, String message) {}

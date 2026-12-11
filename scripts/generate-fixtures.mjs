@@ -242,6 +242,16 @@ const files = {
   'jobs.json': { jobs },
   'job.json': jobs[7],
   'job-submission.json': submission,
+  'job-placement.json': {
+    jobId: jobs[0].jobId,
+    workerId: workers[0].workerId,
+    reason: `${workers[0].workerId}: 3 of 4 slots free, load 0.29/core, 62% heap free; best of 2 eligible`,
+    candidates: [
+      { workerId: workers[0].workerId, score: 0.7412, freeSlots: 3, excludedBecause: null },
+      { workerId: workers[1].workerId, score: 0.4018, freeSlots: 1, excludedBecause: null },
+      ...workers.slice(2).filter((w) => w.state !== 'ONLINE').map((w) => ({ workerId: w.workerId, score: null, freeSlots: 0, excludedBecause: w.state.toLowerCase() })),
+    ],
+  },
   'workers.json': { workers: [...workers].sort((a, b) => a.name.localeCompare(b.name)) },
   'worker-detail.json': { ...main, events: eventsFor(main) },
   'worker-details.json': Object.fromEntries(workers.map((w) => [w.workerId, { ...w, events: eventsFor(w) }])),
