@@ -41,6 +41,10 @@ class SecurityConfig {
                 .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
             .requestMatchers(HttpMethod.GET, "/api/v1/jobs/*", "/api/v1/jobs/*/attempts")
                 .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
+            // Run events (CWDI-209): workers push; admins and the submitting principal read.
+            .requestMatchers(HttpMethod.POST, "/api/v1/runs/*/events").hasRole(TrayRoles.WORKER)
+            .requestMatchers(HttpMethod.GET, "/api/v1/runs/*/events")
+                .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
             .requestMatchers("/api/v1/**").hasRole(TrayRoles.ADMIN)
             .anyRequest().denyAll())
         .exceptionHandling(e -> e

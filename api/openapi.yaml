@@ -320,6 +320,87 @@ paths:
               schema: { $ref: '#/components/schemas/Environment' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /runs/{runId}/events:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        description: The Tray job id.
+        schema: { type: string, format: uuid }
+    post:
+      tags: [worker]
+      operationId: pushRunEvents
+      summary: Push a batch of live run events from a worker (CWDI-209)
+      description: |
+        Called by the Carte tray plugin while a dispatched run executes. Each event carries a kind
+        (`status`, `metrics`, `log`, `error`, `end`), a millisecond timestamp, an optional source
+        (the step or job entry the event came from) and a data map. Workers never send `rows`.
+
+        Tray sequences the events, buffers them, and serves them to subscribers via SSE or long-poll.
+      security:
+        - registrationToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventBatch' }
+      responses:
+        '200':
+          description: Accepted. `accepted` is the number of events stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: integer, minimum: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    get:
+      tags: [jobs, admin]
+      operationId: getRunEvents
+      summary: Stream live run events as SSE or long-poll (CWDI-209)
+      description: |
+        Returns events with `seq ≥ from` (default 0). Pass `Last-Event-ID` or `from` to resume after a
+        reconnect.
+
+        * `Accept: text/event-stream` → SSE; each event is `id: <seq>\nevent: <kind>\ndata: <json>\n\n`.
+          A heartbeat comment (`: heartbeat`) is sent when no events are ready, to keep the connection alive.
+        * Any other Accept → long-poll; waits up to 30 s and returns `{"events":[…]}`.
+
+        Access: admins always; a submitter only for jobs they submitted.
+      security:
+        - submitToken: []
+        - adminToken: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+          description: Return events with this sequence number or higher.
+        - name: Last-Event-ID
+          in: header
+          schema: { type: string }
+          description: SSE resume; overrides `from` when present, with the value incremented by 1.
+      responses:
+        '200':
+          description: |
+            SSE stream (`text/event-stream`) or long-poll array (`application/json`).
+          content:
+            text/event-stream:
+              schema: { type: string }
+            application/json:
+              schema:
+                type: object
+                required: [events]
+                properties:
+                  events:
+                    type: array
+                    items: { $ref: '#/components/schemas/RunEvent' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /runs:
     get:
       tags: [admin]
@@ -1013,3 +1094,55 @@ components:
           description: Machine-readable code.
           examples: [invalid_request, unauthorized, forbidden, unknown_worker, unknown_job, invalid_state, advertised_url_rejected, worker_secret_required, worker_secret_mismatch]
         message: { type: string }
+
+    RunEvent:
+      type: object
+      required: [seq, runId, at, kind]
+      description: One event in a run's stream (CWDI-209). Shape matches Studio Pipelines' RunEvent.
+      properties:
+        seq:
+          type: integer
+          minimum: 0
+          description: "Tray-assigned sequence number, unique per run."
+        runId: { type: string, format: uuid, description: The Tray job id. }
+        at: { type: integer, description: Milliseconds since epoch. }
+        kind:
+          type: string
+          enum: [status, metrics, log, error, end]
+        source:
+          type: [object, 'null']
+          description: 'What the event came from: `{"type":"run"}`, `{"type":"step","name":"…","copy":0}`, etc.'
+          additionalProperties: true
+        data:
+          type: [object, 'null']
+          additionalProperties: true
+
+    PushedEvent:
+      type: object
+      required: [kind, at]
+      description: One event in a push batch from a worker. Tray assigns the seq.
+      properties:
+        kind:
+          type: string
+          enum: [status, metrics, log, error, end]
+        at: { type: integer, description: Milliseconds since epoch. }
+        source:
+          type: [object, 'null']
+          additionalProperties: true
+        data:
+          type: [object, 'null']
+          maxProperties: 50
+          additionalProperties: true
+
+    EventBatch:
+      type: object
+      required: [workerId, carteId, events]
+      description: A batch of run events pushed from a Carte worker (CWDI-209).
+      properties:
+        workerId: { $ref: '#/components/schemas/WorkerIdValue' }
+        carteId: { type: string, maxLength: 128, description: Carte object id of the run. }
+        events:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items: { $ref: '#/components/schemas/PushedEvent' }

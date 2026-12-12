@@ -48,9 +48,11 @@ public class JobService {
   private final WorkerRepository workers;
   private final CarteClient carte;
   private final TransactionTemplate tx;
+  private final io.github.rmansoor.tray.events.RunEventBuffer eventBuffer;
 
   public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
-      WorkerRepository workers, CarteClient carte, TransactionTemplate tx) {
+      WorkerRepository workers, CarteClient carte, TransactionTemplate tx,
+      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer) {
     this.placement = placement;
     this.workers = workers;
     this.carte = carte;
@@ -58,6 +60,7 @@ public class JobService {
     this.repo = repo;
     this.clock = clock;
     this.json = json;
+    this.eventBuffer = eventBuffer;
   }
 
   @Transactional
@@ -80,6 +83,8 @@ public class JobService {
         null, null);
     repo.insert(row);
     audit.info("job {} queued: {} {} '{}' by {}", row.jobId(), row.kind(), row.sourcePath(), row.name(), submittedBy);
+    // Register the submitter so the event endpoint can enforce access control (CWDI-209).
+    eventBuffer.register(row.jobId(), submittedBy);
     return toJob(repo.find(row.jobId()).orElseThrow());
   }
 
