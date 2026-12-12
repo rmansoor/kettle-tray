@@ -98,7 +98,7 @@ public class Dispatcher {
     }
     audit.info("job {} dispatched to {} ({})", job.jobId(), worker.workerId(), d.reason());
 
-    Outcome outcome = carte.start(worker.advertisedUrl(), job.jobId(), job.kind(), job.sourceType(), job.sourcePath(),
+    Outcome outcome = carte.start(worker.workerId(), worker.advertisedUrl(), job.jobId(), job.kind(), job.sourceType(), job.sourcePath(),
         job.sourceRepository(), map(job.parametersJson()), map(job.variablesJson()));
     return switch (outcome) {
       case Started s -> {

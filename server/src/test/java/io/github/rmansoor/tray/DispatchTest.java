@@ -46,6 +46,9 @@ class DispatchTest extends ApiTestSupport {
     final HttpServer server;
     final List<JsonNode> bodies = new CopyOnWriteArrayList<>();
     final List<String> auth = new CopyOnWriteArrayList<>();
+    /** X-Tray-Signature and raw body of every trayRun / trayStop call (CWDI-217). */
+    final List<String[]> signed = new CopyOnWriteArrayList<>();
+    final List<JsonNode> trayStops = new CopyOnWriteArrayList<>();
     /** Path and query of every stopTrans / stopJob call. */
     final List<String> stops = new CopyOnWriteArrayList<>();
     volatile int status = 200;
@@ -55,7 +58,10 @@ class DispatchTest extends ApiTestSupport {
     StubCarte() throws IOException {
       server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
       server.createContext("/kettle/trayRun", ex -> {
-        bodies.add(JSON.readTree(ex.getRequestBody()));
+        byte[] raw = ex.getRequestBody().readAllBytes();
+        signed.add(new String[] {ex.getRequestHeaders().getFirst("X-Tray-Signature"), ex.getRequestURI().getPath(),
+            new String(raw, StandardCharsets.UTF_8)});
+        bodies.add(JSON.readTree(raw));
         auth.add(ex.getRequestHeaders().getFirst("Authorization"));
         try {
           Thread.sleep(delayMs);
@@ -65,6 +71,16 @@ class DispatchTest extends ApiTestSupport {
         byte[] b = answer.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().add("Content-Type", "application/json");
         ex.sendResponseHeaders(status, b.length);
+        ex.getResponseBody().write(b);
+        ex.close();
+      });
+      server.createContext("/kettle/trayStop", ex -> {
+        byte[] raw = ex.getRequestBody().readAllBytes();
+        signed.add(new String[] {ex.getRequestHeaders().getFirst("X-Tray-Signature"), ex.getRequestURI().getPath(),
+            new String(raw, StandardCharsets.UTF_8)});
+        trayStops.add(JSON.readTree(raw));
+        byte[] b = "{\"stopped\":true}".getBytes(StandardCharsets.UTF_8);
+        ex.sendResponseHeaders(200, b.length);
         ex.getResponseBody().write(b);
         ex.close();
       });
@@ -457,5 +473,82 @@ class DispatchTest extends ApiTestSupport {
     assertThat(a.get(1).get("workerId").asText()).isEqualTo("b");
     assertThat(a.get(1).get("attempt").asInt()).isEqualTo(1);
     assertThat(job(id).get("attempts").asInt()).isEqualTo(1);
+  }
+
+  // ---- CWDI-217: workers whose plugin checks Tray's signature.
+
+  /** A worker that advertises signed-dispatch, so Tray signs its calls with the worker's secret. */
+  private StubCarte signingWorker(String id) throws Exception {
+    StubCarte c = new StubCarte();
+    cartes.put(id, c);
+    register(registration(id, id, c.url(), "{\"region\":\"eu\"}")
+        .replace("\"startedAt\":", "\"capabilities\":[\"signed-dispatch\"],\"startedAt\":")).andExpect(status().isOk());
+    beatRuns(id, 0, "");
+    return c;
+  }
+
+  /** Checks a signature the way the worker's plugin does (TraySignature), from the worker's own secret. */
+  private static boolean goodSignature(String header, String secret, String path, String body, long now) throws Exception {
+    java.util.regex.Matcher m = java.util.regex.Pattern
+        .compile("^v1 t=(\\d+),n=([A-Za-z0-9_-]{16,64}),s=([A-Za-z0-9_-]{43})$").matcher(header == null ? "" : header);
+    if (!m.matches() || Math.abs(now - Long.parseLong(m.group(1))) > 60) {
+      return false;
+    }
+    var sha = java.security.MessageDigest.getInstance("SHA-256");
+    String secretHash = java.util.HexFormat.of().formatHex(sha.digest(secret.getBytes(StandardCharsets.UTF_8)));
+    var mac = javax.crypto.Mac.getInstance("HmacSHA256");
+    mac.init(new javax.crypto.spec.SecretKeySpec(secretHash.getBytes(StandardCharsets.US_ASCII), "HmacSHA256"));
+    byte[] key = mac.doFinal("tray-dispatch-v1".getBytes(StandardCharsets.US_ASCII));
+    mac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
+    String payload = "v1\nPOST\n" + path + "\n" + m.group(1) + "\n" + m.group(2) + "\n"
+        + java.util.HexFormat.of().formatHex(sha.digest(body.getBytes(StandardCharsets.UTF_8)));
+    String expected = java.util.Base64.getUrlEncoder().withoutPadding()
+        .encodeToString(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
+    return expected.equals(m.group(3));
+  }
+
+  @Test
+  void aWorkerThatChecksSignaturesGetsTraysSignatureOnEveryCall() throws Exception {
+    StubCarte w = signingWorker("w1");
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
+
+    String[] call = w.signed.get(0);
+    long now = clock.instant().getEpochSecond();
+    assertThat(call[1]).isEqualTo("/kettle/trayRun/");
+    assertThat(goodSignature(call[0], secrets.get("w1"), "/kettle/trayRun/", call[2], now)).isTrue();
+    assertThat(goodSignature(call[0], "some-other-workers-secret", "/kettle/trayRun/", call[2], now)).isFalse();
+
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.capabilities[0]").value("signed-dispatch"));
+  }
+
+  @Test
+  void cancellingOnASigningWorkerStopsTheRunThroughTrayStop() throws Exception {
+    StubCarte w = signingWorker("w1");
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+
+    mvc.perform(post("/api/v1/jobs/{id}/cancel", id).header("Authorization", "Bearer " + SUBMIT_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("CANCELLED"));
+    assertThat(w.stops).as("no stopTrans with the shared login").isEmpty();
+    assertThat(w.trayStops).hasSize(1);
+    assertThat(w.trayStops.get(0).get("kind").asText()).isEqualTo("trans");
+    assertThat(w.trayStops.get(0).get("carteId").asText()).isEqualTo("carte-1");
+    String[] call = w.signed.get(1);
+    assertThat(goodSignature(call[0], secrets.get("w1"), "/kettle/trayStop/", call[2], clock.instant().getEpochSecond()))
+        .isTrue();
+  }
+
+  @Test
+  void aWorkerOnAnOlderPluginIsStillCalledWithTheSharedLoginAndNoSignature() throws Exception {
+    StubCarte w = worker("w1", 0);
+    submit(null);
+    dispatcher.dispatchOnce();
+    assertThat(w.signed.get(0)[0]).isNull();
+    assertThat(w.auth.get(0)).startsWith("Basic ");
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.capabilities").isEmpty());
   }
 }

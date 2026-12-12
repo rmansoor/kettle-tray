@@ -35,7 +35,13 @@ public class WorkerRepository {
       Instant lastHeartbeatAt,
       Instant leaseExpiresAt,
       long lastSeq,
-      String snapshotJson) {
+      String snapshotJson,
+      String capabilities) {
+
+    /** True when the worker's plugin advertised this capability at registration (CWDI-217). */
+    public boolean can(String capability) {
+      return capabilities != null && java.util.Arrays.asList(capabilities.split(",")).contains(capability);
+    }
 
     /** When Tray last heard from the worker: its last heartbeat, or its registration. */
     public Instant lastSeenAt() {
@@ -48,7 +54,7 @@ public class WorkerRepository {
   private static final String COLUMNS =
       "worker_id, name, advertised_url, pdi_version, java_version, os, cpu_cores, max_heap, slots, labels,"
           + " state, desired_state, approved, legacy, started_at, registered_at, last_heartbeat_at,"
-          + " lease_expires_at, last_seq, snapshot";
+          + " lease_expires_at, last_seq, snapshot, capabilities";
 
   private final JdbcClient jdbc;
 
@@ -85,12 +91,12 @@ public class WorkerRepository {
   }
 
   public void insert(WorkerRow w) {
-    jdbc.sql("INSERT INTO tray_worker (" + COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    jdbc.sql("INSERT INTO tray_worker (" + COLUMNS + ") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .params(
             w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(),
             w.cpuCores(), w.maxHeap(), w.slots(), w.labelsJson(), w.state().name(), w.desiredState().name(),
             w.approved(), w.legacy(), ts(w.startedAt()), ts(w.registeredAt()), ts(w.lastHeartbeatAt()),
-            ts(w.leaseExpiresAt()), w.lastSeq(), w.snapshotJson())
+            ts(w.leaseExpiresAt()), w.lastSeq(), w.snapshotJson(), w.capabilities())
         .update();
   }
 
@@ -100,13 +106,13 @@ public class WorkerRepository {
             UPDATE tray_worker SET name = ?, advertised_url = ?, pdi_version = ?, java_version = ?, os = ?,
               cpu_cores = ?, max_heap = ?, slots = ?, labels = ?, state = ?, desired_state = ?, approved = ?,
               legacy = ?, started_at = ?, registered_at = ?, last_heartbeat_at = ?, lease_expires_at = ?,
-              last_seq = ?, snapshot = ?
+              last_seq = ?, snapshot = ?, capabilities = ?
             WHERE worker_id = ?""")
         .params(
             w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(), w.maxHeap(),
             w.slots(), w.labelsJson(), w.state().name(), w.desiredState().name(), w.approved(), w.legacy(),
             ts(w.startedAt()), ts(w.registeredAt()), ts(w.lastHeartbeatAt()), ts(w.leaseExpiresAt()),
-            w.lastSeq(), w.snapshotJson(), w.workerId())
+            w.lastSeq(), w.snapshotJson(), w.capabilities(), w.workerId())
         .update();
   }
 
@@ -207,7 +213,8 @@ public class WorkerRepository {
         instant(rs, "last_heartbeat_at"),
         instant(rs, "lease_expires_at"),
         rs.getLong("last_seq"),
-        rs.getString("snapshot"));
+        rs.getString("snapshot"),
+        rs.getString("capabilities"));
   }
 
   private static WorkerState state(String s) {

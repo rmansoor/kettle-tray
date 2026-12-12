@@ -56,7 +56,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.workers.connect-timeout` | `TRAY_WORKERS_CONNECTTIMEOUT` | 5s |
 | `tray.workers.read-timeout` | `TRAY_WORKERS_READTIMEOUT` | 30s |
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
-| `tray.carte.username`, `tray.carte.password` | `TRAY_CARTE_USERNAME`, `TRAY_CARTE_PASSWORD` | empty: no Authorization header. Carte's cluster account, used to dispatch jobs |
+| `tray.carte.username`, `tray.carte.password` | `TRAY_CARTE_USERNAME`, `TRAY_CARTE_PASSWORD` | empty. A shared Carte account, needed only for workers whose Tray plugin or Carte engine predates CWDI-217; leave it empty once every worker signs |
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 10: runs not updated for this many days are deleted |
@@ -147,3 +147,18 @@ again on every connection and connects only to the address it checked (CWDI-183)
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+## Signed calls to workers (CWDI-217)
+
+Tray signs every call it makes to a worker whose Tray plugin advertises `signed-dispatch`: starting a job
+(`/kettle/trayRun/`) and stopping one (`/kettle/trayStop/`). The header is
+`X-Tray-Signature: v1 t=<unix seconds>,n=<nonce>,s=<HMAC-SHA256>`. The key comes from the worker's own secret: Tray
+keeps only its SHA-256 hash, and the worker derives the same key from the secret. Carte leaves these two paths out of
+its basic auth, and the plugin refuses any call that isn't signed, is signed for another worker, is more than 60 s
+off its clock, or was already used. So no Carte account is shared between workers, and one worker's secret opens
+only that worker.
+
+Workers on an older plugin (`capabilities` is empty in `GET /api/v1/workers`) are still called with
+`tray.carte.username`. Tray logs a warning when such a worker registers. If that setting is empty, their jobs are
+refused with a message saying so. Keep the worker clocks in sync (NTP): the signature allows 60 s of drift.
+
