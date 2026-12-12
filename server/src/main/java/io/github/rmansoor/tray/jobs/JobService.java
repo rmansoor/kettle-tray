@@ -125,7 +125,7 @@ public class JobService {
           return cancel(requestedId, actor); // it moved meanwhile: look again
         }
         String problem = workers.find(j.workerId())
-            .map(w -> carte.stop(w.advertisedUrl(), j.kind(), repo.findCarteName(jobId), j.carteId()))
+            .map(w -> carte.stop(w.workerId(), w.advertisedUrl(), j.kind(), repo.findCarteName(jobId), j.carteId()))
             .orElse("the worker is gone");
         audit.info("job {} cancelled by {} on {}; {}", jobId, actor, j.workerId(),
             problem == null ? "Carte stopped the run" : problem);

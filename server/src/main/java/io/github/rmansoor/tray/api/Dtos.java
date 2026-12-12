@@ -36,7 +36,8 @@ public final class Dtos {
       @Min(0) Long maxHeapBytes,
       @NotNull @Min(1) Integer slots,
       Map<String, String> labels,
-      @NotNull Instant startedAt) {}
+      @NotNull Instant startedAt,
+      @Size(max = 16) List<@Size(max = 64) String> capabilities) {}
 
   /**
    * Reply to a registration. {@code workerSecret} is present only when Tray issued a new secret: keep it and send
@@ -98,6 +99,7 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) Long maxHeapBytes,
       int slots,
       Map<String, String> labels,
+      List<String> capabilities,
       @JsonInclude(JsonInclude.Include.NON_NULL) Instant startedAt,
       Instant registeredAt,
       Instant lastHeartbeatAt,

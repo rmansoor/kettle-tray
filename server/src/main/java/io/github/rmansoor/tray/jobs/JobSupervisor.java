@@ -99,7 +99,7 @@ public class JobSupervisor {
   boolean timeOut(JobRow job, WorkerRow worker, Instant now) {
     String why = "timed out after " + human(Duration.ofSeconds(job.timeoutSeconds()));
     String stopProblem = worker == null ? "the worker is gone"
-        : carte.stop(worker.advertisedUrl(), job.kind(), jobs.findCarteName(job.jobId()), job.carteId());
+        : carte.stop(worker.workerId(), worker.advertisedUrl(), job.kind(), jobs.findCarteName(job.jobId()), job.carteId());
     String error = stopProblem == null ? why + "; Carte stopped the run" : why + "; " + stopProblem;
     Boolean done = tx.execute(status -> {
       boolean ok = jobs.endActive(job.jobId(), job.state(), job.workerId(), JobState.FAILED, now, error);

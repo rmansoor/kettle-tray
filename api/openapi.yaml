@@ -664,6 +664,7 @@ components:
         slots: { type: integer, minimum: 1, description: Execution slots offered; defaults to CPU cores on the worker. }
         labels: { $ref: '#/components/schemas/Labels' }
         startedAt: { type: string, format: date-time }
+        capabilities: { $ref: '#/components/schemas/Capabilities' }
 
     Lease:
       type: object
@@ -738,9 +739,19 @@ components:
         metrics: { $ref: '#/components/schemas/Metrics' }
         runningCount: { type: integer, minimum: 0, description: 'Runs on the worker now `running` or `paused`, from the run history.' }
 
+    Capabilities:
+      type: array
+      maxItems: 16
+      description: |
+        What the worker's Tray plugin can do. `signed-dispatch` (CWDI-217): Tray signs its calls to the worker
+        (`/kettle/trayRun/`, `/kettle/trayStop/`) with the worker secret in `X-Tray-Signature`, so it needs no Carte
+        login. A worker without it is called with the shared account in `tray.carte.username`. Unknown values are
+        ignored.
+      items: { type: string, maxLength: 64 }
+
     Worker:
       type: object
-      required: [workerId, name, advertisedUrl, state, legacy, slots, labels, registeredAt]
+      required: [workerId, name, advertisedUrl, state, legacy, slots, labels, capabilities, registeredAt]
       properties:
         workerId: { $ref: '#/components/schemas/WorkerIdValue' }
         name: { type: string }
@@ -755,6 +766,7 @@ components:
         slots: { type: integer, minimum: 0 }
         labels: { $ref: '#/components/schemas/Labels' }
         startedAt: { type: string, format: date-time }
+        capabilities: { $ref: '#/components/schemas/Capabilities' }
         registeredAt: { type: string, format: date-time }
         lastHeartbeatAt: { type: [string, 'null'], format: date-time }
         leaseExpiresAt: { type: [string, 'null'], format: date-time }

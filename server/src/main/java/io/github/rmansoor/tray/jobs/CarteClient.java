@@ -31,6 +31,8 @@ public class CarteClient {
 
   /** With the trailing slash: Carte mounts each servlet as a context and redirects the bare path. */
   public static final String PATH = "/kettle/trayRun/";
+  /** Stops a run by Carte id, signed like trayRun (CWDI-217). */
+  public static final String STOP_PATH = "/kettle/trayStop/";
   /** Enough for any answer trayRun gives; a longer body is cut, not read into memory. */
   private static final int MAX_ANSWER = 16 * 1024;
 
@@ -55,14 +57,47 @@ public class CarteClient {
   private final WorkerDialer dialer;
   private final TrayProperties.Carte account;
   private final JsonMapper json;
+  private final io.github.rmansoor.tray.registry.WorkerRepository workers;
+  private final java.time.Clock clock;
 
-  public CarteClient(WorkerDialer dialer, TrayProperties props, JsonMapper json) {
+  public CarteClient(WorkerDialer dialer, TrayProperties props, JsonMapper json,
+      io.github.rmansoor.tray.registry.WorkerRepository workers, java.time.Clock clock) {
     this.dialer = dialer;
     this.account = props.carte();
     this.json = json;
+    this.workers = workers;
+    this.clock = clock;
   }
 
-  public Outcome start(String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
+  /** The stored hash of the worker's secret when Tray can sign calls to it (CWDI-217); otherwise null. */
+  private String signingHash(String workerId) {
+    boolean capable = workers.find(workerId)
+        .map(w -> w.can(io.github.rmansoor.tray.registry.RegistryService.SIGNED_DISPATCH)).orElse(false);
+    return capable ? workers.findSecretHash(workerId) : null;
+  }
+
+  /** Why Tray has no way to authenticate to this worker, or null when it has one. */
+  private String noCredentials(String signingHash) {
+    return signingHash == null && account.username().isBlank()
+        ? "Tray has no way to sign in to this worker: its Tray plugin is older than CWDI-217 and tray.carte.username "
+            + "is empty"
+        : null;
+  }
+
+  /**
+   * Signs the request with the worker secret when the worker can check it, and adds the shared Carte login when one
+   * is configured: a worker whose Carte engine predates CWDI-217 still puts basic auth in front of the Tray paths.
+   */
+  private void authorize(org.apache.hc.core5.http.HttpRequest request, String signingHash, String method,
+      String pathAndQuery, byte[] body) {
+    if (signingHash != null) {
+      request.setHeader(CarteSigner.HEADER,
+          CarteSigner.sign(signingHash, method, pathAndQuery, body, clock.instant().getEpochSecond()));
+    }
+    authorize(request);
+  }
+
+  public Outcome start(String workerId, String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
       String repository, Map<String, String> parameters, Map<String, String> variables) {
     WorkerTarget target;
     try {
@@ -83,10 +118,16 @@ public class CarteClient {
     body.put("parameters", parameters);
     body.put("variables", variables);
 
+    String hash = signingHash(workerId);
+    String missing = noCredentials(hash);
+    if (missing != null) {
+      return new Refused(missing);
+    }
+    byte[] bytes = json.writeValueAsString(body).getBytes(StandardCharsets.UTF_8);
     HttpPost post = new HttpPost(target.resolve(PATH));
-    post.setEntity(new StringEntity(json.writeValueAsString(body), ContentType.APPLICATION_JSON));
+    post.setEntity(new org.apache.hc.core5.http.io.entity.ByteArrayEntity(bytes, ContentType.APPLICATION_JSON));
     post.setHeader("Accept", "application/json");
-    authorize(post);
+    authorize(post, hash, "POST", PATH, bytes);
     try {
       return dialer.execute(target, post, response -> {
         int status = response.getCode();
@@ -106,10 +147,19 @@ public class CarteClient {
   }
 
   /**
-   * Asks Carte to stop a run ({@code stopTrans} / {@code stopJob}, which find it by name and id). Null when Carte
-   * stopped it; otherwise why not, for the job's record. Best effort: the caller ends the job either way.
+   * Asks the worker to stop a run: through the signed {@code trayStop} when its plugin has it (CWDI-217), otherwise
+   * Carte's {@code stopTrans} / {@code stopJob} with the shared login (they find a run by name and id). Null when it
+   * stopped; otherwise why not, for the job's record. Best effort: the caller ends the job either way.
    */
-  public String stop(String advertisedUrl, String kind, String carteName, String carteId) {
+  public String stop(String workerId, String advertisedUrl, String kind, String carteName, String carteId) {
+    String hash = signingHash(workerId);
+    if (hash != null) {
+      return signedStop(advertisedUrl, hash, kind, carteId);
+    }
+    String missing = noCredentials(null);
+    if (missing != null) {
+      return missing + ", so it couldn't ask Carte to stop the run";
+    }
     if (carteId == null || carteName == null) {
       return "Tray doesn't know the run's Carte id and name, so it couldn't ask Carte to stop it";
     }
@@ -127,6 +177,34 @@ public class CarteClient {
           return null;
         }
         return "Carte didn't stop the run (HTTP " + response.getCode() + ")";
+      });
+    } catch (WorkerAddressRefused e) {
+      return "couldn't reach the worker to stop the run: " + e.getMessage();
+    } catch (IOException e) {
+      return "couldn't reach the worker to stop the run: " + e.getClass().getSimpleName();
+    }
+  }
+
+  private String signedStop(String advertisedUrl, String hash, String kind, String carteId) {
+    if (carteId == null) {
+      return "Tray doesn't know the run's Carte id, so it couldn't ask the worker to stop it";
+    }
+    try {
+      WorkerTarget target = dialer.target(advertisedUrl);
+      byte[] bytes = json.writeValueAsString(Map.of("kind", kind, "carteId", carteId)).getBytes(StandardCharsets.UTF_8);
+      HttpPost post = new HttpPost(target.resolve(STOP_PATH));
+      post.setEntity(new org.apache.hc.core5.http.io.entity.ByteArrayEntity(bytes, ContentType.APPLICATION_JSON));
+      post.setHeader("Accept", "application/json");
+      authorize(post, hash, "POST", STOP_PATH, bytes);
+      return dialer.execute(target, post, response -> {
+        int code = response.getCode();
+        if (code == 200) {
+          return null;
+        }
+        if (code == 404) {
+          return "the run had already ended on the worker";
+        }
+        return "the worker didn't stop the run (HTTP " + code + ")";
       });
     } catch (WorkerAddressRefused e) {
       return "couldn't reach the worker to stop the run: " + e.getMessage();
@@ -156,7 +234,8 @@ public class CarteClient {
       return new Rejected("the worker refused the job as invalid: " + (message == null ? "HTTP 400" : message));
     }
     if (status == 401 || status == 403) {
-      return new Refused("Carte refused Tray's credentials (HTTP " + status + "); check tray.carte.username");
+      return new Refused("the worker refused Tray's credentials (HTTP " + status + ")"
+          + (message == null ? "; check tray.carte.username" : ": " + message));
     }
     if (status == 404 && answer != null && "not_found".equals(answer.path("error").asString(null))) {
       return new Refused(message == null ? "not found on the worker" : message);

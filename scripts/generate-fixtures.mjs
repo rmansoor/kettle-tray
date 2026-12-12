@@ -65,6 +65,8 @@ const workers = specs.map((s) => {
     maxHeapBytes: heapMax,
     slots: s.slots,
     labels: s.labels,
+    // worker-04 runs a Tray plugin older than CWDI-217; legacy workers have no plugin at all.
+    capabilities: s.legacy || s.id === 'carte-worker-90e1' ? [] : ['signed-dispatch'],
     startedAt: iso(startedAt),
     registeredAt: iso(startedAt + 4000),
     lastHeartbeatAt: lastBeat == null ? null : iso(lastBeat),
@@ -174,7 +176,7 @@ for (let t = NOW - 86400_000; t < NOW; t += 60_000) {
 const registration = {
   workerId: main.workerId, name: main.name, advertisedUrl: main.advertisedUrl, pdiVersion: main.pdiVersion,
   javaVersion: main.javaVersion, os: main.os, cpuCores: main.cpuCores, maxHeapBytes: main.maxHeapBytes,
-  slots: main.slots, labels: main.labels, startedAt: main.startedAt,
+  slots: main.slots, labels: main.labels, startedAt: main.startedAt, capabilities: ['signed-dispatch'],
 };
 const heartbeat = {
   seq: 412, at: main.lastHeartbeatAt, metrics: main.snapshot.metrics,

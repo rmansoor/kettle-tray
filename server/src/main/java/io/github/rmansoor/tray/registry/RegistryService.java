@@ -107,7 +107,7 @@ public class RegistryService {
     WorkerRow row = new WorkerRow(
         r.workerId(), r.name(), r.advertisedUrl(), r.pdiVersion(), r.javaVersion(), r.os(), r.cpuCores(),
         r.maxHeapBytes(), r.slots(), writeLabels(r.labels()), state, desired, approved, false, r.startedAt(),
-        now, null, now.plus(props.lease()), -1, null);
+        now, null, now.plus(props.lease()), -1, null, writeCapabilities(r.capabilities()));
 
     if (existing == null) {
       try {
@@ -126,6 +126,11 @@ public class RegistryService {
     }
     audit.info("register worker={} name={} url={} state={}{}", r.workerId(), r.name(), r.advertisedUrl(), state,
         storedHash == null ? (issuedSecret != null ? " secret=issued" : " secret=worker-chosen") : "");
+    if (!row.can(SIGNED_DISPATCH)) {
+      audit.warn("worker={} can't check Tray's signature (its Tray plugin is older than CWDI-217): Tray will call it "
+          + "with the shared Carte account{}", r.workerId(),
+          props.carte().username().isBlank() ? ", but tray.carte.username is empty, so jobs can't be sent to it" : "");
+    }
     return new Lease(r.workerId(), state, props.leaseSeconds(), props.heartbeatSeconds(), issuedSecret);
   }
 
@@ -156,7 +161,7 @@ public class RegistryService {
     repo.update(new WorkerRow(
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),
         w.maxHeap(), w.slots(), w.labelsJson(), state, w.desiredState(), w.approved(), w.legacy(), w.startedAt(),
-        w.registeredAt(), now, now.plus(props.lease()), hb.seq(), json.writeValueAsString(snapshot)));
+        w.registeredAt(), now, now.plus(props.lease()), hb.seq(), json.writeValueAsString(snapshot), w.capabilities()));
     return ack(state, w.desiredState(), hb.seq());
   }
 
@@ -172,7 +177,8 @@ public class RegistryService {
     repo.update(new WorkerRow(
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),
         w.maxHeap(), w.slots(), w.labelsJson(), WorkerState.DEREGISTERED, w.desiredState(), w.approved(),
-        w.legacy(), w.startedAt(), w.registeredAt(), w.lastHeartbeatAt(), null, w.lastSeq(), w.snapshotJson()));
+        w.legacy(), w.startedAt(), w.registeredAt(), w.lastHeartbeatAt(), null, w.lastSeq(), w.snapshotJson(),
+        w.capabilities()));
     repo.insertEvent(workerId, now, w.state(), WorkerState.DEREGISTERED, "deregistered", "worker");
     audit.info("deregister worker={} actor=worker", workerId);
   }
@@ -276,10 +282,26 @@ public class RegistryService {
     return new HeartbeatAck(state, desiredState, props.leaseSeconds(), props.heartbeatSeconds(), acceptedSeq);
   }
 
+  /** Tray signs its calls to a worker whose plugin can check the signature (CWDI-217). */
+  public static final String SIGNED_DISPATCH = "signed-dispatch";
+
+  /** Known capabilities only, in a stable order, comma-separated; null for none. */
+  static String writeCapabilities(List<String> capabilities) {
+    if (capabilities == null || !capabilities.contains(SIGNED_DISPATCH)) {
+      return null;
+    }
+    return SIGNED_DISPATCH;
+  }
+
+  private static List<String> readCapabilities(String stored) {
+    return stored == null || stored.isBlank() ? List.of() : List.of(stored.split(","));
+  }
+
   Worker toWorker(WorkerRow w) {
     return new Worker(
         w.workerId(), w.name(), w.advertisedUrl(), w.state(), w.legacy(), w.pdiVersion(), w.javaVersion(), w.os(),
-        w.cpuCores(), w.maxHeap(), w.slots(), readLabels(w.labelsJson()), w.startedAt(), w.registeredAt(),
+        w.cpuCores(), w.maxHeap(), w.slots(), readLabels(w.labelsJson()), readCapabilities(w.capabilities()),
+        w.startedAt(), w.registeredAt(),
         w.lastHeartbeatAt(), w.leaseExpiresAt(), props.heartbeatSeconds(),
         w.state().isLive() ? readSnapshot(w.snapshotJson()) : null);
   }
