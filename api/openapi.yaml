@@ -152,7 +152,8 @@ paths:
         * **Worker, registration token, no `force`:** clean deregistration on shutdown or
           `stopCarte`. The worker moves to `DEREGISTERED`; its history is kept.
         * **Admin, admin token, `force=true`:** removes an `OFFLINE` or `DEREGISTERED` worker
-          and its history from the registry. Refused with 409 for any other state.
+          and its history from the registry, or rejects a `PENDING` one (CWDI-179; if it keeps running it
+          registers again and waits in `PENDING`). Refused with 409 for any other state.
       security:
         - registrationToken: []
         - adminToken: []
@@ -257,7 +258,12 @@ paths:
     post:
       tags: [admin]
       operationId: approveWorker
-      summary: Approve a PENDING worker (phase 3; approval mode is on by default in production)
+      summary: Approve a PENDING worker (CWDI-179)
+      description: |
+        Only matters with `tray.approval-required=true`, where new workers wait in `PENDING` and get no jobs. The
+        worker becomes `ONLINE` (or `DRAINING`, if it was drained) and keeps its approval when it registers again.
+        An unapproved worker that went `OFFLINE` is approved for its next registration. Approving an approved worker
+        changes nothing.
       responses:
         '200':
           description: The worker after approval, now `ONLINE`.
