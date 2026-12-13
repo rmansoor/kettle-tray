@@ -45,6 +45,9 @@ public class Reaper {
     List<WorkerRow> live = repo.findByStates(
         List.of(WorkerState.PENDING, WorkerState.ONLINE, WorkerState.DRAINING, WorkerState.STALE));
     for (WorkerRow w : live) {
+      if (w.legacy() && w.leaseExpiresAt() == null) {
+        continue; // a <masters> registration with no status polling (CWDI-180): nothing to time out
+      }
       if (w.leaseExpiresAt() != null && !w.leaseExpiresAt().isAfter(now)) {
         moved += move(w, WorkerState.OFFLINE, "lease expired", now);
       } else if ((w.state() == WorkerState.ONLINE || w.state() == WorkerState.DRAINING)

@@ -170,6 +170,40 @@ public class RegistryService {
     return ack(state, w.desiredState(), hb.seq());
   }
 
+  /**
+   * A PDI 9.x / 10.0 Carte registering through its {@code <masters>} entry (CWDI-180). It is recorded as a legacy
+   * worker: no secret, no lease (it sends no heartbeats, so the reaper leaves it alone), no slots (it has no Tray
+   * plugin, so no job is ever placed on it) and no live figures. Registering again, as old Cartes do at each start,
+   * updates the address. Approval mode applies as for any worker. Refused when the id belongs to a non-legacy worker.
+   */
+  @Transactional
+  public Worker registerLegacy(String workerId, String name, String advertisedUrl) {
+    urlPolicy.check(advertisedUrl);
+    Instant now = clock.instant();
+    WorkerRow existing = repo.findForUpdate(workerId).orElse(null);
+    if (existing != null && !existing.legacy()) {
+      throw ApiException.invalidState("Worker id " + workerId + " belongs to a worker with the Tray plugin.");
+    }
+    boolean approved = existing != null ? existing.approved() || !props.approvalRequired() : !props.approvalRequired();
+    WorkerState desired = existing != null ? existing.desiredState() : WorkerState.ONLINE;
+    WorkerState state = approved ? desired : WorkerState.PENDING;
+    WorkerRow row = new WorkerRow(workerId, name, advertisedUrl, "unknown", null, null, 1, null, 0, writeLabels(null),
+        state, desired, approved, true, null, now, null, null, -1, null, null);
+    if (existing == null) {
+      try {
+        repo.insert(row);
+      } catch (DuplicateKeyException race) {
+        throw ApiException.invalidState("Worker " + workerId + " was registered at the same moment; retry.");
+      }
+      repo.insertEvent(workerId, now, null, state, "registered (legacy)", "worker");
+    } else {
+      repo.update(row);
+      repo.insertEvent(workerId, now, existing.state(), state, "re-registered (legacy)", "worker");
+    }
+    audit.info("register legacy worker={} name={} url={} state={}", workerId, name, advertisedUrl, state);
+    return toWorker(row);
+  }
+
   /** Clean deregistration by the worker itself, on shutdown or stopCarte. Repeating it is harmless. */
   @Transactional
   public void deregister(String workerId, String presentedSecret) {

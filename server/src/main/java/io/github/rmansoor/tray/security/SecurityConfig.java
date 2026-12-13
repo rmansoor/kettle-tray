@@ -33,6 +33,8 @@ class SecurityConfig {
         .authorizeHttpRequests(a -> a
             .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
             .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
+            // Legacy <masters> registration (CWDI-180) checks its own basic auth against tray.legacy.*.
+            .requestMatchers(HttpMethod.POST, "/kettle/registerSlave", "/kettle/registerSlave/").permitAll()
             .requestMatchers(HttpMethod.POST, "/api/v1/workers").hasRole(TrayRoles.WORKER)
             .requestMatchers(HttpMethod.PUT, "/api/v1/workers/*/heartbeat").hasRole(TrayRoles.WORKER)
             .requestMatchers(HttpMethod.DELETE, "/api/v1/workers/*").hasAnyRole(TrayRoles.WORKER, TrayRoles.ADMIN)
