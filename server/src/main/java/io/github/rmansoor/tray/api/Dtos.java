@@ -70,6 +70,14 @@ public final class Dtos {
       String trayJobId) {}
 
   /** PUT /workers/{id}/heartbeat. */
+  /** One step of a worker's metric series (CWDI-176). Load fields are absent when the OS gave no load average. */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record MetricPoint(
+      Instant at, Double cpuLoadAvg, Double cpuLoadMax, Long heapUsedAvg, Long heapUsedMax, Double slotsInUseAvg,
+      Integer slotsInUseMax, Double threadsAvg, Integer threadsMax) {}
+
+  public record MetricSeries(String workerId, String step, List<MetricPoint> points) {}
+
   public record Heartbeat(
       @NotNull @Min(0) Long seq,
       @NotNull Instant at,

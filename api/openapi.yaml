@@ -276,8 +276,11 @@ paths:
       operationId: getWorkerMetrics
       summary: Time series of CPU, heap, load, slots and threads (phase 2)
       description: |
-        Tray keeps 1-minute buckets for 7 days and 1-hour roll-ups for 90 days. `step` is
-        rounded up to the finest resolution available for the range.
+        Tray keeps 1-minute buckets for 7 days and 1-hour roll-ups for 90 days, bucketed by Tray's clock when the
+        heartbeat arrives. `step` is rounded up to the finest resolution available for the range: `1m` serves up to
+        24 hours, `5m` up to 7 days, and a range that starts more than 7 days ago is served in `1h`. The response
+        says which step was used. Steps with no heartbeat have no point, so gaps show as gaps. The range may be at
+        most 90 days.
       parameters:
         - name: from
           in: query
@@ -304,6 +307,7 @@ paths:
                   points:
                     type: array
                     items: { $ref: '#/components/schemas/MetricPoint' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -806,7 +810,7 @@ components:
       required: [at]
       properties:
         at: { type: string, format: date-time, description: Bucket start. }
-        cpuLoadAvg: { type: number }
+        cpuLoadAvg: { type: number, description: OS load average; absent when the worker's OS doesn't report one. }
         cpuLoadMax: { type: number }
         heapUsedAvg: { type: integer }
         heapUsedMax: { type: integer }

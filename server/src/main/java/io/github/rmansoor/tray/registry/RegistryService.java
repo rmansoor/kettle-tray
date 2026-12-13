@@ -11,6 +11,7 @@ import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerEvent;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.config.TrayProperties;
+import io.github.rmansoor.tray.metrics.MetricService;
 import io.github.rmansoor.tray.jobs.JobRepository;
 import io.github.rmansoor.tray.jobs.JobState;
 import io.github.rmansoor.tray.runs.RunService;
@@ -38,6 +39,8 @@ import tools.jackson.databind.json.JsonMapper;
 @Service
 public class RegistryService {
 
+  private final MetricService metrics;
+
   /** Audit trail of register, deregister and remove, with the actor. */
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
 
@@ -54,7 +57,8 @@ public class RegistryService {
 
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
-      JsonMapper json, JobRepository jobs, RunService runs) {
+      JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics) {
+    this.metrics = metrics;
     this.jobs = jobs;
     this.runs = runs;
     this.repo = repo;
@@ -157,6 +161,7 @@ public class RegistryService {
       repo.insertEvent(workerId, now, WorkerState.STALE, state, "heartbeat resumed", "worker");
     }
     runs.record(workerId, hb.runs(), now);
+    metrics.record(workerId, hb.metrics(), now);
     WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), runs.activeCount(workerId));
     repo.update(new WorkerRow(
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),

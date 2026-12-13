@@ -15,7 +15,9 @@ Phase 1 is in progress.
 - **Contract** (CWDI-169, done): [`api/openapi.yaml`](api/openapi.yaml), the OpenAPI 3.1 contract for every endpoint in phases 1–3, plus mock data in [`api/fixtures/`](api/fixtures).
 - **Registry service** (CWDI-172): [`server/`](server) is a Java 21, Spring Boot 4 service. It handles registration, heartbeats, deregistration, admin removal, the worker list and detail, environment totals, and the reaper that marks silent workers STALE and then OFFLINE.
 
-Not built yet: run history and metrics (phase 2), drain, resume and approve (phases 2–3), and the legacy `/kettle/registerSlave/` intake (phase 3).
+- **Metrics** (CWDI-176): each heartbeat adds to a 1-minute and a 1-hour bucket. `GET /api/v1/workers/{id}/metrics?from=&to=&step=1m|5m|1h` serves averages and peaks of load, heap, slots in use and threads. The step is coarsened for long ranges: `1m` up to 24 h, `5m` up to 7 days, and `1h` for anything reaching past the 7 days of minute data. Expired buckets are dropped every `tray.metrics.prune-interval` (1 h).
+
+Not built yet: drain, resume and approve (phases 2–3), and the legacy `/kettle/registerSlave/` intake (phase 3).
 
 | Path | Contents |
 | --- | --- |
