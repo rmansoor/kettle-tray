@@ -17,7 +17,9 @@ Phase 1 is in progress.
 
 - **Metrics** (CWDI-176): each heartbeat adds to a 1-minute and a 1-hour bucket. `GET /api/v1/workers/{id}/metrics?from=&to=&step=1m|5m|1h` serves averages and peaks of load, heap, slots in use and threads. The step is coarsened for long ranges: `1m` up to 24 h, `5m` up to 7 days, and `1h` for anything reaching past the 7 days of minute data. Expired buckets are dropped every `tray.metrics.prune-interval` (1 h).
 
-Not built yet: drain, resume and approve (phases 2–3), and the legacy `/kettle/registerSlave/` intake (phase 3).
+- **Drain / resume** (CWDI-177): `POST /api/v1/workers/{id}/drain` stops new jobs going to a worker (it finishes what it runs; a STALE worker comes back DRAINING); `.../resume` undoes it. Both survive re-registration.
+
+Not built yet: approve (phase 3), and the legacy `/kettle/registerSlave/` intake (phase 3).
 
 | Path | Contents |
 | --- | --- |

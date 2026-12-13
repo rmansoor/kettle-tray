@@ -6,6 +6,7 @@ import io.github.rmansoor.tray.api.Dtos.HeartbeatAck;
 import io.github.rmansoor.tray.api.Dtos.Lease;
 import io.github.rmansoor.tray.api.Dtos.MetricSeries;
 import io.github.rmansoor.tray.api.Dtos.Registration;
+import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerList;
 import io.github.rmansoor.tray.metrics.MetricService;
@@ -79,6 +80,16 @@ class RegistryController {
       registry.deregister(id, secret);
     }
     return ResponseEntity.noContent().build();
+  }
+
+  @PostMapping("/workers/{id}/drain")
+  Worker drain(@PathVariable String id) {
+    return registry.drain(id, "admin");
+  }
+
+  @PostMapping("/workers/{id}/resume")
+  Worker resume(@PathVariable String id) {
+    return registry.resume(id, "admin");
   }
 
   /** Admin: forget a worker's secret so its next registration gets a new one. */
