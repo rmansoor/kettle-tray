@@ -19,7 +19,9 @@ Phase 1 is in progress.
 
 - **Drain / resume** (CWDI-177): `POST /api/v1/workers/{id}/drain` stops new jobs going to a worker (it finishes what it runs; a STALE worker comes back DRAINING); `.../resume` undoes it. Both survive re-registration.
 
-Not built yet: approve (phase 3), and the legacy `/kettle/registerSlave/` intake (phase 3).
+- **Approval** (CWDI-179): with `tray.approval-required=true`, new workers wait in `PENDING` (no jobs, no slots counted) until an admin calls `POST /api/v1/workers/{id}/approve`; approval survives re-registration. An admin rejects a pending worker with `DELETE /api/v1/workers/{id}?force=true`.
+
+Not built yet: the legacy `/kettle/registerSlave/` intake (phase 3).
 
 | Path | Contents |
 | --- | --- |
@@ -55,7 +57,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.heartbeat-seconds` | `TRAY_HEARTBEAT_SECONDS` | 15 |
 | `tray.lease-seconds` | `TRAY_LEASE_SECONDS` | 60 |
 | `tray.stale-after-missed-heartbeats` | `TRAY_STALE_AFTER_MISSED_HEARTBEATS` | 3 |
-| `tray.approval-required` | `TRAY_APPROVAL_REQUIRED` | false until the approve endpoint ships (CWDI-179) |
+| `tray.approval-required` | `TRAY_APPROVAL_REQUIRED` | false. Turn it on in production so a worker that knows the registration token still needs an admin's approval |
 | `tray.dev-mode` | `TRAY_DEV_MODE` | false |
 | `tray.workers.allowed-cidrs` | `TRAY_WORKERS_ALLOWEDCIDRS` | empty: any address except loopback, link-local, wildcard and multicast. Set it to your worker subnets in production, e.g. `10.20.0.0/16,fd00:20::/64`. Checked at registration and on every connection |
 | `tray.workers.connect-timeout` | `TRAY_WORKERS_CONNECTTIMEOUT` | 5s |
@@ -130,7 +132,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | --- | --- |
 | Heartbeat interval | 15 s (Tray can change it in each response) |
 | Lease | 60 s |
-| Approval for new workers | On in production (from CWDI-179; off until the approve endpoint exists) |
+| Approval for new workers | Off (`tray.approval-required`); recommended on in production |
 | Run history retention | 10 days (configurable) |
 | Worker state history | 90 days |
 | Metrics | 1-minute buckets for 7 days, 1-hour roll-ups for 90 days |

@@ -249,13 +249,34 @@ public class RegistryService {
     return toWorker(repo.find(workerId).orElseThrow());
   }
 
-  /** Admin removal of an OFFLINE or DEREGISTERED worker and its history. */
+  /**
+   * Admin approval (CWDI-179). A PENDING worker becomes ONLINE (or DRAINING, if an admin drained it before) and Tray
+   * may place jobs on it. An unapproved worker that is OFFLINE or DEREGISTERED is approved for when it registers
+   * again. Approving an approved worker changes nothing.
+   */
+  @Transactional
+  public Worker approve(String workerId, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    if (w.approved()) {
+      return toWorker(w);
+    }
+    WorkerState state = w.state() == WorkerState.PENDING ? w.desiredState() : w.state();
+    repo.approve(workerId, state);
+    repo.insertEvent(workerId, clock.instant(), w.state(), state, "approved by admin", actor);
+    audit.info("approve worker={} actor={}", workerId, actor);
+    return toWorker(repo.find(workerId).orElseThrow());
+  }
+
+  /**
+   * Admin removal of an OFFLINE or DEREGISTERED worker and its history, or rejection of a PENDING one. A rejected
+   * worker that keeps running registers again and waits in PENDING once more.
+   */
   @Transactional
   public void forceRemove(String workerId, String actor) {
     WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
-    if (w.state() != WorkerState.OFFLINE && w.state() != WorkerState.DEREGISTERED) {
+    if (w.state() != WorkerState.OFFLINE && w.state() != WorkerState.DEREGISTERED && w.state() != WorkerState.PENDING) {
       throw ApiException.invalidState(
-          "Only OFFLINE or DEREGISTERED workers can be removed; " + workerId + " is " + w.state() + ".");
+          "Only PENDING, OFFLINE or DEREGISTERED workers can be removed; " + workerId + " is " + w.state() + ".");
     }
     repo.delete(workerId);
     audit.info("remove worker={} actor={}", workerId, actor);

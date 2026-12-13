@@ -87,6 +87,11 @@ class RegistryController {
     return registry.drain(id, "admin");
   }
 
+  @PostMapping("/workers/{id}/approve")
+  Worker approve(@PathVariable String id) {
+    return registry.approve(id, "admin");
+  }
+
   @PostMapping("/workers/{id}/resume")
   Worker resume(@PathVariable String id) {
     return registry.resume(id, "admin");

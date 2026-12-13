@@ -158,6 +158,13 @@ public class WorkerRepository {
     jdbc.sql("UPDATE tray_worker SET secret_hash = ? WHERE worker_id = ?").params(hash, workerId).update();
   }
 
+  /** Marks a worker approved (CWDI-179) and sets its state. */
+  public void approve(String workerId, WorkerState state) {
+    jdbc.sql("UPDATE tray_worker SET approved = ?, state = ? WHERE worker_id = ?")
+        .params(true, state.name(), workerId)
+        .update();
+  }
+
   /** Sets what the worker is and what an admin wants it to be (drain / resume). */
   public void setStates(String workerId, WorkerState state, WorkerState desiredState) {
     jdbc.sql("UPDATE tray_worker SET state = ?, desired_state = ? WHERE worker_id = ?")
