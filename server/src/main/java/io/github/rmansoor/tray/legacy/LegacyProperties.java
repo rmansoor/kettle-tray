@@ -9,9 +9,12 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *
  * @param username the user name in the Cartes' {@code <masters>} entry
  * @param password its password, as plain text (Tray compares it in constant time and never logs it)
+ * @param pollInterval when set, Tray polls each legacy worker's {@code /kettle/status/?xml=Y} this often with the
+ *     {@code tray.carte.*} account, so legacy workers get a state and figures; unset, they show what they registered
  */
 @ConfigurationProperties("tray.legacy")
-public record LegacyProperties(@DefaultValue("") String username, @DefaultValue("") String password) {
+public record LegacyProperties(
+    @DefaultValue("") String username, @DefaultValue("") String password, java.time.Duration pollInterval) {
 
   public boolean enabled() {
     return !username.isBlank() && !password.isBlank();
