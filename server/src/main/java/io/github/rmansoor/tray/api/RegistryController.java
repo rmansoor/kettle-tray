@@ -4,15 +4,18 @@ import io.github.rmansoor.tray.api.Dtos.Environment;
 import io.github.rmansoor.tray.api.Dtos.Heartbeat;
 import io.github.rmansoor.tray.api.Dtos.HeartbeatAck;
 import io.github.rmansoor.tray.api.Dtos.Lease;
+import io.github.rmansoor.tray.api.Dtos.MetricSeries;
 import io.github.rmansoor.tray.api.Dtos.Registration;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerList;
+import io.github.rmansoor.tray.metrics.MetricService;
 import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.registry.RegistryService;
 import io.github.rmansoor.tray.registry.WorkerSecrets;
 import io.github.rmansoor.tray.registry.WorkerState;
 import io.github.rmansoor.tray.security.TrayRoles;
 import jakarta.validation.Valid;
+import java.time.Instant;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -34,9 +37,11 @@ import org.springframework.web.bind.annotation.RestController;
 class RegistryController {
 
   private final RegistryService registry;
+  private final MetricService metrics;
 
-  RegistryController(RegistryService registry) {
+  RegistryController(RegistryService registry, MetricService metrics) {
     this.registry = registry;
+    this.metrics = metrics;
   }
 
   @PostMapping("/workers")
@@ -94,6 +99,15 @@ class RegistryController {
   @GetMapping("/workers/{id}")
   WorkerDetail get(@PathVariable String id) {
     return registry.get(id);
+  }
+
+  @GetMapping("/workers/{id}/metrics")
+  MetricSeries metrics(
+      @PathVariable String id,
+      @RequestParam(required = false) Instant from,
+      @RequestParam(required = false) Instant to,
+      @RequestParam(required = false) String step) {
+    return metrics.series(id, from, to, step);
   }
 
   @GetMapping("/environment")
