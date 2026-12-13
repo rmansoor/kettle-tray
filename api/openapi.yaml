@@ -324,6 +324,141 @@ paths:
               schema: { $ref: '#/components/schemas/Environment' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /runs/{runId}/events:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        description: The Tray job id.
+        schema: { type: string, format: uuid }
+    post:
+      tags: [worker]
+      operationId: pushRunEvents
+      summary: Push a batch of live run events from the worker running the job (CWDI-209)
+      description: |
+        Called by the Carte tray plugin while a run Tray dispatched executes: status, step metrics, log lines and
+        errors, then one `end` event. Workers never send `rows`, and log lines at the Rowlevel log level are not sent.
+
+        **Authentication.** The registration token, plus the worker's signature in `X-Tray-Signature`: the same scheme
+        as Tray's own calls to a worker (CWDI-217, see `Capabilities`), made by the worker with the key derived from its
+        secret, over `POST`, the path below Tray's context (`/api/v1/runs/{runId}/events`) and the body. Tray checks it
+        against the stored hash of the secret of the worker named in the body. A signature is good for 60 s either side
+        of Tray's clock, once. So the secret itself never travels with a push, and a push can't be replayed or changed.
+
+        **Which worker.** Only the worker the job is dispatched to now, for the Carte run Tray knows (once Tray knows
+        it): not a worker the job was taken from after it was lost, nor an earlier attempt's run.
+
+        Tray numbers the events and keeps the newest 2000 of each run in memory; see `getRunEvents`. A batch is at most
+        1 MiB and 500 events, and each event at most 16 KiB.
+      security:
+        - registrationToken: []
+      parameters:
+        - name: X-Tray-Signature
+          in: header
+          required: true
+          description: '`v1 t=<unix seconds>,n=<nonce>,s=<base64url HMAC-SHA256>`, as in CWDI-217.'
+          schema: { type: string, pattern: '^v1 t=\d{1,12},n=[A-Za-z0-9_-]{16,64},s=[A-Za-z0-9_-]{43}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EventBatch' }
+      responses:
+        '200':
+          description: Accepted. `accepted` is the number of events stored; none once the run's stream has ended.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [accepted]
+                properties:
+                  accepted: { type: integer, minimum: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401':
+          description: Missing token, or a missing, malformed, stale, reused or wrong signature.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: The job isn't dispatched to this worker, or is another Carte run on it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Unknown worker (`unknown_worker`) or job (`unknown_job`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: The batch is larger than 1 MiB.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    get:
+      tags: [jobs, admin]
+      operationId: getRunEvents
+      summary: Follow a run's live events, as SSE or long-poll (CWDI-209)
+      description: |
+        The events with `seq >= from`, oldest first, at most 500 at a time. Resume with `Last-Event-ID` (SSE) or
+        `?from=` (the last `seq` you have, plus 1).
+
+        * `Accept: text/event-stream`: SSE. Each event is `id: <seq>`, `event: <kind>` and `data: <RunEvent JSON>`. The
+          response stays open up to 30 s, with a `: heartbeat` comment every 15 s while nothing happens, then closes;
+          reconnect with `Last-Event-ID`. When the stream has ended and there is nothing after `Last-Event-ID`, the
+          answer is **204**, which tells an EventSource to stop reconnecting.
+        * Any other `Accept`: long-poll JSON. Waits up to 30 s for events; `ended` is true once the run's `end` event is
+          among those returned or before them, or the run ended and Tray no longer has its events.
+
+        **Sequence numbers** increase within a run and keep increasing across a Tray restart, so resuming never
+        returns an event older than the one you have. Events are kept in Tray's memory only: those from before a
+        restart are gone, and a reader that asks for events Tray has dropped (it keeps the newest 2000 of a run) first
+        gets an `error` event saying how many. A run's events are kept 10 minutes after it ends.
+
+        **The end.** A run's stream ends with one `end` event whose `data.state` is `finished`, `failed`, `stopped`,
+        `lost` (its worker went offline and it has no attempts left) or `cancelled`. The worker sends it; Tray adds it
+        (`data.synthetic: true`, with `data.reason`) when the run ended without one. A run queued again after its
+        worker was lost gets a `status` event with `data.state: requeued`, and its next attempt's events follow.
+
+        **Access.** Admins may read any run. A submitter may read only the runs of jobs it submitted, by the job's
+        `submittedBy`: each named submit token (`tray.submitters.<name>`) is its own submitter, and every holder of the
+        default `tray.submit-token` is the one submitter `submitter`. Any other run answers 404, as an unknown one does.
+      security:
+        - submitToken: []
+        - adminToken: []
+      parameters:
+        - name: from
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+          description: The first sequence number wanted.
+        - name: Last-Event-ID
+          in: header
+          schema: { type: string }
+          description: The last sequence number you have; overrides `from`.
+      responses:
+        '200':
+          description: SSE (`text/event-stream`) or long-poll JSON (`application/json`).
+          content:
+            text/event-stream:
+              schema: { type: string }
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [events, ended]
+                properties:
+                  events:
+                    type: array
+                    maxItems: 500
+                    items: { $ref: '#/components/schemas/RunEvent' }
+                  ended:
+                    type: boolean
+                    description: No more events will come after these.
+        '204': { description: 'SSE only: the stream has ended and there is nothing after `Last-Event-ID`.' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/JobNotFound' }
+
   /runs:
     get:
       tags: [admin]
@@ -573,8 +708,11 @@ components:
       type: http
       scheme: bearer
       description: |
-        Held by whatever submits work (a scheduler, a pipeline). It can submit jobs, read a job and cancel it, and
-        nothing else. Optional: without `tray.submit-token`, only the admin token can submit.
+        Held by whatever submits work (a scheduler, a pipeline). It can submit jobs, read a job and cancel it, read the
+        live events of the jobs it submitted, and nothing else. Optional: without a submit token, only the admin token
+        can submit. Besides the default `tray.submit-token`, each `tray.submitters.<name>=<token>` is a submitter of its
+        own (CWDI-209): Tray records the name as the job's `submittedBy`, and only that submitter may read the job's
+        run events. Reading and cancelling jobs is still open to every submitter.
 
   parameters:
     WorkerSecret:
@@ -993,7 +1131,12 @@ components:
         maxAttempts: { type: integer }
         attempts: { type: integer, minimum: 0 }
         submittedAt: { type: string, format: date-time }
-        submittedBy: { type: string, description: '`submitter` or `admin`.' }
+        submittedBy:
+          type: string
+          maxLength: 32
+          description: |
+            Who queued the job: `admin`, `submitter` (the default `tray.submit-token`), or the name of a named submit
+            token (`tray.submitters.<name>`, CWDI-209). Only that submitter (or an admin) may read the run's live events.
         workerId: { type: [string, 'null'] }
         carteId: { type: [string, 'null'], description: "The run's Carte object id on the worker, once known." }
         dispatchedAt: { type: [string, 'null'], format: date-time }
@@ -1017,3 +1160,57 @@ components:
           description: Machine-readable code.
           examples: [invalid_request, unauthorized, forbidden, unknown_worker, unknown_job, invalid_state, advertised_url_rejected, worker_secret_required, worker_secret_mismatch]
         message: { type: string }
+
+    RunEvent:
+      type: object
+      required: [seq, runId, at, kind]
+      description: One event in a run's stream (CWDI-209). Shape matches Studio Pipelines' RunEvent.
+      properties:
+        seq:
+          type: integer
+          minimum: 0
+          description: |
+            Tray's number for the event: unique and increasing within a run, and still increasing after a Tray restart
+            (each run's numbering starts at the time Tray first held its events, in milliseconds times 1000).
+        runId: { type: string, format: uuid, description: The Tray job id. }
+        at: { type: integer, description: Milliseconds since epoch. }
+        kind:
+          type: string
+          enum: [status, metrics, log, error, end]
+        source:
+          type: [object, 'null']
+          description: 'What the event came from: `{"type":"run"}`, `{"type":"step","name":"…","copy":0}`, etc.'
+          additionalProperties: true
+        data:
+          type: [object, 'null']
+          additionalProperties: true
+
+    PushedEvent:
+      type: object
+      required: [kind, at]
+      description: One event in a push batch from a worker. Tray assigns the seq.
+      properties:
+        kind:
+          type: string
+          enum: [status, metrics, log, error, end]
+        at: { type: integer, description: Milliseconds since epoch. }
+        source:
+          type: [object, 'null']
+          additionalProperties: true
+        data:
+          type: [object, 'null']
+          maxProperties: 50
+          additionalProperties: true
+
+    EventBatch:
+      type: object
+      required: [workerId, carteId, events]
+      description: A batch of run events pushed from a Carte worker (CWDI-209).
+      properties:
+        workerId: { $ref: '#/components/schemas/WorkerIdValue' }
+        carteId: { type: string, maxLength: 128, description: Carte object id of the run. }
+        events:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items: { $ref: '#/components/schemas/PushedEvent' }

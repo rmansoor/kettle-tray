@@ -1,5 +1,6 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.events.RunEventBuffer;
 import io.github.rmansoor.tray.runs.RunState;
 import java.time.Instant;
 import org.slf4j.Logger;
@@ -13,6 +14,9 @@ import org.springframework.stereotype.Component;
  * Carte run. So a stale run from an earlier attempt, or a run that merely copied the {@code TRAY_JOB_ID} variable,
  * can't move the job. A report that arrives before Carte's answer to the dispatch is accepted and fills in the
  * Carte id.
+ *
+ * <p>When a job reaches a terminal state, {@link RunEventBuffer#finalise} is called to close the event stream with a
+ * synthetic {@code end} event when the worker never sent one (CWDI-209).
  */
 @Component
 public class JobTracker {
@@ -20,9 +24,11 @@ public class JobTracker {
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
 
   private final JobRepository jobs;
+  private final RunEventBuffer eventBuffer;
 
-  public JobTracker(JobRepository jobs) {
+  public JobTracker(JobRepository jobs, RunEventBuffer eventBuffer) {
     this.jobs = jobs;
+    this.eventBuffer = eventBuffer;
   }
 
   public void onRun(String workerId, String trayJobId, String carteId, String carteName, RunState state,
@@ -47,6 +53,11 @@ public class JobTracker {
         if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, why)) {
           jobs.recordAttempt(trayJobId, to.name(), true, ended, why);
           audit.info("job {} {} on {} ({})", trayJobId, to, workerId, carteId);
+          // Ends the run's event stream if the worker's own end event hasn't (CWDI-209). Only for a report that
+          // moved the job: a stale attempt's run must not end the current one's stream. Tray may hear the end in a
+          // heartbeat before the worker's last batch arrives; that batch is then dropped, and the stream still ends
+          // with the run's state.
+          eventBuffer.finalise(trayJobId, state.wire(), why);
         }
       }
     }

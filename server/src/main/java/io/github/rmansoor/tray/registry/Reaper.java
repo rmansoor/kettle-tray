@@ -1,6 +1,7 @@
 package io.github.rmansoor.tray.registry;
 
 import io.github.rmansoor.tray.config.TrayProperties;
+import io.github.rmansoor.tray.events.RunEventBuffer;
 import io.github.rmansoor.tray.runs.RunService;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
@@ -25,12 +26,15 @@ public class Reaper {
   private final TrayProperties props;
   private final Clock clock;
   private final RunService runs;
+  private final RunEventBuffer eventBuffer;
 
-  public Reaper(WorkerRepository repo, TrayProperties props, Clock clock, RunService runs) {
+  public Reaper(WorkerRepository repo, TrayProperties props, Clock clock, RunService runs,
+      RunEventBuffer eventBuffer) {
     this.runs = runs;
     this.repo = repo;
     this.props = props;
     this.clock = clock;
+    this.eventBuffer = eventBuffer;
   }
 
   /** One pass; returns the number of workers moved. */
@@ -56,6 +60,8 @@ public class Reaper {
     if (runsPurged > 0) {
       log.debug("purged {} runs older than {} days", runsPurged, props.runs().retentionDays());
     }
+    // Expire event buffers for finished runs (CWDI-209).
+    eventBuffer.evictExpired(now);
     return moved;
   }
 

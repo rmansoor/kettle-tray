@@ -13,7 +13,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 class TrayPropertiesTest {
 
   private static TrayProperties props(String registration, String admin) {
-    return new TrayProperties(registration, admin, 15, 60, 3, false, false, Duration.ofDays(90), workers(List.of()), "", TrayProperties.Placement.defaults(), null, null, null);
+    return new TrayProperties(registration, admin, 15, 60, 3, false, false, Duration.ofDays(90), workers(List.of()), "", TrayProperties.Placement.defaults(), null, null, null, null);
   }
 
   private static TrayProperties.Workers workers(List<String> cidrs) {
@@ -33,11 +33,33 @@ class TrayPropertiesTest {
   void aSubmitTokenMustBeLongAndDifferFromTheOthers() {
     var w = workers(List.of());
     assertThatThrownBy(() -> new TrayProperties("worker-token-0123456789", "admin-token-0123456789", 15, 60, 3, false,
-        false, Duration.ofDays(90), w, "short", null, null, null, null)).hasMessageContaining("at least 16");
+        false, Duration.ofDays(90), w, "short", null, null, null, null, null)).hasMessageContaining("at least 16");
     assertThatThrownBy(() -> new TrayProperties("worker-token-0123456789", "admin-token-0123456789", 15, 60, 3, false,
-        false, Duration.ofDays(90), w, "admin-token-0123456789", null, null, null, null)).hasMessageContaining("must differ");
+        false, Duration.ofDays(90), w, "admin-token-0123456789", null, null, null, null, null)).hasMessageContaining("must differ");
     assertThat(new TrayProperties("worker-token-0123456789", "admin-token-0123456789", 15, 60, 3, false, false,
-        Duration.ofDays(90), w, "  ", null, null, null, null).submitToken()).isEmpty();
+        Duration.ofDays(90), w, "  ", null, null, null, null, null).submitToken()).isEmpty();
+  }
+
+  private static TrayProperties withSubmitters(java.util.Map<String, String> submitters) {
+    return new TrayProperties("worker-token-0123456789", "admin-token-0123456789", 15, 60, 3, false, false,
+        Duration.ofDays(90), workers(List.of()), "submit-token-0123456789", null, null, null, null, submitters);
+  }
+
+  @Test
+  void namedSubmittersNeedAUsableNameAndATokenOfTheirOwn() {
+    assertThat(withSubmitters(java.util.Map.of("studio-pipelines", "pipelines-token-0123456789")).submitters())
+        .containsEntry("studio-pipelines", "pipelines-token-0123456789");
+    assertThat(withSubmitters(null).submitters()).isEmpty();
+    for (String name : List.of("admin", "submitter", "Studio", "with space", "", "x".repeat(33))) {
+      assertThatThrownBy(() -> withSubmitters(java.util.Map.of(name, "pipelines-token-0123456789")))
+          .as(name).hasMessageContaining("isn't a usable name");
+    }
+    assertThatThrownBy(() -> withSubmitters(java.util.Map.of("pipelines", "short"))).hasMessageContaining("at least 16");
+    for (String reused : List.of("worker-token-0123456789", "admin-token-0123456789", "submit-token-0123456789")) {
+      assertThatThrownBy(() -> withSubmitters(java.util.Map.of("pipelines", reused))).hasMessageContaining("must differ");
+    }
+    assertThatThrownBy(() -> withSubmitters(java.util.Map.of("a", "shared-token-0123456789", "b", "shared-token-0123456789")))
+        .hasMessageContaining("must differ");
   }
 
   @Test

@@ -24,11 +24,14 @@ class BearerTokenFilter extends OncePerRequestFilter {
   private final byte[] registrationToken;
   private final byte[] adminToken;
   private final byte[] submitToken;
+  /** Named submit tokens (CWDI-209): name -> token. */
+  private final java.util.Map<String, byte[]> submitters = new java.util.LinkedHashMap<>();
 
   BearerTokenFilter(TrayProperties props) {
     this.registrationToken = props.registrationToken().getBytes(StandardCharsets.UTF_8);
     this.adminToken = props.adminToken().getBytes(StandardCharsets.UTF_8);
     this.submitToken = props.submitToken().isEmpty() ? null : props.submitToken().getBytes(StandardCharsets.UTF_8);
+    props.submitters().forEach((name, token) -> submitters.put(name, token.getBytes(StandardCharsets.UTF_8)));
   }
 
   @Override
@@ -41,9 +44,21 @@ class BearerTokenFilter extends OncePerRequestFilter {
           : MessageDigest.isEqual(presented, registrationToken) ? TrayRoles.WORKER
           : submitToken != null && MessageDigest.isEqual(presented, submitToken) ? TrayRoles.SUBMITTER
           : null;
+      String name = role == null ? null : role.toLowerCase();
+      if (role == null) {
+        // Every named token is compared, so the time taken doesn't say which one matched.
+        for (var e : submitters.entrySet()) {
+          if (MessageDigest.isEqual(presented, e.getValue()) && name == null) {
+            role = TrayRoles.SUBMITTER;
+            name = e.getKey();
+          }
+        }
+      }
       if (role != null) {
+        // The principal's name is who Tray records as a job's submitter: admin, worker, submitter, or a named
+        // submitter (tray.submitters.<name>).
         var auth = new UsernamePasswordAuthenticationToken(
-            role.toLowerCase(), null, List.of(new SimpleGrantedAuthority("ROLE_" + role)));
+            name, null, List.of(new SimpleGrantedAuthority("ROLE_" + role)));
         SecurityContextHolder.getContext().setAuthentication(auth);
       }
     }

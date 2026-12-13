@@ -1,6 +1,7 @@
 package io.github.rmansoor.tray.jobs;
 
 import io.github.rmansoor.tray.config.TrayProperties;
+import io.github.rmansoor.tray.events.RunEventBuffer;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
@@ -35,9 +36,11 @@ public class JobSupervisor {
   private final TrayProperties props;
   private final Clock clock;
   private final TransactionTemplate tx;
+  private final RunEventBuffer eventBuffer;
 
   public JobSupervisor(JobRepository jobs, WorkerRepository workers, CarteClient carte, TrayProperties props,
-      Clock clock, TransactionTemplate tx) {
+      Clock clock, TransactionTemplate tx, RunEventBuffer eventBuffer) {
+    this.eventBuffer = eventBuffer;
     this.jobs = jobs;
     this.workers = workers;
     this.carte = carte;
@@ -90,6 +93,12 @@ public class JobSupervisor {
     });
     if (Boolean.TRUE.equals(done)) {
       audit.info("job {} {}: {}", job.jobId(), retry ? "re-queued" : "LOST", why);
+      // CWDI-209: a lost run's stream ends as lost; a re-queued one stays open for the next attempt.
+      if (retry) {
+        eventBuffer.requeued(job.jobId(), why);
+      } else {
+        eventBuffer.finalise(job.jobId(), "lost", why);
+      }
       return true;
     }
     return false;
@@ -110,6 +119,7 @@ public class JobSupervisor {
     });
     if (Boolean.TRUE.equals(done)) {
       audit.info("job {} failed: {}", job.jobId(), error);
+      eventBuffer.finalise(job.jobId(), "failed", error);
       return true;
     }
     return false;

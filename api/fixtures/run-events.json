@@ -1,0 +1,10 @@
+{
+  "events": [
+    { "seq": 1797108704000000, "runId": "6f1c2d7e-0001-4a1b-8c2d-000000000001", "at": 1797108704734, "kind": "status",
+      "source": { "type": "run" }, "data": { "state": "running" } },
+    { "seq": 1797108704000001, "runId": "6f1c2d7e-0001-4a1b-8c2d-000000000001", "at": 1797108760110, "kind": "end",
+      "source": { "type": "run" },
+      "data": { "state": "lost", "synthetic": true, "reason": "worker carte-worker-7f9c went OFFLINE while it held the job" } }
+  ],
+  "ended": true
+}

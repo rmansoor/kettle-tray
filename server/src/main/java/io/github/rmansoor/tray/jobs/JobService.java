@@ -48,9 +48,11 @@ public class JobService {
   private final WorkerRepository workers;
   private final CarteClient carte;
   private final TransactionTemplate tx;
+  private final io.github.rmansoor.tray.events.RunEventBuffer eventBuffer;
 
   public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
-      WorkerRepository workers, CarteClient carte, TransactionTemplate tx) {
+      WorkerRepository workers, CarteClient carte, TransactionTemplate tx,
+      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer) {
     this.placement = placement;
     this.workers = workers;
     this.carte = carte;
@@ -58,6 +60,7 @@ public class JobService {
     this.repo = repo;
     this.clock = clock;
     this.json = json;
+    this.eventBuffer = eventBuffer;
   }
 
   @Transactional
@@ -112,6 +115,7 @@ public class JobService {
           return cancel(requestedId, actor); // dispatched meanwhile: cancel it there
         }
         audit.info("job {} cancelled by {}", jobId, actor);
+        eventBuffer.finalise(jobId, "cancelled", why);
       }
       case DISPATCHED, RUNNING -> {
         Boolean ended = tx.execute(status -> {
@@ -124,6 +128,7 @@ public class JobService {
         if (!Boolean.TRUE.equals(ended)) {
           return cancel(requestedId, actor); // it moved meanwhile: look again
         }
+        eventBuffer.finalise(jobId, "cancelled", why);
         String problem = workers.find(j.workerId())
             .map(w -> carte.stop(w.workerId(), w.advertisedUrl(), j.kind(), repo.findCarteName(jobId), j.carteId()))
             .orElse("the worker is gone");

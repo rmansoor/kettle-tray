@@ -219,4 +219,23 @@ public final class Dtos {
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record ErrorBody(String error, String message) {}
+
+  // ---- CWDI-209: run event relay ----
+
+  /**
+   * One event in a push batch from a worker. The worker assigns {@code seq} within its own run; Tray re-sequences
+   * when it stores. {@code kind} is one of {@code status}, {@code metrics}, {@code log}, {@code error}, {@code end}.
+   * Workers never send {@code rows}.
+   */
+  public record PushedEvent(
+      @NotBlank @Pattern(regexp = "status|metrics|log|error|end") String kind,
+      @NotNull @Min(0) Long at,
+      Map<String, Object> source,
+      @Size(max = 50) Map<String, Object> data) {}
+
+  /** POST /api/v1/runs/{runId}/events — a batch from a worker. */
+  public record EventBatch(
+      @NotBlank String workerId,
+      @NotBlank String carteId,
+      @NotNull @Size(min = 1, max = 500) List<@Valid PushedEvent> events) {}
 }
