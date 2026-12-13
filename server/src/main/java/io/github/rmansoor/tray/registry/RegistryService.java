@@ -216,6 +216,39 @@ public class RegistryService {
     }
   }
 
+  /**
+   * Admin drain (CWDI-177): Tray stops placing jobs on the worker, which finishes what it runs. An ONLINE worker is
+   * DRAINING at once; a STALE one becomes DRAINING when its heartbeats resume. Its heartbeat acks carry
+   * {@code desiredState: DRAINING}, and registering again keeps it drained. Draining a drained worker changes nothing.
+   */
+  @Transactional
+  public Worker drain(String workerId, String actor) {
+    return setDesired(workerId, WorkerState.DRAINING, "drained by admin", actor);
+  }
+
+  /** Admin resume: the reverse of {@link #drain}; Tray places jobs on the worker again. */
+  @Transactional
+  public Worker resume(String workerId, String actor) {
+    return setDesired(workerId, WorkerState.ONLINE, "resumed by admin", actor);
+  }
+
+  private Worker setDesired(String workerId, WorkerState desired, String reason, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    if (w.state() == WorkerState.PENDING || !w.state().isLive()) {
+      throw ApiException.invalidState("Only ONLINE, DRAINING or STALE workers can be drained or resumed; " + workerId
+          + " is " + w.state() + (w.state() == WorkerState.PENDING ? " (approve it first)." : "."));
+    }
+    // A STALE worker keeps STALE until it beats again; the heartbeat then moves it to the desired state.
+    WorkerState state = w.state() == WorkerState.STALE ? WorkerState.STALE : desired;
+    if (w.desiredState() == desired && w.state() == state) {
+      return toWorker(w);
+    }
+    repo.setStates(workerId, state, desired);
+    repo.insertEvent(workerId, clock.instant(), w.state(), state, reason, actor);
+    audit.info("{} worker={} actor={}", desired == WorkerState.DRAINING ? "drain" : "resume", workerId, actor);
+    return toWorker(repo.find(workerId).orElseThrow());
+  }
+
   /** Admin removal of an OFFLINE or DEREGISTERED worker and its history. */
   @Transactional
   public void forceRemove(String workerId, String actor) {

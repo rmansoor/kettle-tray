@@ -158,6 +158,13 @@ public class WorkerRepository {
     jdbc.sql("UPDATE tray_worker SET secret_hash = ? WHERE worker_id = ?").params(hash, workerId).update();
   }
 
+  /** Sets what the worker is and what an admin wants it to be (drain / resume). */
+  public void setStates(String workerId, WorkerState state, WorkerState desiredState) {
+    jdbc.sql("UPDATE tray_worker SET state = ?, desired_state = ? WHERE worker_id = ?")
+        .params(state.name(), desiredState.name(), workerId)
+        .update();
+  }
+
   public void delete(String workerId) {
     jdbc.sql("DELETE FROM tray_worker_event WHERE worker_id = ?").param(workerId).update();
     jdbc.sql("DELETE FROM tray_worker WHERE worker_id = ?").param(workerId).update();
