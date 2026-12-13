@@ -1,0 +1,12 @@
+{
+  "workerId": "carte-worker-7f9c",
+  "carteId": "0b1f7a52-3c1d-4f0e-9a6c-2d4e8b7f1a90",
+  "events": [
+    { "kind": "status", "at": 1797108704734, "source": { "type": "run" }, "data": { "state": "running" } },
+    { "kind": "log", "at": 1797108704801, "source": { "type": "run" },
+      "data": { "level": "Basic", "subject": "Table output", "message": "Opening connection to warehouse" } },
+    { "kind": "metrics", "at": 1797108705120, "source": { "type": "step", "name": "Table output", "copy": 0 },
+      "data": { "linesRead": 1200, "linesWritten": 1200, "linesInput": 0, "linesOutput": 1200, "linesUpdated": 0,
+        "linesRejected": 0, "errors": 0 } }
+  ]
+}

@@ -46,6 +46,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.registration-token` | `TRAY_REGISTRATION_TOKEN` | none (required, at least 16 characters) |
 | `tray.admin-token` | `TRAY_ADMIN_TOKEN` | none (required, at least 16 characters) |
 | `tray.submit-token` | `TRAY_SUBMIT_TOKEN` | empty: only the admin token can submit jobs. At least 16 characters, different from the other two. It can submit, read and cancel jobs, nothing else |
+| `tray.submitters.<name>` | `TRAY_SUBMITTERS_<NAME>`, for a name without dashes (an underscore there becomes a dot, which Tray refuses at startup) | none. A named submit token (CWDI-209), e.g. `tray.submitters.studio-pipelines=<token>`: it can do what the submit token can, and Tray records `<name>` as the submitter of the jobs it queues, so only it (and admins) can read their live run events. Names are 1-32 lower-case letters, digits and dashes; each token at least 16 characters and used by nothing else |
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:h2:file:./data/tray`; use PostgreSQL in production |
 | `tray.heartbeat-seconds` | `TRAY_HEARTBEAT_SECONDS` | 15 |
 | `tray.lease-seconds` | `TRAY_LEASE_SECONDS` | 60 |
@@ -136,7 +137,8 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | --- | --- |
 | Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats and deregistering need it, so the shared token can't take over another worker. Tray keeps only a SHA-256 hash. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
 | Pentaho Server → Tray | Bearer admin service token from `tray.properties` |
-| Scheduler / pipeline → Tray | Bearer submit token (`tray.submit-token`): submit, read and cancel jobs only |
+| Scheduler / pipeline → Tray | Bearer submit token: `tray.submit-token`, or a named one (`tray.submitters.<name>`). Submit, read and cancel jobs, and read the live run events of the jobs it submitted (any job's, for admins). Every holder of `tray.submit-token` is the one submitter `submitter`: give each caller its own named token to keep their runs' events apart |
+| Carte → Tray, run events (CWDI-209) | Bearer registration token, plus the worker's signature in `X-Tray-Signature` (the CWDI-217 scheme, signed by the worker this time): Tray checks it against the stored hash of the worker's secret, so the secret doesn't travel and a push can't be replayed or changed. Only the worker a job is dispatched to, for its current Carte run, may push its events |
 | Tray → Carte | Cluster service account (Carte basic auth or JAAS) |
 | Browser → Pentaho Server | Existing session; `/pentaho/plugin/helix-tray/api/*` requires Administer Security |
 
@@ -157,6 +159,21 @@ keeps only its SHA-256 hash, and the worker derives the same key from the secret
 its basic auth, and the plugin refuses any call that isn't signed, is signed for another worker, is more than 60 s
 off its clock, or was already used. So no Carte account is shared between workers, and one worker's secret opens
 only that worker.
+
+## Live run events (CWDI-209)
+
+While a worker runs a job Tray dispatched, its Tray plugin pushes the run's events to
+`POST /api/v1/runs/{jobId}/events`: status, step metrics, log lines (not those at the Rowlevel log level) and errors,
+then one `end` event. It never sends rows. Whoever submitted the job follows them at `GET /api/v1/runs/{jobId}/events`,
+as SSE or long-poll, and resumes with `Last-Event-ID`. The shape is Studio Pipelines' `RunEvent`
+(`seq, runId, at, kind, source, data`).
+
+Tray keeps the newest 2000 events of each run in memory, and a run's events for 10 minutes after it ends; nothing is
+persisted. A reader that asks for dropped events is told how many. Sequence numbers keep increasing across a Tray
+restart, so a resumed reader never gets an older event, but events from before a restart are gone. Every stream ends
+with an `end` event: the worker's, or one Tray adds when the run ends another way (`lost` when its worker went offline
+and no attempts are left, `cancelled`, or a timeout). A job queued again after its worker was lost gets a `requeued`
+status, and its next attempt's events follow on the same stream.
 
 Workers on an older plugin (`capabilities` is empty in `GET /api/v1/workers`) are still called with
 `tray.carte.username`. Tray logs a warning when such a worker registers. If that setting is empty, their jobs are

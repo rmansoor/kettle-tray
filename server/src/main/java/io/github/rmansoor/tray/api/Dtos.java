@@ -221,7 +221,7 @@ public final class Dtos {
    */
   public record PushedEvent(
       @NotBlank @Pattern(regexp = "status|metrics|log|error|end") String kind,
-      @NotNull long at,
+      @NotNull @Min(0) Long at,
       Map<String, Object> source,
       @Size(max = 50) Map<String, Object> data) {}
 

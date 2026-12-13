@@ -38,7 +38,8 @@ public final class CarteSigner {
         Base64.getUrlEncoder().withoutPadding().encodeToString(n));
   }
 
-  static String sign(byte[] key, String method, String pathAndQuery, byte[] body, long t, String nonce) {
+  /** The header for a given time and nonce; also what {@code PushSignatures} recomputes to check a worker's push. */
+  public static String sign(byte[] key, String method, String pathAndQuery, byte[] body, long t, String nonce) {
     String payload = "v1\n" + method + "\n" + pathAndQuery + "\n" + t + "\n" + nonce + "\n"
         + HexFormat.of().formatHex(sha256(body == null ? new byte[0] : body));
     return "v1 t=" + t + ",n=" + nonce + ",s="

@@ -83,8 +83,6 @@ public class JobService {
         null, null);
     repo.insert(row);
     audit.info("job {} queued: {} {} '{}' by {}", row.jobId(), row.kind(), row.sourcePath(), row.name(), submittedBy);
-    // Register the submitter so the event endpoint can enforce access control (CWDI-209).
-    eventBuffer.register(row.jobId(), submittedBy);
     return toJob(repo.find(row.jobId()).orElseThrow());
   }
 
@@ -117,6 +115,7 @@ public class JobService {
           return cancel(requestedId, actor); // dispatched meanwhile: cancel it there
         }
         audit.info("job {} cancelled by {}", jobId, actor);
+        eventBuffer.finalise(jobId, "cancelled", why);
       }
       case DISPATCHED, RUNNING -> {
         Boolean ended = tx.execute(status -> {
@@ -129,6 +128,7 @@ public class JobService {
         if (!Boolean.TRUE.equals(ended)) {
           return cancel(requestedId, actor); // it moved meanwhile: look again
         }
+        eventBuffer.finalise(jobId, "cancelled", why);
         String problem = workers.find(j.workerId())
             .map(w -> carte.stop(w.workerId(), w.advertisedUrl(), j.kind(), repo.findCarteName(jobId), j.carteId()))
             .orElse("the worker is gone");

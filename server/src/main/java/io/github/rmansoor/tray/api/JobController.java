@@ -63,8 +63,11 @@ class JobController {
     return jobs.cancel(jobId, caller(auth));
   }
 
-  /** "admin" or "submitter": who queued or cancelled a job, for the record. */
-  private static String caller(Authentication auth) {
-    return TrayRoles.isAdmin(auth) ? "admin" : "submitter";
+  /**
+   * Who queued or cancelled a job: {@code admin}, {@code submitter} (the default submit token), or the name of a named
+   * submit token (CWDI-209). A job's submitter is the only non-admin who may read its live run events.
+   */
+  static String caller(Authentication auth) {
+    return TrayRoles.isAdmin(auth) ? "admin" : auth.getName();
   }
 }

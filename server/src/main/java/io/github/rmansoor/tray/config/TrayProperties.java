@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Size;
 import io.github.rmansoor.tray.registry.AddressRange;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.validation.annotation.Validated;
@@ -28,6 +29,10 @@ import org.springframework.validation.annotation.Validated;
  * @param runs how long Tray keeps the run history
  * @param carte the account Tray uses to call workers' Carte (basic auth), e.g. to dispatch jobs
  * @param dispatch how long a dispatched job may go unreported before Tray counts it lost
+ * @param submitters named submit tokens (CWDI-209), e.g. {@code tray.submitters.studio-pipelines=<token>}: each name is
+ *     recorded as the submitter of the jobs its token queues, and only that submitter (or an admin) may read their
+ *     live run events. They can do what the submit token can. The default {@code tray.submit-token} is the submitter
+ *     named {@code submitter}
  */
 @Validated
 @ConfigurationProperties("tray")
@@ -45,7 +50,13 @@ public record TrayProperties(
     @DefaultValue Placement placement,
     @DefaultValue Runs runs,
     @DefaultValue Carte carte,
-    @DefaultValue Dispatch dispatch) {
+    @DefaultValue Dispatch dispatch,
+    Map<String, String> submitters) {
+
+  /** A submitter's name, as recorded in a job's submittedBy (VARCHAR(32)). */
+  public static final java.util.regex.Pattern SUBMITTER_NAME = java.util.regex.Pattern.compile("^[a-z0-9][a-z0-9-]{0,31}$");
+  /** The name of the default submit token's holder; also the only other value submittedBy took before CWDI-209. */
+  public static final String DEFAULT_SUBMITTER = "submitter";
 
   /**
    * The two tokens must differ. With one shared value, every worker token would be checked as the admin token first
@@ -70,6 +81,37 @@ public record TrayProperties(
             "tray.submit-token must differ from tray.registration-token and tray.admin-token");
       }
     }
+    submitters = checkSubmitters(submitters, registrationToken, adminToken, submitToken);
+  }
+
+  /**
+   * Named submit tokens: a name of 1-32 lower-case letters, digits and dashes (not {@code admin} or {@code submitter},
+   * which mean the admin token and the default submit token), and a token of at least 16 characters that no other
+   * token uses. Fails at startup otherwise, rather than letting two callers share an identity.
+   */
+  private static Map<String, String> checkSubmitters(Map<String, String> submitters, String registrationToken,
+      String adminToken, String submitToken) {
+    if (submitters == null || submitters.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, String> out = new java.util.TreeMap<>();
+    java.util.Set<String> tokens = new java.util.HashSet<>(java.util.Arrays.asList(registrationToken, adminToken, submitToken));
+    for (Map.Entry<String, String> e : submitters.entrySet()) {
+      String name = e.getKey() == null ? "" : e.getKey().trim();
+      String token = e.getValue() == null ? "" : e.getValue().trim();
+      if (!SUBMITTER_NAME.matcher(name).matches() || name.equals("admin") || name.equals(DEFAULT_SUBMITTER)) {
+        throw new IllegalArgumentException("tray.submitters: '" + name + "' isn't a usable name; use 1-32 lower-case "
+            + "letters, digits and dashes, not admin or submitter");
+      }
+      if (token.length() < 16) {
+        throw new IllegalArgumentException("tray.submitters." + name + " must be at least 16 characters");
+      }
+      if (!tokens.add(token)) {
+        throw new IllegalArgumentException("tray.submitters." + name + " must differ from every other Tray token");
+      }
+      out.put(name, token);
+    }
+    return java.util.Collections.unmodifiableMap(out);
   }
 
   /**

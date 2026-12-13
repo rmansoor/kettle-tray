@@ -53,9 +53,12 @@ public class JobTracker {
         if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, why)) {
           jobs.recordAttempt(trayJobId, to.name(), true, ended, why);
           audit.info("job {} {} on {} ({})", trayJobId, to, workerId, carteId);
+          // Ends the run's event stream if the worker's own end event hasn't (CWDI-209). Only for a report that
+          // moved the job: a stale attempt's run must not end the current one's stream. Tray may hear the end in a
+          // heartbeat before the worker's last batch arrives; that batch is then dropped, and the stream still ends
+          // with the run's state.
+          eventBuffer.finalise(trayJobId, state.wire(), why);
         }
-        // Ensure the event stream is closed even when the worker never sent an end event (CWDI-209).
-        eventBuffer.finalise(trayJobId, state.wire());
       }
     }
   }
