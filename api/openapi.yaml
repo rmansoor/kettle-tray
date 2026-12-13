@@ -675,11 +675,13 @@ paths:
     post:
       tags: [legacy]
       operationId: legacyRegisterSlave
-      summary: Legacy one-shot XML registration from `<masters>` (phase 3)
+      summary: Legacy one-shot XML registration from `<masters>` (CWDI-180)
       description: |
-        Accepts the `SlaveServerDetection` XML that PDI 9.x and 10.0 send. The worker is
-        recorded with `legacy: true` and has no live statistics unless Tray is configured to
-        poll `/kettle/status/?xml=Y`.
+        Accepts the `SlaveServerDetection` XML that PDI 9.x and 10.0 send to each `<masters>` entry at start-up,
+        with that entry's user name and password as basic auth (`tray.legacy.username` / `tray.legacy.password`;
+        off, 404, until both are set). The worker id is derived from the address, e.g. `legacy-etl-box-8081`, and
+        the worker is recorded with `legacy: true`, no slots (no job is placed on it), no lease and no live
+        statistics. The Carte account inside the XML is never stored. DTDs and external entities are refused.
       security:
         - basicAuth: []
       requestBody:
@@ -693,8 +695,19 @@ paths:
           content:
             text/xml:
               schema: { type: string }
+        '400':
+          description: Not a usable `SlaveServerDetection`, or an address the worker address rules refuse.
+          content:
+            text/xml:
+              schema: { type: string }
         '401':
           description: Missing or wrong `<masters>` credentials.
+        '404':
+          description: The legacy intake is off.
+        '409':
+          description: The derived worker id belongs to a worker with the Tray plugin.
+        '413':
+          description: The body is over 64 KiB.
 
 components:
   securitySchemes:

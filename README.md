@@ -21,7 +21,9 @@ Phase 1 is in progress.
 
 - **Approval** (CWDI-179): with `tray.approval-required=true`, new workers wait in `PENDING` (no jobs, no slots counted) until an admin calls `POST /api/v1/workers/{id}/approve`; approval survives re-registration. An admin rejects a pending worker with `DELETE /api/v1/workers/{id}?force=true`.
 
-Not built yet: the legacy `/kettle/registerSlave/` intake (phase 3).
+- **Legacy intake** (CWDI-180): PDI 9.x and 10.0 Cartes whose `<masters>` entry points at Tray register through `POST /kettle/registerSlave/` with that entry's user name and password. They show as legacy workers (no slots, no live figures) and never get jobs. Off until `tray.legacy.username` and `tray.legacy.password` are set.
+
+Not built yet: status polling for legacy workers (CWDI-180, part 2).
 
 | Path | Contents |
 | --- | --- |
@@ -64,6 +66,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.workers.read-timeout` | `TRAY_WORKERS_READTIMEOUT` | 30s |
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
 | `tray.carte.username`, `tray.carte.password` | `TRAY_CARTE_USERNAME`, `TRAY_CARTE_PASSWORD` | empty. A shared Carte account, needed only for workers whose Tray plugin or Carte engine predates CWDI-217; leave it empty once every worker signs |
+| `tray.legacy.username`, `tray.legacy.password` | `TRAY_LEGACY_USERNAME`, `TRAY_LEGACY_PASSWORD` | empty: legacy intake off. The user name and password in the old Cartes' `<masters>` entry for Tray (CWDI-180) |
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 10: runs not updated for this many days are deleted |
