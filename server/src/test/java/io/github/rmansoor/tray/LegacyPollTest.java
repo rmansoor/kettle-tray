@@ -50,6 +50,7 @@ class LegacyPollTest extends ApiTestSupport {
 
   HttpServer carte;
   volatile int answer = 200;
+  volatile String page = STATUS;
   volatile String lastAuth;
   String id;
 
@@ -58,7 +59,7 @@ class LegacyPollTest extends ApiTestSupport {
     carte = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
     carte.createContext("/kettle/status", ex -> {
       lastAuth = ex.getRequestHeaders().getFirst("Authorization");
-      byte[] b = STATUS.getBytes(StandardCharsets.UTF_8);
+      byte[] b = page.getBytes(StandardCharsets.UTF_8);
       ex.sendResponseHeaders(answer, answer == 200 ? b.length : -1);
       if (answer == 200) {
         ex.getResponseBody().write(b);
@@ -128,6 +129,23 @@ class LegacyPollTest extends ApiTestSupport {
     adminGet("/api/v1/workers/{id}", id)
         .andExpect(jsonPath("$.state").value("ONLINE"))
         .andExpect(jsonPath("$.lastHeartbeatAt").isEmpty());
+  }
+
+  @Test
+  void aStatusWithoutMemoryFiguresStillCounts() throws Exception {
+    page = "<serverstatus><statusdesc>Online</statusdesc><cpu_cores>4</cpu_cores></serverstatus>";
+    assertThat(poller.pollAll()).isEqualTo(1);
+    adminGet("/api/v1/workers/{id}", id)
+        .andExpect(jsonPath("$.lastHeartbeatAt").value(T0.toString()))
+        .andExpect(jsonPath("$.cpuCores").value(4))
+        .andExpect(jsonPath("$.maxHeapBytes").doesNotExist());
+
+    // A known heap size isn't lost when a later status leaves it out.
+    page = STATUS;
+    poller.pollAll();
+    page = "<serverstatus/>";
+    assertThat(poller.pollAll()).isEqualTo(1);
+    adminGet("/api/v1/workers/{id}", id).andExpect(jsonPath("$.maxHeapBytes").value(4294967296L));
   }
 
   @Test
