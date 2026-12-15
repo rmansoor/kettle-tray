@@ -28,6 +28,8 @@ import org.springframework.test.context.TestPropertySource;
     "tray.legacy.username=cluster",
     "tray.legacy.password=legacy-pass-123",
     "tray.legacy.poll-interval=1h",
+    "tray.legacy.poll-allow-http=true",
+    "tray.workers.allowed-cidrs=127.0.0.0/8",
     "tray.carte.username=cluster",
     "tray.carte.password=cluster-pass"})
 class LegacyPollTest extends ApiTestSupport {

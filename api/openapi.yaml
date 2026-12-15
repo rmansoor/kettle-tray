@@ -684,7 +684,9 @@ paths:
         statistics. The Carte account inside the XML is never stored. DTDs and external entities are refused.
         With `tray.legacy.poll-interval` set, Tray polls each legacy worker's `/kettle/status/?xml=Y` with the
         `tray.carte.*` account; an answer counts as a heartbeat (lease, figures), and a silent worker goes STALE
-        and then OFFLINE.
+        and then OFFLINE. Polling stays off while `tray.workers.allowed-cidrs` is empty, and skips `http://`
+        workers unless `tray.legacy.poll-allow-http` is true, so that login isn't sent to an unknown host or in
+        the clear.
       security:
         - basicAuth: []
       requestBody:
