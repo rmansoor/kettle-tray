@@ -24,6 +24,9 @@ Phase 1 is in progress.
 - **Legacy intake** (CWDI-180): PDI 9.x and 10.0 Cartes whose `<masters>` entry points at Tray register through `POST /kettle/registerSlave/` with that entry's user name and password. They show as legacy workers (no slots, no live figures) and never get jobs. Off until `tray.legacy.username` and `tray.legacy.password` are set.
 
 - **Legacy status polling** (CWDI-180): with `tray.legacy.poll-interval` set (e.g. `30s`), Tray asks each legacy worker's Carte for `/kettle/status/?xml=Y` with the `tray.carte.*` account. An answer counts as a heartbeat and fills in its figures; a worker that stops answering goes STALE, then OFFLINE.
+  - **Worker ranges are required.** Legacy registration needs only the `tray.legacy.*` login, which every old Carte keeps in plain text, so anyone who reads one could register a host of their own and be sent the `tray.carte.*` login. Polling therefore stays off, with an error in the log, until `tray.workers.allowed-cidrs` is set. Keep the ranges narrow: any host inside them can still register and be polled.
+  - **https only by default.** The login isn't sent to `http://` workers, so they aren't polled, unless `tray.legacy.poll-allow-http=true`. Old Cartes without SSL need that setting; the login then travels unencrypted, so use it only on a network you trust.
+  - Redirects are never followed.
 
 | Path | Contents |
 | --- | --- |
@@ -67,7 +70,8 @@ Outside dev, Tray won't start without both tokens:
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
 | `tray.carte.username`, `tray.carte.password` | `TRAY_CARTE_USERNAME`, `TRAY_CARTE_PASSWORD` | empty. A shared Carte account, needed only for workers whose Tray plugin or Carte engine predates CWDI-217; leave it empty once every worker signs |
 | `tray.legacy.username`, `tray.legacy.password` | `TRAY_LEGACY_USERNAME`, `TRAY_LEGACY_PASSWORD` | empty: legacy intake off. The user name and password in the old Cartes' `<masters>` entry for Tray (CWDI-180) |
-| `tray.legacy.poll-interval` | `TRAY_LEGACY_POLL_INTERVAL` | unset: no polling. How often Tray polls legacy workers' status; needs `tray.carte.username` |
+| `tray.legacy.poll-interval` | `TRAY_LEGACY_POLL_INTERVAL` | unset: no polling. How often Tray polls legacy workers' status; needs `tray.carte.username`, and stays off while `tray.workers.allowed-cidrs` is empty |
+| `tray.legacy.poll-allow-http` | `TRAY_LEGACY_POLL_ALLOW_HTTP` | false: the `tray.carte.*` login is never sent to an `http://` legacy worker, so such workers aren't polled. `true` sends it unencrypted, with a warning at start-up |
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 10: runs not updated for this many days are deleted |
