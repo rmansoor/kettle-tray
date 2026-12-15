@@ -42,6 +42,8 @@ const map = {
   'heartbeat-ack.json': ref('HeartbeatAck'),
   'heartbeat-ack-drain.json': ref('HeartbeatAck'),
   'error-unknown-worker.json': ref('Error'),
+  'run-log.json': ref('RunLog'),
+  'error-run-log-unsupported.json': ref('Error'),
   'jobs.json': responseSchema('/jobs', 'get'),
   'job.json': ref('Job'),
   'job-submission.json': ref('JobSubmission'),

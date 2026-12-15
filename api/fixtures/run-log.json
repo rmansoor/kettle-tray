@@ -1,0 +1,7 @@
+{
+  "text": "2026/12/08 10:03:12 - load_dw - Start of job execution\n2026/12/08 10:03:12 - load_dw - Starting entry [stg_orders]\n2026/12/08 10:03:40 - Table input.0 - Finished processing (I=48210, O=0, R=0, W=48210, U=0, E=0)\n2026/12/08 10:03:41 - load_dw - Starting entry [fact_sales]\n",
+  "nextLine": 1842,
+  "truncated": false,
+  "more": false,
+  "running": true
+}
