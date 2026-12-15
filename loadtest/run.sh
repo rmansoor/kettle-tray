@@ -45,7 +45,8 @@ fi
 "$JAVA" -jar "$TRAY_JAR" --server.port="$TRAY_PORT" --spring.datasource.url="jdbc:h2:mem:loadtest;DB_CLOSE_DELAY=-1" \
   --tray.dev-mode=true --tray.registration-token="$REG_TOKEN" --tray.admin-token="$ADMIN_TOKEN" \
   --tray.submit-token="$SUBMIT_TOKEN" --tray.heartbeat-seconds="$HEARTBEAT" \
-  --tray.carte.username=cluster --tray.carte.password=cluster >"$WORK/tray.log" 2>&1 &
+  --tray.carte.username=cluster --tray.carte.password=cluster \
+  --tray.workers.allowed-cidrs=127.0.0.0/8 --tray.carte.allow-http=true >"$WORK/tray.log" 2>&1 &
 PIDS+=($!)
 until grep -q 'Started TrayServerApplication' "$WORK/tray.log"; do
   kill -0 "${PIDS[0]}" 2>/dev/null || { echo "Tray didn't start; see $WORK/tray.log" >&2; exit 1; }

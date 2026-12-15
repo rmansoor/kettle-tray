@@ -1,9 +1,9 @@
 package io.github.rmansoor.tray.jobs;
 
-import io.github.rmansoor.tray.config.TrayProperties;
 import io.github.rmansoor.tray.dial.WorkerDialer;
 import io.github.rmansoor.tray.dial.WorkerDialer.WorkerAddressRefused;
 import io.github.rmansoor.tray.dial.WorkerDialer.WorkerTarget;
+import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
@@ -11,12 +11,12 @@ import java.net.NoRouteToHostException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.HttpRequest;
 import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
@@ -55,46 +55,45 @@ public class CarteClient {
   public record Unknown(String message) implements Outcome {}
 
   private final WorkerDialer dialer;
-  private final TrayProperties.Carte account;
+  private final CarteLogin login;
   private final JsonMapper json;
   private final io.github.rmansoor.tray.registry.WorkerRepository workers;
   private final java.time.Clock clock;
 
-  public CarteClient(WorkerDialer dialer, TrayProperties props, JsonMapper json,
+  public CarteClient(WorkerDialer dialer, CarteLogin login, JsonMapper json,
       io.github.rmansoor.tray.registry.WorkerRepository workers, java.time.Clock clock) {
     this.dialer = dialer;
-    this.account = props.carte();
+    this.login = login;
     this.json = json;
     this.workers = workers;
     this.clock = clock;
   }
 
-  /** The stored hash of the worker's secret when Tray can sign calls to it (CWDI-217); otherwise null. */
-  private String signingHash(String workerId) {
-    boolean capable = workers.find(workerId)
-        .map(w -> w.can(io.github.rmansoor.tray.registry.RegistryService.SIGNED_DISPATCH)).orElse(false);
-    return capable ? workers.findSecretHash(workerId) : null;
-  }
+  /** How to authenticate to a worker: its secret's hash to sign with, or the shared login; or why neither works. */
+  private record Access(WorkerRow worker, String dialled, String signingHash, String problem) {}
 
-  /** Why Tray has no way to authenticate to this worker, or null when it has one. */
-  private String noCredentials(String signingHash) {
-    return signingHash == null && account.username().isBlank()
-        ? "Tray has no way to sign in to this worker: its Tray plugin is older than CWDI-217 and tray.carte.username "
-            + "is empty"
-        : null;
-  }
-
-  /**
-   * Signs the request with the worker secret when the worker can check it, and adds the shared Carte login when one
-   * is configured: a worker whose Carte engine predates CWDI-217 still puts basic auth in front of the Tray paths.
-   */
-  private void authorize(org.apache.hc.core5.http.HttpRequest request, String signingHash, String method,
-      String pathAndQuery, byte[] body) {
-    if (signingHash != null) {
-      request.setHeader(CarteSigner.HEADER,
-          CarteSigner.sign(signingHash, method, pathAndQuery, body, clock.instant().getEpochSecond()));
+  private Access access(String workerId, String advertisedUrl) {
+    WorkerRow w = workers.find(workerId).orElse(null);
+    if (w == null) {
+      return new Access(null, advertisedUrl, null, "Tray no longer knows this worker, so it can't sign in to it");
     }
-    authorize(request);
+    if (!CarteLogin.signs(w)) {
+      return new Access(w, advertisedUrl, null, login.problem(w, advertisedUrl));
+    }
+    // Never fall back to the login (CWDI-236): a worker that checks signatures has no use for it.
+    String hash = workers.findSecretHash(workerId);
+    return new Access(w, advertisedUrl, hash, hash == null ? "Tray has no secret for this worker to sign with until it registers again"
+        : null);
+  }
+
+  /** Signs the request for a worker that can check it (CWDI-217); any other gets the shared login, where allowed. */
+  private void authorize(HttpRequest request, Access access, String method, String pathAndQuery, byte[] body) {
+    if (access.signingHash() != null) {
+      request.setHeader(CarteSigner.HEADER,
+          CarteSigner.sign(access.signingHash(), method, pathAndQuery, body, clock.instant().getEpochSecond()));
+    } else {
+      login.addTo(request, access.worker(), access.dialled());
+    }
   }
 
   public Outcome start(String workerId, String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
@@ -118,21 +117,20 @@ public class CarteClient {
     body.put("parameters", parameters);
     body.put("variables", variables);
 
-    String hash = signingHash(workerId);
-    String missing = noCredentials(hash);
-    if (missing != null) {
-      return new Refused(missing);
+    Access access = access(workerId, advertisedUrl);
+    if (access.problem() != null) {
+      return new Refused(access.problem());
     }
     byte[] bytes = json.writeValueAsString(body).getBytes(StandardCharsets.UTF_8);
     HttpPost post = new HttpPost(target.resolve(PATH));
     post.setEntity(new org.apache.hc.core5.http.io.entity.ByteArrayEntity(bytes, ContentType.APPLICATION_JSON));
     post.setHeader("Accept", "application/json");
-    authorize(post, hash, "POST", PATH, bytes);
+    authorize(post, access, "POST", PATH, bytes);
     try {
       return dialer.execute(target, post, response -> {
         int status = response.getCode();
         String text = response.getEntity() == null ? "" : read(response.getEntity().getContent());
-        return classify(status, text);
+        return classify(status, text, access.signingHash() != null);
       });
     } catch (WorkerAddressRefused e) {
       return new Refused(e.getMessage());
@@ -152,13 +150,12 @@ public class CarteClient {
    * stopped; otherwise why not, for the job's record. Best effort: the caller ends the job either way.
    */
   public String stop(String workerId, String advertisedUrl, String kind, String carteName, String carteId) {
-    String hash = signingHash(workerId);
-    if (hash != null) {
-      return signedStop(advertisedUrl, hash, kind, carteId);
+    Access access = access(workerId, advertisedUrl);
+    if (access.problem() != null) {
+      return access.problem() + ", so it couldn't ask Carte to stop the run";
     }
-    String missing = noCredentials(null);
-    if (missing != null) {
-      return missing + ", so it couldn't ask Carte to stop the run";
+    if (access.signingHash() != null) {
+      return signedStop(advertisedUrl, access, kind, carteId);
     }
     if (carteId == null || carteName == null) {
       return "Tray doesn't know the run's Carte id and name, so it couldn't ask Carte to stop it";
@@ -170,7 +167,7 @@ public class CarteClient {
           + "&id=" + java.net.URLEncoder.encode(carteId, StandardCharsets.UTF_8);
       org.apache.hc.client5.http.classic.methods.HttpGet get =
           new org.apache.hc.client5.http.classic.methods.HttpGet(target.resolve(path));
-      authorize(get);
+      login.addTo(get, access.worker(), access.dialled());
       return dialer.execute(target, get, response -> {
         String text = response.getEntity() == null ? "" : read(response.getEntity().getContent());
         if (response.getCode() == 200 && text.contains("<result>OK</result>")) {
@@ -185,7 +182,7 @@ public class CarteClient {
     }
   }
 
-  private String signedStop(String advertisedUrl, String hash, String kind, String carteId) {
+  private String signedStop(String advertisedUrl, Access access, String kind, String carteId) {
     if (carteId == null) {
       return "Tray doesn't know the run's Carte id, so it couldn't ask the worker to stop it";
     }
@@ -195,7 +192,7 @@ public class CarteClient {
       HttpPost post = new HttpPost(target.resolve(STOP_PATH));
       post.setEntity(new org.apache.hc.core5.http.io.entity.ByteArrayEntity(bytes, ContentType.APPLICATION_JSON));
       post.setHeader("Accept", "application/json");
-      authorize(post, hash, "POST", STOP_PATH, bytes);
+      authorize(post, access, "POST", STOP_PATH, bytes);
       return dialer.execute(target, post, response -> {
         int code = response.getCode();
         if (code == 200) {
@@ -213,15 +210,7 @@ public class CarteClient {
     }
   }
 
-  private void authorize(org.apache.hc.core5.http.HttpRequest request) {
-    if (!account.username().isBlank()) {
-      String basic = Base64.getEncoder()
-          .encodeToString((account.username() + ":" + account.password()).getBytes(StandardCharsets.UTF_8));
-      request.setHeader("Authorization", "Basic " + basic);
-    }
-  }
-
-  Outcome classify(int status, String text) {
+  Outcome classify(int status, String text, boolean signed) {
     JsonNode answer = parse(text);
     String message = answer != null && answer.path("message").isString() ? answer.path("message").asString() : null;
     if (status == 200) {
@@ -235,7 +224,9 @@ public class CarteClient {
     }
     if (status == 401 || status == 403) {
       return new Refused("the worker refused Tray's credentials (HTTP " + status + ")"
-          + (message == null ? "; check tray.carte.username" : ": " + message));
+          + (message != null ? ": " + message : signed ? "; its Carte engine is older than CWDI-217 and asks for a Carte "
+              + "login, which Tray doesn't send to workers that check its signature. Upgrade the engine"
+              : "; check tray.carte.username"));
     }
     if (status == 404 && answer != null && "not_found".equals(answer.path("error").asString(null))) {
       return new Refused(message == null ? "not found on the worker" : message);

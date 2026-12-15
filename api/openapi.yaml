@@ -970,7 +970,8 @@ components:
       description: |
         What the worker's Tray plugin can do. `signed-dispatch` (CWDI-217): Tray signs its calls to the worker
         (`/kettle/trayRun/`, `/kettle/trayStop/`) with the worker secret in `X-Tray-Signature`, so it needs no Carte
-        login. A worker without it is called with the shared account in `tray.carte.username`. `run-log` (CWDI-230):
+        login and never gets one. A worker without it is called with the shared account in `tray.carte.username`,
+        where that is allowed; see `dispatchProblem`. `run-log` (CWDI-230):
         the worker serves its runs' logs to Tray (`/kettle/trayLog/`); it needs `signed-dispatch` too. Unknown values
         are ignored.
       items: { type: string, maxLength: 64 }
@@ -1002,6 +1003,13 @@ components:
             - $ref: '#/components/schemas/WorkerSnapshot'
             - type: 'null'
           description: Null for workers that haven't sent a heartbeat yet, and for legacy workers unless Tray polls their status (`tray.legacy.poll-interval`).
+        dispatchProblem:
+          type: string
+          description: |
+            Why Tray can't send this worker jobs although it is registered; absent when it can. The worker's Tray
+            plugin is older than CWDI-217, so Tray would need the shared Carte login, and `tray.carte.username` is
+            empty, `tray.workers.allowed-cidrs` is empty, or the address is `http://` and `tray.carte.allow-http` is
+            off. Never set for legacy workers, which get no jobs at all.
 
     WorkerEvent:
       type: object

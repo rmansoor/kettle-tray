@@ -69,7 +69,7 @@ public record TrayProperties(
     }
     placement = placement == null ? Placement.defaults() : placement;
     runs = runs == null ? new Runs(10, false, Runs.LOG_TIMEOUT) : runs;
-    carte = carte == null ? new Carte("", "") : carte;
+    carte = carte == null ? new Carte("", "", false) : carte;
     dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2)) : dispatch;
     submitToken = submitToken == null ? "" : submitToken.trim();
     if (!submitToken.isEmpty()) {
@@ -147,8 +147,12 @@ public record TrayProperties(
 
   /**
    * Carte's basic-auth account (the cluster user in Carte's pwd/kettle.pwd). Blank username: no Authorization header.
+   *
+   * @param allowHttp lets Tray send the account to plugin workers with an {@code http://} address, unencrypted
+   *     (CWDI-236); legacy polling has its own setting
    */
-  public record Carte(@DefaultValue("") String username, @DefaultValue("") String password) {
+  public record Carte(@DefaultValue("") String username, @DefaultValue("") String password,
+      @DefaultValue("false") boolean allowHttp) {
 
     public Carte {
       username = username == null ? "" : username;
@@ -157,7 +161,7 @@ public record TrayProperties(
 
     @Override
     public String toString() {
-      return "Carte[username=" + username + ", password=" + (password.isEmpty() ? "" : "****") + "]";
+      return "Carte[username=" + username + ", password=" + (password.isEmpty() ? "" : "****") + ", allowHttp=" + allowHttp + "]";
     }
   }
 
