@@ -9,6 +9,7 @@ import io.github.rmansoor.tray.api.Dtos.Slots;
 import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerEvent;
+import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.config.TrayProperties;
 import io.github.rmansoor.tray.metrics.MetricService;
@@ -202,6 +203,35 @@ public class RegistryService {
     }
     audit.info("register legacy worker={} name={} url={} state={}", workerId, name, advertisedUrl, state);
     return toWorker(row);
+  }
+
+  /**
+   * A legacy worker answered its status poll (CWDI-180): it counts as a heartbeat. The lease is renewed, the figures
+   * and OS updated, and a STALE or OFFLINE worker comes back to the state an admin wants (or PENDING, unapproved).
+   * Ignored for workers that are gone, deregistered or not legacy.
+   */
+  @Transactional
+  public void legacyStatus(String workerId, io.github.rmansoor.tray.legacy.CarteServerStatus s) {
+    WorkerRow w = repo.findForUpdate(workerId).orElse(null);
+    if (w == null || !w.legacy() || w.state() == WorkerState.DEREGISTERED) {
+      return;
+    }
+    Instant now = clock.instant();
+    WorkerState state = w.state();
+    if (state == WorkerState.STALE || state == WorkerState.OFFLINE) {
+      state = w.approved() ? w.desiredState() : WorkerState.PENDING;
+      repo.insertEvent(workerId, now, w.state(), state, "status poll answered", "poller");
+    }
+    long heapMax = Math.max(0, s.memoryTotal());
+    long heapUsed = s.memoryTotal() >= 0 && s.memoryFree() >= 0 ? Math.max(0, s.memoryTotal() - s.memoryFree()) : 0;
+    Metrics m = new Metrics(heapUsed, heapMax, s.cpuProcessNanos() >= 0 ? s.cpuProcessNanos() / 1_000_000 : null,
+        s.loadAverage() >= 0 ? s.loadAverage() : null, Math.max(0, s.threadCount()), Math.max(0, s.uptimeMs()), 0);
+    WorkerSnapshot snapshot = new WorkerSnapshot(now, m, s.running());
+    repo.update(new WorkerRow(
+        w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), s.os() != null ? s.os() : w.os(),
+        s.cpuCores() > 0 ? s.cpuCores() : w.cpuCores(), heapMax > 0 ? heapMax : w.maxHeap(), w.slots(), w.labelsJson(),
+        state, w.desiredState(), w.approved(), true, w.startedAt(), w.registeredAt(), now, now.plus(props.lease()),
+        w.lastSeq(), json.writeValueAsString(snapshot), w.capabilities()));
   }
 
   /** Clean deregistration by the worker itself, on shutdown or stopCarte. Repeating it is harmless. */

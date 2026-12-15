@@ -682,6 +682,9 @@ paths:
         off, 404, until both are set). The worker id is derived from the address, e.g. `legacy-etl-box-8081`, and
         the worker is recorded with `legacy: true`, no slots (no job is placed on it), no lease and no live
         statistics. The Carte account inside the XML is never stored. DTDs and external entities are refused.
+        With `tray.legacy.poll-interval` set, Tray polls each legacy worker's `/kettle/status/?xml=Y` with the
+        `tray.carte.*` account; an answer counts as a heartbeat (lease, figures), and a silent worker goes STALE
+        and then OFFLINE.
       security:
         - basicAuth: []
       requestBody:
@@ -936,7 +939,7 @@ components:
           oneOf:
             - $ref: '#/components/schemas/WorkerSnapshot'
             - type: 'null'
-          description: Null for legacy workers and for workers that haven't sent a heartbeat yet.
+          description: Null for workers that haven't sent a heartbeat yet, and for legacy workers unless Tray polls their status (`tray.legacy.poll-interval`).
 
     WorkerEvent:
       type: object
