@@ -13,6 +13,7 @@ import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.config.TrayProperties;
 import io.github.rmansoor.tray.metrics.MetricService;
+import io.github.rmansoor.tray.jobs.CarteLogin;
 import io.github.rmansoor.tray.jobs.JobRepository;
 import io.github.rmansoor.tray.jobs.JobState;
 import io.github.rmansoor.tray.runs.RunService;
@@ -41,6 +42,7 @@ import tools.jackson.databind.json.JsonMapper;
 public class RegistryService {
 
   private final MetricService metrics;
+  private final CarteLogin login;
 
   /** Audit trail of register, deregister and remove, with the actor. */
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
@@ -58,7 +60,8 @@ public class RegistryService {
 
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
-      JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics) {
+      JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login) {
+    this.login = login;
     this.metrics = metrics;
     this.jobs = jobs;
     this.runs = runs;
@@ -132,9 +135,13 @@ public class RegistryService {
     audit.info("register worker={} name={} url={} state={}{}", r.workerId(), r.name(), r.advertisedUrl(), state,
         storedHash == null ? (issuedSecret != null ? " secret=issued" : " secret=worker-chosen") : "");
     if (!row.can(SIGNED_DISPATCH)) {
-      audit.warn("worker={} can't check Tray's signature (its Tray plugin is older than CWDI-217): Tray will call it "
-          + "with the shared Carte account{}", r.workerId(),
-          props.carte().username().isBlank() ? ", but tray.carte.username is empty, so jobs can't be sent to it" : "");
+      String problem = login.problem(row);
+      if (problem == null) {
+        audit.warn("worker={} can't check Tray's signature (its Tray plugin is older than CWDI-217): Tray will call it "
+            + "with the shared Carte account", r.workerId());
+      } else {
+        audit.warn("worker={} can't be sent jobs. {}", r.workerId(), problem);
+      }
     }
     return new Lease(r.workerId(), state, props.leaseSeconds(), props.heartbeatSeconds(), issuedSecret);
   }
@@ -429,7 +436,9 @@ public class RegistryService {
         w.cpuCores(), w.maxHeap(), w.slots(), readLabels(w.labelsJson()), readCapabilities(w.capabilities()),
         w.startedAt(), w.registeredAt(),
         w.lastHeartbeatAt(), w.leaseExpiresAt(), props.heartbeatSeconds(),
-        w.state().isLive() ? readSnapshot(w.snapshotJson()) : null);
+        w.state().isLive() ? readSnapshot(w.snapshotJson()) : null,
+        // Legacy workers never get jobs, whatever the settings.
+        w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w));
   }
 
   private static Map<String, String> parseLabelFilters(Collection<String> filters) {

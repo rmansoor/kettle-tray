@@ -32,6 +32,8 @@ import org.springframework.test.context.TestPropertySource;
     "tray.dev-mode=true",
     "tray.carte.username=cluster",
     "tray.carte.password=cluster-pass",
+    "tray.carte.allow-http=true",
+    "tray.workers.allowed-cidrs=127.0.0.0/8",
     "tray.workers.read-timeout=1s"})
 class DispatchTest extends ApiTestSupport {
 

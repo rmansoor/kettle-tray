@@ -143,7 +143,7 @@ class LegacyPollerCredentialsTest {
         0, "{}", WorkerState.ONLINE, WorkerState.ONLINE, true, true, null, Instant.EPOCH, null, null, -1, null, null)));
     TrayProperties props = mock(TrayProperties.class);
     when(props.workers()).thenReturn(new TrayProperties.Workers(cidrs, Duration.ofSeconds(2), Duration.ofSeconds(2)));
-    when(props.carte()).thenReturn(new TrayProperties.Carte(username, PASSWORD));
+    when(props.carte()).thenReturn(new TrayProperties.Carte(username, PASSWORD, false));
     return new LegacyPoller(workers, registry, dialer, props,
         new LegacyProperties("cluster", "legacy-pass-123", Duration.ofHours(1), allowHttp));
   }

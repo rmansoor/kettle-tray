@@ -71,7 +71,8 @@ Outside dev, Tray won't start without both tokens:
 | `tray.workers.connect-timeout` | `TRAY_WORKERS_CONNECTTIMEOUT` | 5s |
 | `tray.workers.read-timeout` | `TRAY_WORKERS_READTIMEOUT` | 30s |
 | `tray.event-retention` | `TRAY_EVENT_RETENTION` | 90d |
-| `tray.carte.username`, `tray.carte.password` | `TRAY_CARTE_USERNAME`, `TRAY_CARTE_PASSWORD` | empty. A shared Carte account, needed only for workers whose Tray plugin or Carte engine predates CWDI-217; leave it empty once every worker signs |
+| `tray.carte.username`, `tray.carte.password` | `TRAY_CARTE_USERNAME`, `TRAY_CARTE_PASSWORD` | empty. A shared Carte account, only for workers whose Tray plugin predates CWDI-217. Tray sends it only when `tray.workers.allowed-cidrs` is set, and never to a worker that checks signatures. Leave it empty once every worker signs |
+| `tray.carte.allow-http` | `TRAY_CARTE_ALLOW_HTTP` | false: the `tray.carte.*` login is never sent to an `http://` worker, so one with an older plugin gets no jobs. `true` sends it unencrypted, with a warning at start-up. Legacy polling has its own setting |
 | `tray.legacy.username`, `tray.legacy.password` | `TRAY_LEGACY_USERNAME`, `TRAY_LEGACY_PASSWORD` | empty: legacy intake off. The user name and password in the old Cartes' `<masters>` entry for Tray (CWDI-180) |
 | `tray.legacy.poll-interval` | `TRAY_LEGACY_POLL_INTERVAL` | unset: no polling. How often Tray polls legacy workers' status; needs `tray.carte.username`, and stays off while `tray.workers.allowed-cidrs` is empty |
 | `tray.legacy.poll-allow-http` | `TRAY_LEGACY_POLL_ALLOW_HTTP` | false: the `tray.carte.*` login is never sent to an `http://` legacy worker, so such workers aren't polled. `true` sends it unencrypted, with a warning at start-up |
@@ -108,8 +109,8 @@ worker was passed over.
 
 Every `tray.dispatch.interval` (2 s) Tray sends queued jobs to their workers with `POST /kettle/trayRun`, which the
 Tray Carte plugin adds (CWDI-189). Parameter and variable values go in the request body, never in a URL. Tray
-connects only to the address it checked (CWDI-183) and signs in with `tray.carte.username` / `tray.carte.password`
-(Carte's cluster account). From then on the worker's heartbeat moves the job: `DISPATCHED → RUNNING → FINISHED` or
+connects only to the address it checked (CWDI-183) and signs the call with the worker's secret
+([CWDI-217](#signed-calls-to-workers-cwdi-217)). From then on the worker's heartbeat moves the job: `DISPATCHED → RUNNING → FINISHED` or
 `FAILED`. A worker that refuses the job or can't be reached is skipped for that job and the job goes back in the
 queue; when every worker that could run it has refused, it fails. A job Carte rejects as invalid (400) fails at once.
 If Carte doesn't answer in time, the job stays `DISPATCHED` and the next heartbeat says whether it started, so a job
@@ -212,7 +213,19 @@ with an `end` event: the worker's, or one Tray adds when the run ends another wa
 and no attempts are left, `cancelled`, or a timeout). A job queued again after its worker was lost gets a `requeued`
 status, and its next attempt's events follow on the same stream.
 
-Workers on an older plugin (`capabilities` is empty in `GET /api/v1/workers`) are still called with
-`tray.carte.username`. Tray logs a warning when such a worker registers. If that setting is empty, their jobs are
-refused with a message saying so. Keep the worker clocks in sync (NTP): the signature allows 60 s of drift.
+Workers on an older plugin (`capabilities` is empty in `GET /api/v1/workers`) need the shared `tray.carte.*` login
+instead. Registering a worker takes only the registration token, which every Carte holds, so Tray sends the login
+(CWDI-236):
+
+- never to a worker that checks signatures;
+- only when `tray.workers.allowed-cidrs` is set, and so only to addresses in those ranges;
+- only over https, unless `tray.carte.allow-http=true`.
+
+When a rule stops it, the worker stays registered but gets no jobs. The reason is in the log when it registers, in the
+worker's `dispatchProblem`, and in the error of any job it refused.
+
+**Upgrading Tray to CWDI-236:** a worker with an older plugin gets no jobs until the ranges are set, and over http also
+until `tray.carte.allow-http=true`. A worker with a newer plugin on a Carte engine from before CWDI-217 stops working,
+because that engine asks for a login Tray no longer sends; upgrade the engine. Upgrading the plugin and engine fixes
+every case. Keep the worker clocks in sync (NTP): the signature allows 60 s of drift.
 
