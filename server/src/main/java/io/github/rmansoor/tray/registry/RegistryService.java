@@ -127,6 +127,7 @@ public class RegistryService {
       repo.insertEvent(r.workerId(), now, null, state, "registered", "worker");
     } else {
       repo.update(row);
+      repo.setSelfDrained(r.workerId(), false); // it is back; an admin's drain is in desiredState and stays
       repo.insertEvent(r.workerId(), now, existing.state(), state, "re-registered", "worker");
     }
     if (!java.util.Objects.equals(newHash, storedHash)) {
@@ -165,7 +166,7 @@ public class RegistryService {
 
     WorkerState state = w.state();
     if (state == WorkerState.STALE) {
-      state = w.approved() ? w.desiredState() : WorkerState.PENDING;
+      state = w.approved() ? placeable(w) : WorkerState.PENDING;
       repo.insertEvent(workerId, now, WorkerState.STALE, state, "heartbeat resumed", "worker");
     }
     runs.record(workerId, hb.runs(), now);
@@ -298,7 +299,39 @@ public class RegistryService {
     return setDesired(workerId, WorkerState.DRAINING, "drained by admin", actor);
   }
 
-  /** Admin resume: the reverse of {@link #drain}; Tray places jobs on the worker again. */
+  /**
+   * The worker drains itself before it shuts down (CWDI-181), so it can finish its runs and get no new ones. It needs
+   * the worker's own secret, so it only works for the worker itself. This is kept apart from what an admin wants:
+   * registering again ends it, while an admin's drain stays. It never touches the approval: an unapproved worker stays
+   * PENDING, and is DRAINING, not ONLINE, if an admin approves it now. Repeating it changes nothing.
+   */
+  @Transactional
+  public Worker drainSelf(String workerId, String presentedSecret) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    checkSecret(workerId, presentedSecret);
+    if (!w.state().isLive()) {
+      throw ApiException.unknownWorker(workerId);
+    }
+    if (repo.isSelfDrained(workerId)) {
+      return toWorker(w);
+    }
+    repo.setSelfDrained(workerId, true);
+    WorkerState state = w.state() == WorkerState.ONLINE ? WorkerState.DRAINING : w.state();
+    repo.setStates(workerId, state, w.desiredState());
+    repo.insertEvent(workerId, clock.instant(), w.state(), state, "shutting down: drained itself", "worker");
+    audit.info("drain worker={} actor=worker", workerId);
+    return toWorker(repo.find(workerId).orElseThrow());
+  }
+
+  /** What an approved worker that is up should be: DRAINING if an admin or the worker itself drained it. */
+  private WorkerState placeable(WorkerRow w) {
+    return repo.isSelfDrained(w.workerId()) ? WorkerState.DRAINING : w.desiredState();
+  }
+
+  /**
+   * Admin resume: the reverse of {@link #drain}; Tray places jobs on the worker again. It can't undo a worker's own
+   * drain: that worker is shutting down. If an admin drained it too, that drain ends, for when it registers again.
+   */
   @Transactional
   public Worker resume(String workerId, String actor) {
     return setDesired(workerId, WorkerState.ONLINE, "resumed by admin", actor);
@@ -310,8 +343,13 @@ public class RegistryService {
       throw ApiException.invalidState("Only ONLINE, DRAINING or STALE workers can be drained or resumed; " + workerId
           + " is " + w.state() + (w.state() == WorkerState.PENDING ? " (approve it first)." : "."));
     }
+    boolean leaving = repo.isSelfDrained(workerId);
+    if (leaving && desired == WorkerState.ONLINE && w.desiredState() == WorkerState.ONLINE) {
+      throw ApiException.invalidState("Worker " + workerId + " is shutting down: it drained itself and takes jobs again "
+          + "when it registers again.");
+    }
     // A STALE worker keeps STALE until it beats again; the heartbeat then moves it to the desired state.
-    WorkerState state = w.state() == WorkerState.STALE ? WorkerState.STALE : desired;
+    WorkerState state = w.state() == WorkerState.STALE ? WorkerState.STALE : leaving ? WorkerState.DRAINING : desired;
     if (w.desiredState() == desired && w.state() == state) {
       return toWorker(w);
     }
@@ -332,7 +370,7 @@ public class RegistryService {
     if (w.approved()) {
       return toWorker(w);
     }
-    WorkerState state = w.state() == WorkerState.PENDING ? w.desiredState() : w.state();
+    WorkerState state = w.state() == WorkerState.PENDING ? placeable(w) : w.state();
     repo.approve(workerId, state);
     repo.insertEvent(workerId, clock.instant(), w.state(), state, "approved by admin", actor);
     audit.info("approve worker={} actor={}", workerId, actor);

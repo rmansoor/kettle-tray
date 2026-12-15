@@ -82,9 +82,13 @@ class RegistryController {
     return ResponseEntity.noContent().build();
   }
 
+  /** An admin drains any worker; a worker drains only itself, with its own secret, before it shuts down. */
   @PostMapping("/workers/{id}/drain")
-  Worker drain(@PathVariable String id) {
-    return registry.drain(id, "admin");
+  Worker drain(
+      @PathVariable String id,
+      @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret,
+      Authentication auth) {
+    return TrayRoles.isAdmin(auth) ? registry.drain(id, "admin") : registry.drainSelf(id, secret);
   }
 
   @PostMapping("/workers/{id}/approve")
