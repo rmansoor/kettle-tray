@@ -223,13 +223,14 @@ public class RegistryService {
       repo.insertEvent(workerId, now, w.state(), state, "status poll answered", "poller");
     }
     long heapMax = Math.max(0, s.memoryTotal());
+    Long maxHeap = heapMax > 0 ? Long.valueOf(heapMax) : w.maxHeap(); // stays null when neither is known
     long heapUsed = s.memoryTotal() >= 0 && s.memoryFree() >= 0 ? Math.max(0, s.memoryTotal() - s.memoryFree()) : 0;
     Metrics m = new Metrics(heapUsed, heapMax, s.cpuProcessNanos() >= 0 ? s.cpuProcessNanos() / 1_000_000 : null,
         s.loadAverage() >= 0 ? s.loadAverage() : null, Math.max(0, s.threadCount()), Math.max(0, s.uptimeMs()), 0);
     WorkerSnapshot snapshot = new WorkerSnapshot(now, m, s.running());
     repo.update(new WorkerRow(
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), s.os() != null ? s.os() : w.os(),
-        s.cpuCores() > 0 ? s.cpuCores() : w.cpuCores(), heapMax > 0 ? heapMax : w.maxHeap(), w.slots(), w.labelsJson(),
+        s.cpuCores() > 0 ? s.cpuCores() : w.cpuCores(), maxHeap, w.slots(), w.labelsJson(),
         state, w.desiredState(), w.approved(), true, w.startedAt(), w.registeredAt(), now, now.plus(props.lease()),
         w.lastSeq(), json.writeValueAsString(snapshot), w.capabilities()));
   }

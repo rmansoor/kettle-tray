@@ -31,6 +31,7 @@ import org.springframework.stereotype.Component;
  * old Carte's config, so a legacy worker's address can't be trusted with the {@code tray.carte.*} login by itself:
  * <ul>
  *   <li>polling doesn't start unless {@code tray.workers.allowed-cidrs} says where workers live;</li>
+ *   <li>a worker that still needs an admin's approval ({@code tray.approval-required}) isn't polled;</li>
  *   <li>the login isn't sent over {@code http://} unless {@code tray.legacy.poll-allow-http=true};</li>
  *   <li>the dialer never follows redirects, so a worker can't pass the login on.</li>
  * </ul>
@@ -82,13 +83,14 @@ public class LegacyPoller implements SchedulingConfigurer {
     }
   }
 
-  /** One pass over every legacy worker that hasn't deregistered; returns how many answered. */
+  /** One pass over every approved legacy worker that hasn't deregistered; returns how many answered. */
   public int pollAll() {
     if (!enabled) {
       return 0;
     }
-    List<WorkerRow> rows = workers.findByStates(List.of(WorkerState.PENDING, WorkerState.ONLINE,
-        WorkerState.DRAINING, WorkerState.STALE, WorkerState.OFFLINE)).stream().filter(WorkerRow::legacy).toList();
+    // An unapproved worker is PENDING, but can be STALE or OFFLINE too, so the approval decides, not the state.
+    List<WorkerRow> rows = workers.findByStates(List.of(WorkerState.ONLINE, WorkerState.DRAINING, WorkerState.STALE,
+        WorkerState.OFFLINE)).stream().filter(w -> w.legacy() && w.approved()).toList();
     int answered = 0;
     for (WorkerRow w : rows) {
       if (poll(w)) {
