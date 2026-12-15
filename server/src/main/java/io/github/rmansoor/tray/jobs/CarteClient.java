@@ -49,6 +49,12 @@ public class CarteClient {
   public record Refused(String message) implements Outcome {}
 
   /**
+   * The worker is shutting down and takes no new jobs (503 {@code shutting_down}, CWDI-181). Nothing is wrong with
+   * the job or the worker, so unlike {@link Refused} the worker may be given the job again once it is back.
+   */
+  public record ShuttingDown(String message) implements Outcome {}
+
+  /**
    * No answer in time after the request was sent: the worker may have started it. Tray keeps the job dispatched
    * and learns the truth from the worker's heartbeat, rather than risk running it twice.
    */
@@ -221,6 +227,9 @@ public class CarteClient {
     }
     if (status == 400) {
       return new Rejected("the worker refused the job as invalid: " + (message == null ? "HTTP 400" : message));
+    }
+    if (status == 503 && answer != null && "shutting_down".equals(answer.path("error").asString(null))) {
+      return new ShuttingDown("the worker is shutting down and takes no new jobs");
     }
     if (status == 401 || status == 403) {
       return new Refused("the worker refused Tray's credentials (HTTP " + status + ")"

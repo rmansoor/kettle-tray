@@ -476,7 +476,13 @@ public class RegistryService {
         w.lastHeartbeatAt(), w.leaseExpiresAt(), props.heartbeatSeconds(),
         w.state().isLive() ? readSnapshot(w.snapshotJson()) : null,
         // Legacy workers never get jobs, whatever the settings.
-        w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w));
+        w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w),
+        shuttingDown(w) ? true : null);
+  }
+
+  /** The worker drained itself and hasn't registered again; an ONLINE worker never has, so it costs no lookup. */
+  private boolean shuttingDown(WorkerRow w) {
+    return w.state().isLive() && w.state() != WorkerState.ONLINE && repo.isSelfDrained(w.workerId());
   }
 
   private static Map<String, String> parseLabelFilters(Collection<String> filters) {

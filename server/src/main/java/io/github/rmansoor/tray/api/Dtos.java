@@ -114,7 +114,8 @@ public final class Dtos {
       Instant leaseExpiresAt,
       int heartbeatSeconds,
       WorkerSnapshot snapshot,
-      @JsonInclude(JsonInclude.Include.NON_NULL) String dispatchProblem) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) String dispatchProblem,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean shuttingDown) {}
 
   public record WorkerEvent(Instant at, WorkerState fromState, WorkerState toState, String reason, String actor) {}
 

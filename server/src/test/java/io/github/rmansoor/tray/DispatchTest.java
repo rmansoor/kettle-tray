@@ -477,6 +477,43 @@ class DispatchTest extends ApiTestSupport {
     assertThat(job(id).get("attempts").asInt()).isEqualTo(1);
   }
 
+  // ---- CWDI-181: a worker that is shutting down.
+
+  @Test
+  void aWorkerThatIsShuttingDownDoesntCostTheJobAnAttemptAndGetsItOnceItIsBack() throws Exception {
+    StubCarte only = worker("w1", 0);
+    only.status = 503;
+    only.answer = "{\"error\":\"shutting_down\",\"message\":\"this worker is shutting down\"}";
+    String id = submit(null);
+
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("attempts").asInt()).isZero();
+    assertThat(j.get("error").asText()).contains("w1: the worker is shutting down");
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts[0].outcome").value("REFUSED"))
+        .andExpect(jsonPath("$.attempts[0].counted").value(false));
+
+    only.status = 200;
+    only.answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
+    assertThat(dispatcher.dispatchOnce()).as("the same worker, back").isEqualTo(1);
+    assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
+  }
+
+  @Test
+  void anotherWorkerTakesTheJobOfOneThatIsShuttingDown() throws Exception {
+    StubCarte leaving = worker("leaving", 0);
+    StubCarte other = worker("other", 3);
+    leaving.status = 503;
+    leaving.answer = "{\"error\":\"shutting_down\"}";
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    deregister("leaving").andExpect(status().isNoContent());
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(other.bodies).hasSize(1);
+    assertThat(job(id).get("workerId").asText()).isEqualTo("other");
+  }
+
   // ---- CWDI-217: workers whose plugin checks Tray's signature.
 
   /** A worker that advertises signed-dispatch, so Tray signs its calls with the worker's secret. */

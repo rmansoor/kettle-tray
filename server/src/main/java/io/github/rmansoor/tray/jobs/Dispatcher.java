@@ -123,14 +123,23 @@ public class Dispatcher {
       case Refused r -> {
         Set<String> more = new LinkedHashSet<>(excluded);
         more.add(worker.workerId());
-        String why = cap(worker.workerId() + ": " + r.message());
-        jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), cap(r.message()));
-        if (jobs.requeue(job.jobId(), worker.workerId(), json.writeValueAsString(List.copyOf(more)), why)) {
-          audit.info("job {} back in the queue: {}", job.jobId(), why);
-        }
+        backInTheQueue(job, worker.workerId(), more, r.message());
+        yield false;
+      }
+      case CarteClient.ShuttingDown s -> {
+        backInTheQueue(job, worker.workerId(), excluded, s.message()); // not excluded: it may take the job once back
         yield false;
       }
     };
+  }
+
+  /** The worker didn't start the job: the try doesn't count, and no {@code excluded} worker is asked again. */
+  private void backInTheQueue(JobRow job, String workerId, Set<String> excluded, String message) {
+    String why = cap(workerId + ": " + message);
+    jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), cap(message));
+    if (jobs.requeue(job.jobId(), workerId, json.writeValueAsString(List.copyOf(excluded)), why)) {
+      audit.info("job {} back in the queue: {}", job.jobId(), why);
+    }
   }
 
   /**
