@@ -16,7 +16,8 @@
       "tier": "heavy"
     },
     "capabilities": [
-      "signed-dispatch"
+      "signed-dispatch",
+      "run-log"
     ],
     "startedAt": "2026-12-07T12:05:00Z",
     "registeredAt": "2026-12-07T12:05:04Z",
@@ -63,7 +64,8 @@
       "tier": "heavy"
     },
     "capabilities": [
-      "signed-dispatch"
+      "signed-dispatch",
+      "run-log"
     ],
     "startedAt": "2026-12-07T03:05:00Z",
     "registeredAt": "2026-12-07T03:05:04Z",
@@ -218,7 +220,8 @@
       "tier": "gpu"
     },
     "capabilities": [
-      "signed-dispatch"
+      "signed-dispatch",
+      "run-log"
     ],
     "startedAt": "2026-12-08T06:05:00Z",
     "registeredAt": "2026-12-08T06:05:04Z",
@@ -253,7 +256,8 @@
       "tier": "heavy"
     },
     "capabilities": [
-      "signed-dispatch"
+      "signed-dispatch",
+      "run-log"
     ],
     "startedAt": "2026-12-08T08:05:00Z",
     "registeredAt": "2026-12-08T08:05:04Z",

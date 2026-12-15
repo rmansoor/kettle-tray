@@ -21,6 +21,8 @@ Phase 1 is in progress.
 
 - **Approval** (CWDI-179): with `tray.approval-required=true`, new workers wait in `PENDING` (no jobs, no slots counted) until an admin calls `POST /api/v1/workers/{id}/approve`; approval survives re-registration. An admin rejects a pending worker with `DELETE /api/v1/workers/{id}?force=true`.
 
+- **Run logs** (CWDI-230): `GET /api/v1/runs/{workerId}/{carteId}/log` fetches part of a run's log from its worker, for admins. See [Run logs](#run-logs-cwdi-230).
+
 - **Legacy intake** (CWDI-180): PDI 9.x and 10.0 Cartes whose `<masters>` entry points at Tray register through `POST /kettle/registerSlave/` with that entry's user name and password. They show as legacy workers (no slots, no live figures) and never get jobs. Off until `tray.legacy.username` and `tray.legacy.password` are set.
 
 - **Legacy status polling** (CWDI-180): with `tray.legacy.poll-interval` set (e.g. `30s`), Tray asks each legacy worker's Carte for `/kettle/status/?xml=Y` with the `tray.carte.*` account. An answer counts as a heartbeat and fills in its figures; a worker that stops answering goes STALE, then OFFLINE.
@@ -76,6 +78,8 @@ Outside dev, Tray won't start without both tokens:
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 10: runs not updated for this many days are deleted |
+| `tray.runs.log-allow-http` | `TRAY_RUNS_LOG_ALLOW_HTTP` | false: Tray fetches run logs only from `https://` workers. `true` allows `http://`, where logs travel unencrypted, with a warning at start-up; the worker must allow it too (`log_allow_http`) |
+| `tray.runs.log-timeout` | `TRAY_RUNS_LOG_TIMEOUT` | 4s: the most time a worker may take over one log request, up to its last byte. Keep it below `tray.timeoutMs` (5000) in Pentaho Server's `tray.properties`, or its proxy gives up before Tray can say why |
 | `tray.placement.slots-weight`, `load-weight`, `heap-weight` | `TRAY_PLACEMENT_SLOTSWEIGHT`, ... | 1, 0.5, 0.25 |
 
 ### Jobs (CWDI-186)
@@ -174,6 +178,24 @@ keeps only its SHA-256 hash, and the worker derives the same key from the secret
 its basic auth, and the plugin refuses any call that isn't signed, is signed for another worker, is more than 60 s
 off its clock, or was already used. So no Carte account is shared between workers, and one worker's secret opens
 only that worker.
+
+## Run logs (CWDI-230)
+
+`GET /api/v1/runs/{workerId}/{carteId}/log` returns the end of a run's log. Send the answer's `nextLine` as `fromLine`
+to continue. Tray asks the worker each time with a signed call to `/kettle/trayLog/`; it never sends the shared
+`tray.carte.*` login there.
+
+Logs can hold SQL, host names and passwords, so:
+
+- **Only the admin token** can read them, as with the run history. Submit tokens can't, not even for their own jobs.
+- **https only**, unless both Tray (`tray.runs.log-allow-http`) and the worker (`log_allow_http`) allow http.
+- **Nothing is kept.** Answers are `no-store`, and the text is never written to Tray's database or log. The audit log
+  records each read: worker, run and position.
+- **Limits:** 256 KiB of text and `tray.runs.log-timeout` per request.
+
+A 404 means the run is gone; Carte keeps finished runs and their logs only for a while. A 409 means this worker can't
+give the log now, and its `error` says why. The worker needs both the Tray plugin and a Carte engine from CWDI-230 or
+later: with a newer plugin on an older engine, Carte asks for its own login and the answer is `run_log_unavailable`.
 
 ## Live run events (CWDI-209)
 

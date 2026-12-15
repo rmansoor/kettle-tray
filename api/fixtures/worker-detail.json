@@ -15,7 +15,8 @@
     "tier": "heavy"
   },
   "capabilities": [
-    "signed-dispatch"
+    "signed-dispatch",
+    "run-log"
   ],
   "startedAt": "2026-12-07T12:05:00Z",
   "registeredAt": "2026-12-07T12:05:04Z",

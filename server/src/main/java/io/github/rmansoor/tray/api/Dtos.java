@@ -141,6 +141,18 @@ public final class Dtos {
       Instant endedAt,
       Long durationMs) {}
 
+  /**
+   * GET /runs/{workerId}/{carteId}/log: part of a run's log (contract: RunLog). {@code toString} leaves the text out,
+   * because Spring logs response bodies that way at DEBUG.
+   */
+  public record RunLog(String text, int nextLine, boolean truncated, boolean more, boolean running) {
+    @Override
+    public String toString() {
+      return "RunLog[text=<" + text.length() + " characters>, nextLine=" + nextLine + ", truncated=" + truncated
+          + ", more=" + more + ", running=" + running + "]";
+    }
+  }
+
   /** GET /runs: one page, newest first. */
   public record RunPage(List<TrayRun> runs, String nextCursor) {}
 

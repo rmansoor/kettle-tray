@@ -408,13 +408,15 @@ public class RegistryService {
 
   /** Tray signs its calls to a worker whose plugin can check the signature (CWDI-217). */
   public static final String SIGNED_DISPATCH = "signed-dispatch";
+  /** The worker serves its runs' logs through a signed call (CWDI-230). */
+  public static final String RUN_LOG = "run-log";
 
   /** Known capabilities only, in a stable order, comma-separated; null for none. */
   static String writeCapabilities(List<String> capabilities) {
     if (capabilities == null || !capabilities.contains(SIGNED_DISPATCH)) {
       return null;
     }
-    return SIGNED_DISPATCH;
+    return capabilities.contains(RUN_LOG) ? SIGNED_DISPATCH + "," + RUN_LOG : SIGNED_DISPATCH;
   }
 
   private static List<String> readCapabilities(String stored) {

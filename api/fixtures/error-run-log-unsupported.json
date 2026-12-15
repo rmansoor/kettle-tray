@@ -1,0 +1,4 @@
+{
+  "error": "run_log_unsupported",
+  "message": "This worker doesn't offer run logs to Tray: its Tray plugin is older than CWDI-230, or its address is http:// and log_allow_http isn't on there."
+}

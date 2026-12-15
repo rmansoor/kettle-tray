@@ -516,6 +516,65 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /runs/{workerId}/{carteId}/log:
+    get:
+      tags: [admin]
+      operationId: getRunLog
+      summary: Part of a run's log, fetched from its worker (CWDI-230)
+      description: |
+        Tray asks the worker for the log on every request, with a signed call, and stores nothing. Admin only, as the
+        run history is: a log can hold SQL, host names and passwords. Answers are never cached.
+
+        Start without `fromLine` for the end of the log, then send the last `nextLine` to continue. While `more` is
+        true, the next part is ready now; while `running` is true, more may come later.
+
+        The worker must advertise `run-log` and have an https address, unless `tray.runs.log-allow-http` is true.
+      parameters:
+        - name: workerId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/WorkerIdValue' }
+        - name: carteId
+          in: path
+          required: true
+          description: The run's Carte object id, from `GET /runs`.
+          schema: { type: string, maxLength: 128 }
+        - name: fromLine
+          in: query
+          description: The `nextLine` of the previous answer. 0, the default, starts at the end of the log.
+          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Part of the log.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunLog' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Tray doesn't know the run (`unknown_run`), or the worker no longer has it (`run_gone`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            The log can't be had from this worker now. `error` says why:
+
+            * `run_log_unsupported`: the worker doesn't advertise `run-log`.
+            * `run_log_http_refused`: the worker's address is `http://`, and Tray or the worker doesn't allow that.
+            * `run_log_unavailable`: the worker refused the call or gave an unusable answer. This includes a Carte
+              engine older than the worker's Tray plugin, which asks for a Carte login instead.
+            * `worker_unreachable`: no connection, or no complete answer within `tray.runs.log-timeout`.
+            * `invalid_state`: the worker isn't approved, or has deregistered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /jobs:
     post:
       tags: [jobs]
@@ -911,8 +970,9 @@ components:
       description: |
         What the worker's Tray plugin can do. `signed-dispatch` (CWDI-217): Tray signs its calls to the worker
         (`/kettle/trayRun/`, `/kettle/trayStop/`) with the worker secret in `X-Tray-Signature`, so it needs no Carte
-        login. A worker without it is called with the shared account in `tray.carte.username`. Unknown values are
-        ignored.
+        login. A worker without it is called with the shared account in `tray.carte.username`. `run-log` (CWDI-230):
+        the worker serves its runs' logs to Tray (`/kettle/trayLog/`); it needs `signed-dispatch` too. Unknown values
+        are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:
@@ -997,6 +1057,21 @@ components:
         startedAt: { type: [string, 'null'], format: date-time }
         endedAt: { type: [string, 'null'], format: date-time }
         durationMs: { type: [integer, 'null'], minimum: 0 }
+
+    RunLog:
+      type: object
+      additionalProperties: false
+      required: [text, nextLine, truncated, more, running]
+      properties:
+        text:
+          type: string
+          description: |
+            Log lines, each ending in a newline, at most 256 KiB as UTF-8. Only the run's own lines and those of its
+            steps and sub-jobs. Show it as plain text, never as HTML.
+        nextLine: { type: integer, minimum: 0, description: Send it as `fromLine` to continue. }
+        truncated: { type: boolean, description: 'Lines are missing from this answer, or may be: they left the worker''s log buffer or didn''t fit.' }
+        more: { type: boolean, description: The answer was full and the next part is ready now. }
+        running: { type: boolean, description: The run hasn't ended on the worker. }
 
     Environment:
       type: object
@@ -1182,7 +1257,7 @@ components:
         error:
           type: string
           description: Machine-readable code.
-          examples: [invalid_request, unauthorized, forbidden, unknown_worker, unknown_job, invalid_state, advertised_url_rejected, worker_secret_required, worker_secret_mismatch]
+          examples: [invalid_request, unauthorized, forbidden, unknown_worker, unknown_job, invalid_state, advertised_url_rejected, worker_secret_required, worker_secret_mismatch, unknown_run, run_gone, run_log_unsupported, run_log_http_refused, run_log_unavailable, worker_unreachable]
         message: { type: string }
 
     RunEvent:
