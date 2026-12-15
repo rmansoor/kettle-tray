@@ -221,10 +221,24 @@ paths:
     parameters:
       - $ref: '#/components/parameters/WorkerId'
     post:
-      tags: [admin]
+      tags: [admin, worker]
       operationId: drainWorker
       summary: Stop dispatching to a worker (phase 2)
-      description: 'The worker finishes its current runs. Its next heartbeat receives `desiredState: DRAINING`.'
+      description: |
+        The worker finishes its current runs and gets no new ones.
+
+        **By an admin:** any live, approved worker. Its next heartbeat receives `desiredState: DRAINING`, and it stays
+        drained when it registers again, until an admin resumes it.
+
+        **By the worker itself** (CWDI-181), before it shuts down: with the registration token and its own secret in
+        `X-Tray-Worker-Secret`. It becomes `DRAINING` while `desiredState`, which is what an admin wants, stays as it
+        is. This drain ends when the worker registers again. An admin's drain is never affected by it, nor is a missing
+        approval: an unapproved worker stays `PENDING`. A Tray from before CWDI-181 answers 403 `forbidden`.
+      security:
+        - adminToken: []
+        - registrationToken: []
+      parameters:
+        - $ref: '#/components/parameters/WorkerSecret'
       responses:
         '200':
           description: The worker after the change.
@@ -232,6 +246,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Worker' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
@@ -242,6 +257,9 @@ paths:
       tags: [admin]
       operationId: resumeWorker
       summary: Resume dispatching to a drained worker (phase 2)
+      description: |
+        Ends an admin's drain. A worker that drained itself is shutting down and stays `DRAINING` (409 `invalid_state`
+        when no admin drained it); it takes jobs again when it registers again.
       responses:
         '200':
           description: The worker after the change.

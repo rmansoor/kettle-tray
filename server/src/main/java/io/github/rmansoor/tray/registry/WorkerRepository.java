@@ -172,6 +172,16 @@ public class WorkerRepository {
         .update();
   }
 
+  /** True while the worker is shutting down and drained itself (CWDI-181); cleared when it registers again. */
+  public boolean isSelfDrained(String workerId) {
+    return jdbc.sql("SELECT COUNT(*) FROM tray_worker WHERE worker_id = ? AND self_drained = ?")
+        .params(workerId, true).query(Integer.class).single() > 0;
+  }
+
+  public void setSelfDrained(String workerId, boolean selfDrained) {
+    jdbc.sql("UPDATE tray_worker SET self_drained = ? WHERE worker_id = ?").params(selfDrained, workerId).update();
+  }
+
   public void delete(String workerId) {
     jdbc.sql("DELETE FROM tray_worker_event WHERE worker_id = ?").param(workerId).update();
     jdbc.sql("DELETE FROM tray_worker WHERE worker_id = ?").param(workerId).update();

@@ -18,6 +18,7 @@ Phase 1 is in progress.
 - **Metrics** (CWDI-176): each heartbeat adds to a 1-minute and a 1-hour bucket. `GET /api/v1/workers/{id}/metrics?from=&to=&step=1m|5m|1h` serves averages and peaks of load, heap, slots in use and threads. The step is coarsened for long ranges: `1m` up to 24 h, `5m` up to 7 days, and `1h` for anything reaching past the 7 days of minute data. Expired buckets are dropped every `tray.metrics.prune-interval` (1 h).
 
 - **Drain / resume** (CWDI-177): `POST /api/v1/workers/{id}/drain` stops new jobs going to a worker (it finishes what it runs; a STALE worker comes back DRAINING); `.../resume` undoes it. Both survive re-registration.
+  - **A worker can drain itself** (CWDI-181) before it shuts down, with its own secret, to finish its runs without getting new ones. That drain ends when it registers again; an admin's drain stays, and so does a missing approval. An admin can't resume a worker that is shutting down.
 
 - **Approval** (CWDI-179): with `tray.approval-required=true`, new workers wait in `PENDING` (no jobs, no slots counted) until an admin calls `POST /api/v1/workers/{id}/approve`; approval survives re-registration. An admin rejects a pending worker with `DELETE /api/v1/workers/{id}?force=true`.
 
@@ -155,7 +156,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 
 | Link | Auth |
 | --- | --- |
-| Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats and deregistering need it, so the shared token can't take over another worker. Tray keeps only a SHA-256 hash. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
+| Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats, draining itself and deregistering need it, so the shared token can't take over another worker. Tray keeps only a SHA-256 hash. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
 | Pentaho Server → Tray | Bearer admin service token from `tray.properties` |
 | Scheduler / pipeline → Tray | Bearer submit token: `tray.submit-token`, or a named one (`tray.submitters.<name>`). Submit, read and cancel jobs, and read the live run events of the jobs it submitted (any job's, for admins). Every holder of `tray.submit-token` is the one submitter `submitter`: give each caller its own named token to keep their runs' events apart |
 | Carte → Tray, run events (CWDI-209) | Bearer registration token, plus the worker's signature in `X-Tray-Signature` (the CWDI-217 scheme, signed by the worker this time): Tray checks it against the stored hash of the worker's secret, so the secret doesn't travel and a push can't be replayed or changed. Only the worker a job is dispatched to, for its current Carte run, may push its events |
