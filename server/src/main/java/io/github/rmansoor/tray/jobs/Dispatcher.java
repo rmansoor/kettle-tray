@@ -8,6 +8,7 @@ import io.github.rmansoor.tray.jobs.CarteClient.Unknown;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.jobs.placement.PlacementService;
+import io.github.rmansoor.tray.registry.RegistryService;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
@@ -44,11 +45,13 @@ public class Dispatcher {
   private final WorkerRepository workers;
   private final PlacementService placement;
   private final CarteClient carte;
+  private final RegistryService registry;
   private final Clock clock;
   private final JsonMapper json;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
-      Clock clock, JsonMapper json) {
+      RegistryService registry, Clock clock, JsonMapper json) {
+    this.registry = registry;
     this.jobs = jobs;
     this.workers = workers;
     this.placement = placement;
@@ -123,14 +126,28 @@ public class Dispatcher {
       case Refused r -> {
         Set<String> more = new LinkedHashSet<>(excluded);
         more.add(worker.workerId());
-        String why = cap(worker.workerId() + ": " + r.message());
-        jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), cap(r.message()));
-        if (jobs.requeue(job.jobId(), worker.workerId(), json.writeValueAsString(List.copyOf(more)), why)) {
-          audit.info("job {} back in the queue: {}", job.jobId(), why);
+        backInTheQueue(job, worker.workerId(), more, r.message());
+        yield false;
+      }
+      case CarteClient.ShuttingDown s -> {
+        try {
+          registry.refusedWhileShuttingDown(worker.workerId(), worker.registeredAt());
+        } catch (RuntimeException e) {
+          log.error("couldn't note that worker {} is shutting down", worker.workerId(), e); // the job still goes back
         }
+        backInTheQueue(job, worker.workerId(), excluded, s.message()); // not excluded: it may take the job once back
         yield false;
       }
     };
+  }
+
+  /** The worker didn't start the job: the try doesn't count, and no {@code excluded} worker is asked again. */
+  private void backInTheQueue(JobRow job, String workerId, Set<String> excluded, String message) {
+    String why = cap(workerId + ": " + message);
+    jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), cap(message));
+    if (jobs.requeue(job.jobId(), workerId, json.writeValueAsString(List.copyOf(excluded)), why)) {
+      audit.info("job {} back in the queue: {}", job.jobId(), why);
+    }
   }
 
   /**

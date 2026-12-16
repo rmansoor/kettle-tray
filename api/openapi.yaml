@@ -1028,6 +1028,11 @@ components:
             plugin is older than CWDI-217, so Tray would need the shared Carte login, and `tray.carte.username` is
             empty, `tray.workers.allowed-cidrs` is empty, or the address is `http://` and `tray.carte.allow-http` is
             off. Never set for legacy workers, which get no jobs at all.
+        shuttingDown:
+          type: boolean
+          description: |
+            True while the worker is shutting down: it drained itself (CWDI-181), or refused a job for that reason. An admin can't
+            resume it; it takes jobs again when it registers again. Absent otherwise.
 
     WorkerEvent:
       type: object

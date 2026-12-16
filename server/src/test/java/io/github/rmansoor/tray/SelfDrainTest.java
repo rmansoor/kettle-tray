@@ -108,6 +108,26 @@ class SelfDrainTest extends ApiTestSupport {
   }
 
   @Test
+  void theWorkerSaysItIsShuttingDownUntilItRegistersAgainOrIsGone() throws Exception {
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.shuttingDown").doesNotExist());
+    admin("drain", "w1").andExpect(status().isOk()).andExpect(jsonPath("$.shuttingDown").doesNotExist());
+
+    drainSelf("w1", secrets.get("w1")).andExpect(jsonPath("$.shuttingDown").value(true));
+    ResultActions r = adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.shuttingDown").value(true));
+    ContractValidator.assertMatches("WorkerDetail", body(r));
+    adminGet("/api/v1/workers").andExpect(jsonPath("$.workers[0].shuttingDown").value(true));
+    clock.advance(Duration.ofSeconds(45));
+    reaper.run();
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("STALE"))
+        .andExpect(jsonPath("$.shuttingDown").value(true));
+
+    deregister("w1").andExpect(status().isNoContent());
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.shuttingDown").doesNotExist());
+    register(registration("w1")).andExpect(status().isOk());
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.shuttingDown").doesNotExist());
+  }
+
+  @Test
   void missedHeartbeatsDontUndoIt() throws Exception {
     beat("w1", heartbeat(1, 1)).andExpect(status().isOk());
     drainSelf("w1", secrets.get("w1")).andExpect(status().isOk());

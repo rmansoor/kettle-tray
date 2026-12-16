@@ -18,7 +18,7 @@ Phase 1 is in progress.
 - **Metrics** (CWDI-176): each heartbeat adds to a 1-minute and a 1-hour bucket. `GET /api/v1/workers/{id}/metrics?from=&to=&step=1m|5m|1h` serves averages and peaks of load, heap, slots in use and threads. The step is coarsened for long ranges: `1m` up to 24 h, `5m` up to 7 days, and `1h` for anything reaching past the 7 days of minute data. Expired buckets are dropped every `tray.metrics.prune-interval` (1 h).
 
 - **Drain / resume** (CWDI-177): `POST /api/v1/workers/{id}/drain` stops new jobs going to a worker (it finishes what it runs; a STALE worker comes back DRAINING); `.../resume` undoes it. Both survive re-registration.
-  - **A worker can drain itself** (CWDI-181) before it shuts down, with its own secret, to finish its runs without getting new ones. That drain ends when it registers again; an admin's drain stays, and so does a missing approval. An admin can't resume a worker that is shutting down.
+  - **A worker can drain itself** (CWDI-181) before it shuts down, with its own secret, to finish its runs without getting new ones. That drain ends when it registers again; an admin's drain stays, and so does a missing approval. An admin can't resume a worker that is shutting down; the API marks it with `shuttingDown: true`.
 
 - **Approval** (CWDI-179): with `tray.approval-required=true`, new workers wait in `PENDING` (no jobs, no slots counted) until an admin calls `POST /api/v1/workers/{id}/approve`; approval survives re-registration. An admin rejects a pending worker with `DELETE /api/v1/workers/{id}?force=true`.
 
@@ -113,7 +113,8 @@ Tray Carte plugin adds (CWDI-189). Parameter and variable values go in the reque
 connects only to the address it checked (CWDI-183) and signs the call with the worker's secret
 ([CWDI-217](#signed-calls-to-workers-cwdi-217)). From then on the worker's heartbeat moves the job: `DISPATCHED → RUNNING → FINISHED` or
 `FAILED`. A worker that refuses the job or can't be reached is skipped for that job and the job goes back in the
-queue; when every worker that could run it has refused, it fails. A job Carte rejects as invalid (400) fails at once.
+queue; when every worker that could run it has refused, it fails. A worker that answers that it is
+shutting down isn't skipped for good: Tray marks it as drained, and it can get the job once it registers again. A job Carte rejects as invalid (400) fails at once.
 If Carte doesn't answer in time, the job stays `DISPATCHED` and the next heartbeat says whether it started, so a job
 never runs twice.
 

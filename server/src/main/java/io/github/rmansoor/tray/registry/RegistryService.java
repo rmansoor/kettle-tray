@@ -315,12 +315,33 @@ public class RegistryService {
     if (repo.isSelfDrained(workerId)) {
       return toWorker(w);
     }
-    repo.setSelfDrained(workerId, true);
-    WorkerState state = w.state() == WorkerState.ONLINE ? WorkerState.DRAINING : w.state();
-    repo.setStates(workerId, state, w.desiredState());
-    repo.insertEvent(workerId, clock.instant(), w.state(), state, "shutting down: drained itself", "worker");
+    markShuttingDown(w, "shutting down: drained itself", "worker");
     audit.info("drain worker={} actor=worker", workerId);
     return toWorker(repo.find(workerId).orElseThrow());
+  }
+
+  /**
+   * The worker refused a job because it is shutting down, so its own drain may not have reached Tray: treat it as if it
+   * had ({@link #drainSelf}), or placement would keep choosing it. Registering again ends this too.
+   *
+   * @param registeredAt the worker's registration when the job was sent; if it has registered since, the answer is
+   *     about its earlier life and nothing changes
+   */
+  @Transactional
+  public void refusedWhileShuttingDown(String workerId, Instant registeredAt) {
+    WorkerRow w = repo.findForUpdate(workerId).orElse(null);
+    if (w == null || !w.state().isLive() || !w.registeredAt().equals(registeredAt) || repo.isSelfDrained(workerId)) {
+      return;
+    }
+    markShuttingDown(w, "shutting down: it refused a job, so Tray drained it", "tray");
+    audit.info("drain worker={} actor=tray: inferred, it refused a job because it is shutting down", workerId);
+  }
+
+  private void markShuttingDown(WorkerRow w, String reason, String actor) {
+    repo.setSelfDrained(w.workerId(), true);
+    WorkerState state = w.state() == WorkerState.ONLINE ? WorkerState.DRAINING : w.state();
+    repo.setStates(w.workerId(), state, w.desiredState());
+    repo.insertEvent(w.workerId(), clock.instant(), w.state(), state, reason, actor);
   }
 
   /** What an approved worker that is up should be: DRAINING if an admin or the worker itself drained it. */
@@ -476,7 +497,13 @@ public class RegistryService {
         w.lastHeartbeatAt(), w.leaseExpiresAt(), props.heartbeatSeconds(),
         w.state().isLive() ? readSnapshot(w.snapshotJson()) : null,
         // Legacy workers never get jobs, whatever the settings.
-        w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w));
+        w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w),
+        shuttingDown(w) ? true : null);
+  }
+
+  /** The worker drained itself and hasn't registered again; an ONLINE worker never has, so it costs no lookup. */
+  private boolean shuttingDown(WorkerRow w) {
+    return w.state().isLive() && w.state() != WorkerState.ONLINE && repo.isSelfDrained(w.workerId());
   }
 
   private static Map<String, String> parseLabelFilters(Collection<String> filters) {
