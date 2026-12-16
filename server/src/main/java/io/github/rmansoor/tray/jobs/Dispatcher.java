@@ -8,6 +8,7 @@ import io.github.rmansoor.tray.jobs.CarteClient.Unknown;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.jobs.placement.PlacementService;
+import io.github.rmansoor.tray.registry.RegistryService;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
@@ -44,11 +45,13 @@ public class Dispatcher {
   private final WorkerRepository workers;
   private final PlacementService placement;
   private final CarteClient carte;
+  private final RegistryService registry;
   private final Clock clock;
   private final JsonMapper json;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
-      Clock clock, JsonMapper json) {
+      RegistryService registry, Clock clock, JsonMapper json) {
+    this.registry = registry;
     this.jobs = jobs;
     this.workers = workers;
     this.placement = placement;
@@ -127,6 +130,11 @@ public class Dispatcher {
         yield false;
       }
       case CarteClient.ShuttingDown s -> {
+        try {
+          registry.refusedWhileShuttingDown(worker.workerId(), worker.registeredAt());
+        } catch (RuntimeException e) {
+          log.error("couldn't note that worker {} is shutting down", worker.workerId(), e); // the job still goes back
+        }
         backInTheQueue(job, worker.workerId(), excluded, s.message()); // not excluded: it may take the job once back
         yield false;
       }

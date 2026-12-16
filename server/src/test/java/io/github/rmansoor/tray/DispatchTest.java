@@ -56,6 +56,9 @@ class DispatchTest extends ApiTestSupport {
     volatile int status = 200;
     volatile String answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
     volatile long delayMs;
+    /** Runs after a trayRun call arrived and before it is answered; {@link #failure} keeps what it threw. */
+    volatile org.junit.jupiter.api.function.Executable whileAnswering;
+    volatile Throwable failure;
 
     StubCarte() throws IOException {
       server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -69,6 +72,13 @@ class DispatchTest extends ApiTestSupport {
           Thread.sleep(delayMs);
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
+        }
+        if (whileAnswering != null) {
+          try {
+            whileAnswering.execute();
+          } catch (Throwable e) {
+            failure = e;
+          }
         }
         byte[] b = answer.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().add("Content-Type", "application/json");
@@ -477,41 +487,80 @@ class DispatchTest extends ApiTestSupport {
     assertThat(job(id).get("attempts").asInt()).isEqualTo(1);
   }
 
-  // ---- CWDI-181: a worker that is shutting down.
+  // ---- CWDI-181: a worker that refuses a job because it is shutting down. Its own drain never reached Tray here.
+
+  private static void shuttingDown(StubCarte c) {
+    c.status = 503;
+    c.answer = "{\"error\":\"shutting_down\",\"message\":\"this worker is shutting down\"}";
+  }
+
+  private static void up(StubCarte c) {
+    c.status = 200;
+    c.answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
+  }
 
   @Test
-  void aWorkerThatIsShuttingDownDoesntCostTheJobAnAttemptAndGetsItOnceItIsBack() throws Exception {
-    StubCarte only = worker("w1", 0);
-    only.status = 503;
-    only.answer = "{\"error\":\"shutting_down\",\"message\":\"this worker is shutting down\"}";
+  void theNextPassSendsTheJobToAnotherWorkerAndTheOneLeavingIsMarked() throws Exception {
+    StubCarte leaving = worker("leaving", 0);
+    StubCarte other = worker("other", 3);
+    shuttingDown(leaving);
     String id = submit(null);
 
     assertThat(dispatcher.dispatchOnce()).isZero();
+    var w = adminGet("/api/v1/workers/{id}", "leaving").andExpect(jsonPath("$.state").value("DRAINING"))
+        .andExpect(jsonPath("$.shuttingDown").value(true))
+        .andExpect(jsonPath("$.events[0].reason").value("shutting down: it refused a job, so Tray drained it"))
+        .andExpect(jsonPath("$.events[0].actor").value("tray"));
+    ContractValidator.assertMatches("WorkerDetail", body(w));
+
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(leaving.bodies).as("asked once").hasSize(1);
+    assertThat(other.bodies).hasSize(1);
+    assertThat(job(id).get("workerId").asText()).isEqualTo("other");
+  }
+
+  @Test
+  void withOnlyThatWorkerTheJobWaitsAndRunsOnceItRegistersAgain() throws Exception {
+    StubCarte only = worker("w1", 0);
+    shuttingDown(only);
+    String id = submit(null);
+    for (int pass = 0; pass < 3; pass++) {
+      assertThat(dispatcher.dispatchOnce()).isZero();
+    }
+    assertThat(only.bodies).as("asked once").hasSize(1);
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("QUEUED");
     assertThat(j.get("attempts").asInt()).isZero();
-    assertThat(j.get("error").asText()).contains("w1: the worker is shutting down");
-    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts[0].outcome").value("REFUSED"))
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(1))
+        .andExpect(jsonPath("$.attempts[0].outcome").value("REFUSED"))
         .andExpect(jsonPath("$.attempts[0].counted").value(false));
 
-    only.status = 200;
-    only.answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
-    assertThat(dispatcher.dispatchOnce()).as("the same worker, back").isEqualTo(1);
+    up(only);
+    register(registration("w1", "w1", only.url(), "{\"region\":\"eu\"}")).andExpect(status().isOk())
+        .andExpect(jsonPath("$.workerState").value("ONLINE"));
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
     assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
   }
 
   @Test
-  void anotherWorkerTakesTheJobOfOneThatIsShuttingDown() throws Exception {
-    StubCarte leaving = worker("leaving", 0);
-    StubCarte other = worker("other", 3);
-    leaving.status = 503;
-    leaving.answer = "{\"error\":\"shutting_down\"}";
+  void aWorkerThatRegisteredAgainBeforeItsAnswerArrivedStaysOnline() throws Exception {
+    StubCarte w = worker("w1", 0);
+    shuttingDown(w);
+    w.whileAnswering = () -> {
+      clock.advance(Duration.ofSeconds(1));
+      register(registration("w1", "w1", w.url(), "{\"region\":\"eu\"}")).andExpect(status().isOk());
+    };
     String id = submit(null);
     assertThat(dispatcher.dispatchOnce()).isZero();
-    deregister("leaving").andExpect(status().isNoContent());
+    assertThat(w.failure).isNull();
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("ONLINE"))
+        .andExpect(jsonPath("$.shuttingDown").doesNotExist())
+        .andExpect(jsonPath("$.events[0].reason").value("re-registered"));
+
+    w.whileAnswering = null;
+    up(w);
     assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
-    assertThat(other.bodies).hasSize(1);
-    assertThat(job(id).get("workerId").asText()).isEqualTo("other");
+    assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
   }
 
   // ---- CWDI-217: workers whose plugin checks Tray's signature.

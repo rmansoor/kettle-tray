@@ -114,7 +114,7 @@ connects only to the address it checked (CWDI-183) and signs the call with the w
 ([CWDI-217](#signed-calls-to-workers-cwdi-217)). From then on the worker's heartbeat moves the job: `DISPATCHED → RUNNING → FINISHED` or
 `FAILED`. A worker that refuses the job or can't be reached is skipped for that job and the job goes back in the
 queue; when every worker that could run it has refused, it fails. A worker that answers that it is
-shutting down isn't skipped for good: it can get the job once it is back. A job Carte rejects as invalid (400) fails at once.
+shutting down isn't skipped for good: Tray marks it as drained, and it can get the job once it registers again. A job Carte rejects as invalid (400) fails at once.
 If Carte doesn't answer in time, the job stays `DISPATCHED` and the next heartbeat says whether it started, so a job
 never runs twice.
 

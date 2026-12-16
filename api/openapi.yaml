@@ -1031,7 +1031,7 @@ components:
         shuttingDown:
           type: boolean
           description: |
-            True while the worker is shutting down: it drained itself (CWDI-181) and finishes its runs. An admin can't
+            True while the worker is shutting down: it drained itself (CWDI-181), or refused a job for that reason. An admin can't
             resume it; it takes jobs again when it registers again. Absent otherwise.
 
     WorkerEvent:
