@@ -478,7 +478,9 @@ public class RegistryService {
   public static final String RUN_LOG = "run-log";
   /** The worker serves its runs' steps, entries and layout through a signed call (CWDI-247). */
   public static final String RUN_DETAILS = "run-details";
-  private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS);
+  /** The worker stops, pauses and resumes a run through a signed call, and says how the run is then (CWDI-247). */
+  public static final String RUN_CONTROL = "run-control";
+  private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS, RUN_CONTROL);
 
   /** Known capabilities only, in a stable order, comma-separated; null for none. */
   static String writeCapabilities(List<String> capabilities) {

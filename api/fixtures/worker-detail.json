@@ -17,7 +17,8 @@
   "capabilities": [
     "signed-dispatch",
     "run-log",
-    "run-details"
+    "run-details",
+    "run-control"
   ],
   "startedAt": "2026-12-07T12:05:00Z",
   "registeredAt": "2026-12-07T12:05:04Z",

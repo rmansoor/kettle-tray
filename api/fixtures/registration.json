@@ -16,6 +16,7 @@
   "capabilities": [
     "signed-dispatch",
     "run-log",
-    "run-details"
+    "run-details",
+    "run-control"
   ]
 }

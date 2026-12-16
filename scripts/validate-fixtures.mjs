@@ -43,6 +43,7 @@ const map = {
   'heartbeat-ack-drain.json': ref('HeartbeatAck'),
   'error-unknown-worker.json': ref('Error'),
   'run-log.json': ref('RunLog'),
+  'run-control.json': ref('RunControl'),
   'run-details-job.json': ref('RunDetails'),
   'run-details-trans.json': ref('RunDetails'),
   'error-run-log-unsupported.json': ref('Error'),
