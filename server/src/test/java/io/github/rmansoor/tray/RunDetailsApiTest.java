@@ -146,17 +146,22 @@ class RunDetailsApiTest extends ApiTestSupport {
 
   @Test
   void theAuditHasOneLineForARunThatIsPolled(CapturedOutput out) throws Exception {
+    // A worker of its own: the other tests' reads of w1 count too.
+    register(registration("w7", "w7", carte.url(), "{}")
+        .replace("\"startedAt\":", "\"capabilities\":" + ALL + ",\"startedAt\":")).andExpect(status().isOk());
+    beat("w7", heartbeat(1, 1)).andExpect(status().isOk());
+    String line = "run details read worker=w7 run=b2c1 actor=admin";
     carte.status = 404;
     carte.answer = "{\"error\":\"not_found\"}";
-    details().andExpect(status().isNotFound());
-    assertThat(out).as("nothing was read").doesNotContain("run details read worker=w1");
+    adminGet(DETAILS, "w7", "b2c1").andExpect(status().isNotFound());
+    assertThat(out).as("nothing was read").doesNotContain(line);
     carte.status = 200;
     carte.answer = fixture("run-details-job");
-    details().andExpect(status().isOk());
-    details().andExpect(status().isOk());
     // What the caller sends doesn't matter, neither to get a line nor to avoid one.
-    adminGet(DETAILS + "?layoutId=kq3VtE0m9bN2xYwA&path=0:stg_orders", "w1", "b2c1").andExpect(status().isOk());
-    assertThat(out.getOut().split("run details read worker=w1 run=b2c1 actor=admin", -1)).hasSize(2);
+    for (String query : List.of("", "", "?layoutId=kq3VtE0m9bN2xYwA", "?path=0:a")) {
+      adminGet(DETAILS + query, "w7", "b2c1").andExpect(status().isOk());
+    }
+    assertThat(out.getOut().split(line, -1)).hasSize(2);
     assertThat(out).as("names and notes stay out of the log").doesNotContain("stg_orders").doesNotContain("Every night");
   }
 
