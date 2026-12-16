@@ -593,6 +593,70 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /runs/{workerId}/{carteId}/details:
+    get:
+      tags: [admin]
+      operationId: getRunDetails
+      summary: A run's steps or entries with their figures, and its layout, fetched from its worker (CWDI-247)
+      description: |
+        Tray asks the worker on every request, with a signed call, and stores nothing. Admin only, as the run history is.
+        Answers are never cached. Names and notes come as they were typed, with `${VARIABLES}` left as they are; settings,
+        SQL, connections and variables are never part of the answer.
+
+        `path` opens the transformation or job that an entry of a job ran: one value for each level, outermost first. The
+        answer is about the entry's latest execution and says which one that is.
+
+        Send the last `layoutId` while polling: the layout is left out as long as it is the same.
+
+        The worker must advertise `run-details` and have an https address, unless `tray.runs.log-allow-http` is true.
+      parameters:
+        - name: workerId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/WorkerIdValue' }
+        - name: carteId
+          in: path
+          required: true
+          description: The run's Carte object id, from `GET /runs`.
+          schema: { type: string, maxLength: 128 }
+        - name: path
+          in: query
+          description: The entry's copy number, a colon and its name, such as `0:Load`. Only for a job.
+          style: form
+          explode: true
+          schema: { type: array, maxItems: 20, items: { type: string, pattern: '^\d{1,6}:', maxLength: 207 } }
+        - name: layoutId
+          in: query
+          description: The `layoutId` of the layout the caller already has.
+          schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$' }
+      responses:
+        '200':
+          description: The details now.
+          headers:
+            Cache-Control:
+              description: Always `no-store`.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunDetails' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: |
+            Tray doesn't know the run (`unknown_run`), the worker no longer has it (`run_gone`), or the entry hasn't run,
+            ran elsewhere or its figures are gone (`no_such_sub_run`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            The details can't be had from this worker now. `error` says why, as for the log: `run_details_unsupported`,
+            `run_details_http_refused`, `run_details_unavailable`, `worker_unreachable` or `invalid_state`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /jobs:
     post:
       tags: [jobs]
@@ -990,8 +1054,9 @@ components:
         (`/kettle/trayRun/`, `/kettle/trayStop/`) with the worker secret in `X-Tray-Signature`, so it needs no Carte
         login and never gets one. A worker without it is called with the shared account in `tray.carte.username`,
         where that is allowed; see `dispatchProblem`. `run-log` (CWDI-230):
-        the worker serves its runs' logs to Tray (`/kettle/trayLog/`); it needs `signed-dispatch` too. Unknown values
-        are ignored.
+        the worker serves its runs' logs to Tray (`/kettle/trayLog/`); it needs `signed-dispatch` too. `run-details`
+        (CWDI-247): the same for its runs' steps, entries and layout (`/kettle/trayDetails/`). Unknown values are
+        ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:
@@ -1103,6 +1168,120 @@ components:
         truncated: { type: boolean, description: 'Lines are missing from this answer, or may be: they left the worker''s log buffer or didn''t fit.' }
         more: { type: boolean, description: The answer was full and the next part is ready now. }
         running: { type: boolean, description: The run hasn't ended on the worker. }
+
+    RunDetails:
+      type: object
+      additionalProperties: false
+      required: [kind, state]
+      description: A transformation has `steps`, a job has `entries`.
+      properties:
+        kind: { type: string, enum: [trans, job] }
+        state: { $ref: '#/components/schemas/RunPartState' }
+        execution:
+          type: object
+          additionalProperties: false
+          required: [number, started]
+          description: Only for a sub-run. Which execution of its entry this is; always the latest.
+          properties:
+            number: { type: integer, minimum: 1 }
+            started: { type: string, format: date-time }
+            ended: { type: string, format: date-time }
+        layoutId: { type: string, description: Changes when the layout does. }
+        layout: { $ref: '#/components/schemas/RunLayout' }
+        steps: { type: array, maxItems: 4000, items: { $ref: '#/components/schemas/RunStep' } }
+        entries:
+          type: array
+          maxItems: 4000
+          description: The entries that have started, in that order. One that ran more than once is there once, as its latest execution.
+          items: { $ref: '#/components/schemas/RunEntry' }
+
+    RunPartState:
+      type: string
+      enum: [waiting, running, paused, finished, failed, stopped]
+
+    RunStep:
+      type: object
+      additionalProperties: false
+      required: [name, state, read, written, input, output, updated, rejected, errors, ms]
+      description: One step, its copies added up. `ms` is the longest of them.
+      properties:
+        name: { type: string }
+        state: { $ref: '#/components/schemas/RunPartState' }
+        read: { type: integer, format: int64, minimum: 0 }
+        written: { type: integer, format: int64, minimum: 0 }
+        input: { type: integer, format: int64, minimum: 0 }
+        output: { type: integer, format: int64, minimum: 0 }
+        updated: { type: integer, format: int64, minimum: 0 }
+        rejected: { type: integer, format: int64, minimum: 0 }
+        errors: { type: integer, format: int64, minimum: 0 }
+        ms: { type: integer, format: int64, minimum: 0 }
+        rowsPerSecond: { type: integer, format: int64, minimum: 0 }
+
+    RunEntry:
+      type: object
+      additionalProperties: false
+      required: [name, copy, execution, state, started, opens]
+      properties:
+        name: { type: string }
+        copy: { type: integer, minimum: 0, description: 'An entry can be in a job more than once, with the same name.' }
+        execution: { type: integer, minimum: 1, description: How often it has started. }
+        state: { $ref: '#/components/schemas/RunPartState' }
+        started: { type: string, format: date-time }
+        ended: { type: string, format: date-time }
+        ms: { type: integer, format: int64, minimum: 0 }
+        result: { type: boolean, description: What it passed on to the next hop. }
+        errors: { type: integer, format: int64, minimum: 0 }
+        opens: { type: boolean, description: 'It ran a transformation or job on this worker that `path` can open.' }
+
+    RunLayout:
+      type: object
+      additionalProperties: false
+      required: [nodes, hops, notes, truncated]
+      properties:
+        nodes:
+          type: array
+          maxItems: 4000
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, copy, missing, x, y]
+            properties:
+              name: { type: string }
+              copy: { type: integer, minimum: 0 }
+              type: { type: string, description: 'Kettle''s id of the step or entry type, such as `TableInput`.' }
+              category: { type: string }
+              missing: { type: boolean, description: The worker doesn't have the plugin. }
+              x: { type: integer }
+              y: { type: integer }
+              copies: { type: integer, minimum: 0, description: How many copies of a step run. }
+        hops:
+          type: array
+          maxItems: 4000
+          items:
+            type: object
+            additionalProperties: false
+            required: [from, fromCopy, to, toCopy, kind, enabled]
+            properties:
+              from: { type: string }
+              fromCopy: { type: integer, minimum: 0 }
+              to: { type: string }
+              toCopy: { type: integer, minimum: 0 }
+              kind: { type: string, enum: [normal, error, success, failure, unconditional] }
+              enabled: { type: boolean }
+        notes:
+          type: array
+          maxItems: 4000
+          items:
+            type: object
+            additionalProperties: false
+            required: [text, x, y, width, height]
+            properties:
+              text: { type: string, description: 'Show it as plain text, never as HTML.' }
+              x: { type: integer }
+              y: { type: integer }
+              width: { type: integer }
+              height: { type: integer }
+        truncated: { type: boolean, description: It was too big and parts are missing. }
 
     Environment:
       type: object

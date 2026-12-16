@@ -23,6 +23,7 @@ Phase 1 is in progress.
 - **Approval** (CWDI-179): with `tray.approval-required=true`, new workers wait in `PENDING` (no jobs, no slots counted) until an admin calls `POST /api/v1/workers/{id}/approve`; approval survives re-registration. An admin rejects a pending worker with `DELETE /api/v1/workers/{id}?force=true`.
 
 - **Run logs** (CWDI-230): `GET /api/v1/runs/{workerId}/{carteId}/log` fetches part of a run's log from its worker, for admins. See [Run logs](#run-logs-cwdi-230).
+- **Run details** (CWDI-247): `GET /api/v1/runs/{workerId}/{carteId}/details` fetches a run's steps or entries with their figures, and where they are drawn, for admins. See [Run details](#run-details-cwdi-247).
 
 - **Legacy intake** (CWDI-180): PDI 9.x and 10.0 Cartes whose `<masters>` entry points at Tray register through `POST /kettle/registerSlave/` with that entry's user name and password. They show as legacy workers (no slots, no live figures) and never get jobs. Off until `tray.legacy.username` and `tray.legacy.password` are set.
 
@@ -199,6 +200,20 @@ Logs can hold SQL, host names and passwords, so:
 A 404 means the run is gone; Carte keeps finished runs and their logs only for a while. A 409 means this worker can't
 give the log now, and its `error` says why. The worker needs both the Tray plugin and a Carte engine from CWDI-230 or
 later: with a newer plugin on an older engine, Carte asks for its own login and the answer is `run_log_unavailable`.
+
+## Run details (CWDI-247)
+
+`GET /api/v1/runs/{workerId}/{carteId}/details` returns one row per step of a transformation, or per entry of a job, as
+they are now, with the layout to draw them. `path=0:Load` opens what the entry *Load* (copy 0) of a job ran; repeat it
+to go deeper. Tray asks the worker each time with a signed call to `/kettle/trayDetails/`.
+
+The rules are those of the log: only the admin token, https only unless `tray.runs.log-allow-http` and the worker's
+`log_allow_http` allow http, `no-store`, nothing kept, and `tray.runs.log-timeout` per request. The answer never holds
+settings, SQL, connections or variables. A page asks every few seconds, so the audit log has one line for each caller
+and run, and another if they are still reading after ten minutes.
+
+The worker needs the Tray plugin and a Carte engine from CWDI-247 or later. It keeps the last figures of a job's ended
+sub-runs until Carte drops the job, within a limit for all jobs together.
 
 ## Live run events (CWDI-209)
 

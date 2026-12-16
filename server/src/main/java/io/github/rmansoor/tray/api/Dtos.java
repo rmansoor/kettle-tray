@@ -155,6 +155,45 @@ public final class Dtos {
     }
   }
 
+  /** An entry that leads into a job's sub-run: its name and copy number. */
+  public record RunPart(String name, int copy) {}
+
+  /**
+   * GET /runs/{workerId}/{carteId}/details (contract: RunDetails). {@code toString} leaves the content out, because
+   * Spring logs response bodies that way at DEBUG and people can type anything into a name or note.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record RunDetails(String kind, String state, RunExecution execution, String layoutId, RunLayout layout,
+      List<RunStep> steps, List<RunEntry> entries) {
+    @Override
+    public String toString() {
+      return "RunDetails[kind=" + kind + ", state=" + state + ", layoutId=" + layoutId + "]";
+    }
+  }
+
+  /** Which execution of an entry is shown: the latest. */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record RunExecution(int number, Instant started, Instant ended) {}
+
+  public record RunLayout(List<RunLayoutNode> nodes, List<RunLayoutHop> hops, List<RunLayoutNote> notes,
+      boolean truncated) {}
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record RunLayoutNode(String name, int copy, String type, String category, boolean missing, int x, int y,
+      Integer copies) {}
+
+  public record RunLayoutHop(String from, int fromCopy, String to, int toCopy, String kind, boolean enabled) {}
+
+  public record RunLayoutNote(String text, int x, int y, int width, int height) {}
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record RunStep(String name, String state, long read, long written, long input, long output, long updated,
+      long rejected, long errors, long ms, Long rowsPerSecond) {}
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record RunEntry(String name, int copy, int execution, String state, Instant started, Instant ended, Long ms,
+      Boolean result, Long errors, boolean opens) {}
+
   /** GET /runs: one page, newest first. */
   public record RunPage(List<TrayRun> runs, String nextCursor) {}
 

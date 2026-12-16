@@ -37,7 +37,8 @@
       },
       "capabilities": [
         "signed-dispatch",
-        "run-log"
+        "run-log",
+        "run-details"
       ],
       "startedAt": "2026-12-07T12:05:00Z",
       "registeredAt": "2026-12-07T12:05:04Z",
@@ -76,7 +77,8 @@
       },
       "capabilities": [
         "signed-dispatch",
-        "run-log"
+        "run-log",
+        "run-details"
       ],
       "startedAt": "2026-12-07T03:05:00Z",
       "registeredAt": "2026-12-07T03:05:04Z",
@@ -177,7 +179,8 @@
       },
       "capabilities": [
         "signed-dispatch",
-        "run-log"
+        "run-log",
+        "run-details"
       ],
       "startedAt": "2026-12-08T06:05:00Z",
       "registeredAt": "2026-12-08T06:05:04Z",
@@ -204,7 +207,8 @@
       },
       "capabilities": [
         "signed-dispatch",
-        "run-log"
+        "run-log",
+        "run-details"
       ],
       "startedAt": "2026-12-08T08:05:00Z",
       "registeredAt": "2026-12-08T08:05:04Z",
