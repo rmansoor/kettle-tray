@@ -476,13 +476,18 @@ public class RegistryService {
   public static final String SIGNED_DISPATCH = "signed-dispatch";
   /** The worker serves its runs' logs through a signed call (CWDI-230). */
   public static final String RUN_LOG = "run-log";
+  /** The worker serves its runs' steps, entries and layout through a signed call (CWDI-247). */
+  public static final String RUN_DETAILS = "run-details";
+  private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS);
 
   /** Known capabilities only, in a stable order, comma-separated; null for none. */
   static String writeCapabilities(List<String> capabilities) {
     if (capabilities == null || !capabilities.contains(SIGNED_DISPATCH)) {
       return null;
     }
-    return capabilities.contains(RUN_LOG) ? SIGNED_DISPATCH + "," + RUN_LOG : SIGNED_DISPATCH;
+    StringBuilder known = new StringBuilder(SIGNED_DISPATCH);
+    NEED_SIGNED_CALLS.stream().filter(capabilities::contains).forEach(c -> known.append(',').append(c));
+    return known.toString();
   }
 
   private static List<String> readCapabilities(String stored) {

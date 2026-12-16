@@ -67,7 +67,7 @@ const workers = specs.map((s) => {
     labels: s.labels,
     // worker-04 runs a Tray plugin older than CWDI-217 and worker-03 one older than CWDI-230; legacy workers have none.
     capabilities: s.legacy || s.id === 'carte-worker-90e1' ? []
-      : s.id === 'carte-worker-5d03' ? ['signed-dispatch'] : ['signed-dispatch', 'run-log'],
+      : s.id === 'carte-worker-5d03' ? ['signed-dispatch'] : ['signed-dispatch', 'run-log', 'run-details'],
     startedAt: iso(startedAt),
     registeredAt: iso(startedAt + 4000),
     lastHeartbeatAt: lastBeat == null ? null : iso(lastBeat),
@@ -177,7 +177,7 @@ for (let t = NOW - 86400_000; t < NOW; t += 60_000) {
 const registration = {
   workerId: main.workerId, name: main.name, advertisedUrl: main.advertisedUrl, pdiVersion: main.pdiVersion,
   javaVersion: main.javaVersion, os: main.os, cpuCores: main.cpuCores, maxHeapBytes: main.maxHeapBytes,
-  slots: main.slots, labels: main.labels, startedAt: main.startedAt, capabilities: ['signed-dispatch', 'run-log'],
+  slots: main.slots, labels: main.labels, startedAt: main.startedAt, capabilities: ['signed-dispatch', 'run-log', 'run-details'],
 };
 const heartbeat = {
   seq: 412, at: main.lastHeartbeatAt, metrics: main.snapshot.metrics,
@@ -278,6 +278,53 @@ const files = {
     nextLine: 1842, truncated: false, more: false, running: true,
   },
   'error-run-log-unsupported.json': { error: 'run_log_unsupported', message: "This worker doesn't offer run logs to Tray: its Tray plugin is older than CWDI-230, or its address is http:// and log_allow_http isn't on there." },
+  'run-details-job.json': {
+    kind: 'job', state: 'running', layoutId: 'kq3VtE0m9bN2xYwA',
+    layout: {
+      nodes: [
+        { name: 'Start', copy: 0, type: 'SPECIAL', category: 'General', missing: false, x: 64, y: 96 },
+        { name: 'stg_orders', copy: 0, type: 'TRANS', category: 'General', missing: false, x: 208, y: 96 },
+        { name: 'fact_sales', copy: 0, type: 'TRANS', category: 'General', missing: false, x: 352, y: 96 },
+        { name: 'Mail on error', copy: 0, type: 'MAIL', category: 'Mail', missing: false, x: 352, y: 224 },
+      ],
+      hops: [
+        { from: 'Start', fromCopy: 0, to: 'stg_orders', toCopy: 0, kind: 'unconditional', enabled: true },
+        { from: 'stg_orders', fromCopy: 0, to: 'fact_sales', toCopy: 0, kind: 'success', enabled: true },
+        { from: 'stg_orders', fromCopy: 0, to: 'Mail on error', toCopy: 0, kind: 'failure', enabled: true },
+      ],
+      notes: [{ text: 'Every night at two, for ${REGION}', x: 64, y: 16, width: 240, height: 32 }],
+      truncated: false,
+    },
+    entries: [
+      { name: 'Start', copy: 0, execution: 1, state: 'finished', started: '2026-12-08T10:03:12Z', ended: '2026-12-08T10:03:12Z', ms: 2, result: true, errors: 0, opens: false },
+      { name: 'stg_orders', copy: 0, execution: 1, state: 'finished', started: '2026-12-08T10:03:12Z', ended: '2026-12-08T10:03:40Z', ms: 28114, result: true, errors: 0, opens: true },
+      { name: 'fact_sales', copy: 0, execution: 1, state: 'running', started: '2026-12-08T10:03:41Z', opens: true },
+    ],
+  },
+  'run-details-trans.json': {
+    kind: 'trans', state: 'running', execution: { number: 1, started: '2026-12-08T10:03:41Z' }, layoutId: 'Zb81uQnLr5TgPe0c',
+    layout: {
+      nodes: [
+        { name: 'Read orders', copy: 0, type: 'TableInput', category: 'Input', missing: false, x: 64, y: 96, copies: 1 },
+        { name: 'Check customer', copy: 0, type: 'DBLookup', category: 'Lookup', missing: false, x: 240, y: 96, copies: 2 },
+        { name: 'Write fact_sales', copy: 0, type: 'TableOutput', category: 'Output', missing: false, x: 416, y: 96, copies: 1 },
+        { name: 'Rejected rows', copy: 0, type: 'TextFileOutput', category: 'Output', missing: false, x: 240, y: 224, copies: 1 },
+      ],
+      hops: [
+        { from: 'Read orders', fromCopy: 0, to: 'Check customer', toCopy: 0, kind: 'normal', enabled: true },
+        { from: 'Check customer', fromCopy: 0, to: 'Write fact_sales', toCopy: 0, kind: 'normal', enabled: true },
+        { from: 'Check customer', fromCopy: 0, to: 'Rejected rows', toCopy: 0, kind: 'error', enabled: true },
+      ],
+      notes: [],
+      truncated: false,
+    },
+    steps: [
+      { name: 'Read orders', state: 'finished', read: 0, written: 48210, input: 48210, output: 0, updated: 0, rejected: 0, errors: 0, ms: 9120, rowsPerSecond: 5286 },
+      { name: 'Check customer', state: 'running', read: 41200, written: 41188, input: 41200, output: 0, updated: 0, rejected: 12, errors: 0, ms: 79100, rowsPerSecond: 521 },
+      { name: 'Write fact_sales', state: 'running', read: 41000, written: 41000, input: 0, output: 41000, updated: 0, rejected: 0, errors: 0, ms: 79000, rowsPerSecond: 519 },
+      { name: 'Rejected rows', state: 'running', read: 12, written: 12, input: 0, output: 13, updated: 0, rejected: 0, errors: 0, ms: 79000, rowsPerSecond: 0 },
+    ],
+  },
   'error-unknown-worker.json': { error: 'unknown_worker', message: 'No worker carte-worker-7f9c; register again.' },
 };
 

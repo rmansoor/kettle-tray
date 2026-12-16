@@ -1,0 +1,115 @@
+{
+  "kind": "job",
+  "state": "running",
+  "layoutId": "kq3VtE0m9bN2xYwA",
+  "layout": {
+    "nodes": [
+      {
+        "name": "Start",
+        "copy": 0,
+        "type": "SPECIAL",
+        "category": "General",
+        "missing": false,
+        "x": 64,
+        "y": 96
+      },
+      {
+        "name": "stg_orders",
+        "copy": 0,
+        "type": "TRANS",
+        "category": "General",
+        "missing": false,
+        "x": 208,
+        "y": 96
+      },
+      {
+        "name": "fact_sales",
+        "copy": 0,
+        "type": "TRANS",
+        "category": "General",
+        "missing": false,
+        "x": 352,
+        "y": 96
+      },
+      {
+        "name": "Mail on error",
+        "copy": 0,
+        "type": "MAIL",
+        "category": "Mail",
+        "missing": false,
+        "x": 352,
+        "y": 224
+      }
+    ],
+    "hops": [
+      {
+        "from": "Start",
+        "fromCopy": 0,
+        "to": "stg_orders",
+        "toCopy": 0,
+        "kind": "unconditional",
+        "enabled": true
+      },
+      {
+        "from": "stg_orders",
+        "fromCopy": 0,
+        "to": "fact_sales",
+        "toCopy": 0,
+        "kind": "success",
+        "enabled": true
+      },
+      {
+        "from": "stg_orders",
+        "fromCopy": 0,
+        "to": "Mail on error",
+        "toCopy": 0,
+        "kind": "failure",
+        "enabled": true
+      }
+    ],
+    "notes": [
+      {
+        "text": "Every night at two, for ${REGION}",
+        "x": 64,
+        "y": 16,
+        "width": 240,
+        "height": 32
+      }
+    ],
+    "truncated": false
+  },
+  "entries": [
+    {
+      "name": "Start",
+      "copy": 0,
+      "execution": 1,
+      "state": "finished",
+      "started": "2026-12-08T10:03:12Z",
+      "ended": "2026-12-08T10:03:12Z",
+      "ms": 2,
+      "result": true,
+      "errors": 0,
+      "opens": false
+    },
+    {
+      "name": "stg_orders",
+      "copy": 0,
+      "execution": 1,
+      "state": "finished",
+      "started": "2026-12-08T10:03:12Z",
+      "ended": "2026-12-08T10:03:40Z",
+      "ms": 28114,
+      "result": true,
+      "errors": 0,
+      "opens": true
+    },
+    {
+      "name": "fact_sales",
+      "copy": 0,
+      "execution": 1,
+      "state": "running",
+      "started": "2026-12-08T10:03:41Z",
+      "opens": true
+    }
+  ]
+}
