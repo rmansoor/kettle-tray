@@ -160,10 +160,10 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 
 | Link | Auth |
 | --- | --- |
-| Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats, draining itself and deregistering need it, so the shared token can't take over another worker. Tray keeps only a SHA-256 hash. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
+| Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats, draining itself and deregistering need it, so the shared token can't take over another worker. Tray's database has only a value to check it with. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
 | Pentaho Server → Tray | Bearer admin service token from `tray.properties` |
 | Scheduler / pipeline → Tray | Bearer submit token: `tray.submit-token`, or a named one (`tray.submitters.<name>`). Submit jobs, and read, cancel and follow the live events of the jobs it submitted (any job's, for admins). Every holder of `tray.submit-token` is the one submitter `submitter`: give each caller its own named token to keep their runs' events apart |
-| Carte → Tray, run events (CWDI-209) | Bearer registration token, plus the worker's signature in `X-Tray-Signature` (the CWDI-217 scheme, signed by the worker this time): Tray checks it against the stored hash of the worker's secret, so the secret doesn't travel and a push can't be replayed or changed. Only the worker a job is dispatched to, for its current Carte run, may push its events |
+| Carte → Tray, run events (CWDI-209) | Bearer registration token, plus the worker's signature in `X-Tray-Signature` (the CWDI-217 scheme, signed by the worker this time): Tray checks it with the worker's secret, so the secret doesn't travel and a push can't be replayed or changed. Only the worker a job is dispatched to, for its current Carte run, may push its events |
 | Tray → Carte | Cluster service account (Carte basic auth or JAAS) |
 | Browser → Pentaho Server | Existing session; `/pentaho/plugin/helix-tray/api/*` requires Administer Security |
 
@@ -179,11 +179,18 @@ Apache License 2.0. See [LICENSE](LICENSE).
 
 Tray signs every call it makes to a worker whose Tray plugin advertises `signed-dispatch`: starting a job
 (`/kettle/trayRun/`) and stopping one (`/kettle/trayStop/`). The header is
-`X-Tray-Signature: v1 t=<unix seconds>,n=<nonce>,s=<HMAC-SHA256>`. The key comes from the worker's own secret: Tray
-keeps only its SHA-256 hash, and the worker derives the same key from the secret. Carte leaves these two paths out of
+`X-Tray-Signature: v1 t=<unix seconds>,n=<nonce>,s=<HMAC-SHA256>`. The key comes from the worker's own secret: both
+sides derive it. Tray's database doesn't have it, only a value to check a secret with. Tray takes the key from the secret
+that a worker sends with every heartbeat, and keeps it in memory. So after Tray restarts, it starts and stops runs on a
+worker once that worker has reported, normally within `tray.heartbeat-seconds`; until then jobs wait and say so. Carte leaves these two paths out of
 its basic auth, and the plugin refuses any call that isn't signed, is signed for another worker, is more than 60 s
 off its clock, or was already used. So no Carte account is shared between workers, and one worker's secret opens
 only that worker.
+
+**Upgrading from a Tray that stored the SHA-256 hash:** Tray replaces the stored values when it starts, and workers notice
+nothing. Copies of the database from before that still have the old values, so reset the workers' secrets once
+(`POST /api/v1/workers/{id}/reset-secret`); each worker gets a new one by itself. An older Tray can't read the new values: to
+go back, reset the secrets there too.
 
 ## Run logs (CWDI-230)
 

@@ -122,11 +122,14 @@ class WorkerRunCall {
           + (worker.approved() ? " has deregistered" : " isn't approved")
           + ", so Tray doesn't ask it for a run's " + q.what() + ".");
     }
-    String secretHash = worker.can(q.capability()) ? workers.findSecretHash(workerId) : null;
-    if (secretHash == null) {
+    if (!worker.can(q.capability())) {
       throw conflict(q.code() + "_unsupported", "This worker doesn't offer a run's " + q.what()
           + " to Tray: its Tray plugin is older than " + q.since()
           + ", or its address is http:// and log_allow_http isn't on there.");
+    }
+    String secretHash = workers.findSigningHash(workerId);
+    if (secretHash == null) {
+      throw q.unavailable(CarteClient.NOT_HEARD + ". Try again in a few seconds");
     }
     WorkerTarget target;
     try {

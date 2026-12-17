@@ -59,7 +59,7 @@ class CarteLoginTest {
 
   private CarteClient client(CarteLogin login, WorkerRow row, String secretHash) {
     when(workers.find("w1")).thenReturn(Optional.ofNullable(row));
-    when(workers.findSecretHash("w1")).thenReturn(secretHash);
+    when(workers.findSigningHash("w1")).thenReturn(secretHash);
     doAnswer(i -> new WorkerTarget(URI.create(i.getArgument(0)), "etl-1", InetAddress.getLoopbackAddress()))
         .when(dialer).target(any());
     return new CarteClient(dialer, login, JsonMapper.builder().build(), workers, Clock.systemUTC());

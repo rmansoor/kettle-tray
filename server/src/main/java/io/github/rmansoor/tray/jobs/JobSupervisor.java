@@ -62,7 +62,7 @@ public class JobSupervisor {
           && !job.dispatchedAt().plus(props.dispatch().ackTimeout()).isAfter(now)) {
         changed += lose(job, "worker " + job.workerId() + " didn't report the run within "
             + human(props.dispatch().ackTimeout()), now) ? 1 : 0;
-      } else if (timedOut(job, now)) {
+      } else if (timedOut(job, now) && !worker.map(carte::mustWaitFor).orElse(false)) { // or the run would go on
         changed += timeOut(job, worker.orElse(null), now) ? 1 : 0;
       }
     }

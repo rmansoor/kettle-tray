@@ -1,5 +1,6 @@
 package io.github.rmansoor.tray.registry;
 
+import jakarta.annotation.PostConstruct;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -57,8 +58,10 @@ public class WorkerRepository {
           + " lease_expires_at, last_seq, snapshot, capabilities";
 
   private final JdbcClient jdbc;
+  private final WorkerSecrets secrets;
 
-  public WorkerRepository(JdbcClient jdbc) {
+  public WorkerRepository(JdbcClient jdbc, WorkerSecrets secrets) {
+    this.secrets = secrets;
     this.jdbc = jdbc;
   }
 
@@ -127,7 +130,25 @@ public class WorkerRepository {
         == 1;
   }
 
-  /** The stored secret hash, or null when the worker has none (new, or reset by an admin). */
+  /** What to sign calls to this worker with, or null until it has reported since Tray started (see WorkerSecrets). */
+  public String findSigningHash(String workerId) {
+    return secrets.signingHash(workerId, findSecretHash(workerId));
+  }
+
+  /** An older Tray stored what it signs with. Replaces that by the check value, before anything else runs. */
+  @PostConstruct
+  public void replaceStoredSigningHashes() {
+    for (String column : new String[] {"secret_hash", "revoked_secret_hash"}) {
+      List<String> old = jdbc.sql("SELECT " + column + " FROM tray_worker WHERE " + column + " IS NOT NULL AND "
+          + column + " NOT LIKE 'v2:%'").query(String.class).list();
+      for (String hash : old) {
+        jdbc.sql("UPDATE tray_worker SET " + column + " = ? WHERE " + column + " = ?")
+            .params(WorkerSecrets.checkValueOf(hash), hash).update();
+      }
+    }
+  }
+
+  /** The stored check value of the worker's secret, or null when the worker has none (new, or reset by an admin). */
   public String findSecretHash(String workerId) {
     // A list, not Optional/findFirst: the column is NULL after a reset, and those reject a null element.
     java.util.List<String> rows = jdbc.sql("SELECT secret_hash FROM tray_worker WHERE worker_id = ?")

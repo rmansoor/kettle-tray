@@ -126,6 +126,9 @@ public class JobService {
         eventBuffer.finalise(jobId, "cancelled", why);
       }
       case DISPATCHED, RUNNING -> {
+        if (workers.find(j.workerId()).map(carte::mustWaitFor).orElse(false)) {
+          throw ApiException.invalidState(CarteClient.NOT_HEARD + ". Try again in a few seconds."); // or the run would go on
+        }
         Boolean ended = tx.execute(status -> {
           boolean ok = repo.endActive(jobId, j.state(), j.workerId(), JobState.CANCELLED, now, why);
           if (ok) {

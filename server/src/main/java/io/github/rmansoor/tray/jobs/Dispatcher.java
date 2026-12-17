@@ -103,6 +103,10 @@ public class Dispatcher {
     if (hasValues && transport.problem(worker.advertisedUrl()) != null) {
       return false; // it has another address since a moment ago; the next pass places the job again
     }
+    if (carte.mustWaitFor(worker)) { // not a refusal
+      jobs.setWaitingReason(job.jobId(), cap("waiting: " + worker.workerId() + ": " + CarteClient.NOT_HEARD));
+      return false;
+    }
     Instant now = clock.instant();
     if (!jobs.claim(job.jobId(), worker.workerId(), now, d.reason())) {
       return false; // cancelled meanwhile, or another Tray took it

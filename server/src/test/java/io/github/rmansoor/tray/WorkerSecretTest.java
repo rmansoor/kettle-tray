@@ -8,11 +8,16 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import io.github.rmansoor.tray.registry.WorkerRepository;
+import io.github.rmansoor.tray.registry.WorkerSecrets;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.web.servlet.ResultActions;
 
 /** CWDI-182: each worker has its own secret, so the shared registration token can't take over another worker. */
 class WorkerSecretTest extends ApiTestSupport {
+
+  @Autowired WorkerRepository repo;
 
   private static final String CHOSEN = "worker-chosen-secret-0123456789";
 
@@ -140,6 +145,42 @@ class WorkerSecretTest extends ApiTestSupport {
   void onlyAHashIsStored() throws Exception {
     register(registration("w1")).andExpect(status().isOk());
     String stored = jdbc.sql("SELECT secret_hash FROM tray_worker WHERE worker_id = 'w1'").query(String.class).single();
-    assertThat(stored).hasSize(64).doesNotContain(secrets.get("w1"));
+    assertThat(stored).startsWith("v2:").hasSizeLessThanOrEqualTo(64)
+        .doesNotContain(secrets.get("w1")).doesNotContain(new WorkerSecrets().hash(secrets.get("w1")));
+  }
+
+  @Test
+  void whatTheDatabaseHasIsNotEnoughToSignWith() throws Exception {
+    register(registration("w1")).andExpect(status().isOk());
+    String signing = new WorkerSecrets().hash(secrets.get("w1"));
+    assertThat(repo.findSigningHash("w1")).isEqualTo(signing);
+
+    WorkerRepository restarted = new WorkerRepository(jdbc, new WorkerSecrets());
+    assertThat(restarted.findSigningHash("w1")).as("Tray has only the database").isNull();
+    assertThat(restarted.findSecretHash("w1")).isNotNull();
+
+    mvc.perform(post("/api/v1/workers/{id}/reset-secret", "w1").header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().is2xxSuccessful());
+    assertThat(repo.findSigningHash("w1")).as("a reset secret").isNull();
+  }
+
+  @Test
+  void whatAnOlderTrayStoredIsReplacedAndTheWorkersSecretStaysRight() throws Exception {
+    register(registration("w1")).andExpect(status().isOk());
+    register(registration("w2")).andExpect(status().isOk());
+    String old = new WorkerSecrets().hash(secrets.get("w1"));
+    String revoked = new WorkerSecrets().hash("an-earlier-secret-0123");
+    jdbc.sql("UPDATE tray_worker SET secret_hash = ?, revoked_secret_hash = ? WHERE worker_id = 'w1'")
+        .params(old, revoked).update();
+    String other = repo.findSecretHash("w2");
+
+    WorkerRepository restarted = new WorkerRepository(jdbc, new WorkerSecrets());
+    restarted.replaceStoredSigningHashes();
+    assertThat(restarted.findSecretHash("w1")).startsWith("v2:").doesNotContain(old);
+    assertThat(restarted.findRevokedSecretHash("w1")).startsWith("v2:").doesNotContain(revoked);
+    assertThat(restarted.findSecretHash("w2")).as("left alone").isEqualTo(other);
+    beat("w1", heartbeat(1, 0)).andExpect(status().isOk());
+    beatWithSecret("w1", heartbeat(2, 0), "not-the-secret-0123").andExpect(status().isForbidden());
+    assertThat(repo.findSigningHash("w1")).isEqualTo(old);
   }
 }

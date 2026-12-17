@@ -43,6 +43,7 @@ class DispatchTest extends ApiTestSupport {
   @Autowired Dispatcher dispatcher;
   @Autowired io.github.rmansoor.tray.jobs.JobSupervisor supervisor;
   @Autowired io.github.rmansoor.tray.registry.Reaper reaper;
+  @Autowired io.github.rmansoor.tray.registry.WorkerSecrets workerSecrets;
 
   /** A Carte that answers /kettle/trayRun as told, and keeps what it was sent. */
   static final class StubCarte {
@@ -595,6 +596,37 @@ class DispatchTest extends ApiTestSupport {
   }
 
   // ---- CWDI-217: workers whose plugin checks Tray's signature.
+
+  @Test
+  void afterARestartTrayWaitsForTheWorkersNextHeartbeat() throws Exception {
+    StubCarte w = signedWorker("w1");
+    String running = submit("\"timeoutSeconds\":60");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    beatRuns("w1", 1, run("carte-1", running, "Running", null));
+    String queued = submit(null);
+    int calls = w.signed.size();
+
+    // What Tray signs with is in its memory only.
+    ((Map<?, ?>) org.springframework.test.util.ReflectionTestUtils.getField(workerSecrets, "signing")).clear();
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    assertThat(job(queued).get("state").asText()).isEqualTo("QUEUED");
+    assertThat(job(queued).get("placement").asText()).startsWith("waiting: w1: Tray can't sign calls");
+    mvc.perform(post("/api/v1/jobs/{id}/cancel", running).header("Authorization", "Bearer " + SUBMIT_TOKEN))
+        .andExpect(status().isConflict());
+    assertThat(job(running).get("state").asText()).as("not cancelled while its run goes on").isEqualTo("RUNNING");
+    clock.set(java.time.Instant.parse("2026-12-08T10:01:30Z"));
+    supervisor.superviseOnce();
+    assertThat(job(running).get("state").asText()).as("the timeout waits too").isEqualTo("RUNNING");
+    assertThat(w.signed).hasSize(calls);
+    assertThat(w.auth.stream().filter(java.util.Objects::nonNull)).as("never the shared login instead").isEmpty();
+
+    beatRuns("w1", 1, run("carte-1", running, "Running", null));
+    supervisor.superviseOnce();
+    assertThat(job(running).get("state").asText()).isEqualTo("FAILED");
+    assertThat(w.trayStops).hasSize(1);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(queued).get("attempts").asInt()).isEqualTo(1);
+  }
 
   /** A worker that advertises signed-dispatch, so Tray signs its calls with the worker's secret. */
   private StubCarte signingWorker(String id) throws Exception {

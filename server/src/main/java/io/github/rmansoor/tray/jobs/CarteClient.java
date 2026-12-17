@@ -4,6 +4,7 @@ import io.github.rmansoor.tray.dial.WorkerDialer;
 import io.github.rmansoor.tray.dial.WorkerDialer.WorkerAddressRefused;
 import io.github.rmansoor.tray.dial.WorkerDialer.WorkerTarget;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
+import io.github.rmansoor.tray.registry.WorkerState;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
@@ -75,6 +76,15 @@ public class CarteClient {
     this.clock = clock;
   }
 
+  static final String NOT_HEARD = "Tray can't sign calls to this worker until its next report, because Tray has just "
+      + "started or the worker's secret was reset";
+
+  /** Tray can't sign calls to this worker yet, but can after its next heartbeat. One that sends none is soon stale. */
+  boolean mustWaitFor(WorkerRow w) {
+    return CarteLogin.signs(w) && w.state().isLive() && w.state() != WorkerState.STALE
+        && workers.findSigningHash(w.workerId()) == null;
+  }
+
   /** How to authenticate to a worker: its secret's hash to sign with, or the shared login; or why neither works. */
   private record Access(WorkerRow worker, String dialled, String signingHash, String problem) {}
 
@@ -87,8 +97,8 @@ public class CarteClient {
       return new Access(w, advertisedUrl, null, login.problem(w, advertisedUrl));
     }
     // Never fall back to the login (CWDI-236): a worker that checks signatures has no use for it.
-    String hash = workers.findSecretHash(workerId);
-    return new Access(w, advertisedUrl, hash, hash == null ? "Tray has no secret for this worker to sign with until it registers again"
+    String hash = workers.findSigningHash(workerId);
+    return new Access(w, advertisedUrl, hash, hash == null ? NOT_HEARD
         : null);
   }
 

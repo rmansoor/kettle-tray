@@ -105,7 +105,7 @@ public class RegistryService {
       }
       String secret = presentedSecret != null ? presentedSecret : secrets.generate();
       issuedSecret = presentedSecret != null ? null : secret;
-      newHash = secrets.hash(secret);
+      newHash = secrets.checkValue(secret);
     }
 
     boolean approved = existing != null ? existing.approved() || !props.approvalRequired() : !props.approvalRequired();
@@ -133,6 +133,7 @@ public class RegistryService {
     if (!java.util.Objects.equals(newHash, storedHash)) {
       repo.setSecretHash(r.workerId(), newHash);
     }
+    secrets.proved(r.workerId(), issuedSecret != null ? issuedSecret : presentedSecret);
     audit.info("register worker={} name={} url={} state={}{}", r.workerId(), r.name(), r.advertisedUrl(), state,
         storedHash == null ? (issuedSecret != null ? " secret=issued" : " secret=worker-chosen") : "");
     if (!row.can(SIGNED_DISPATCH)) {
@@ -287,6 +288,7 @@ public class RegistryService {
       audit.warn("refused call for worker={}: wrong or missing worker secret", workerId);
       throw ApiException.workerSecret(workerId, presentedSecret == null);
     }
+    secrets.proved(workerId, presentedSecret);
   }
 
   /**
