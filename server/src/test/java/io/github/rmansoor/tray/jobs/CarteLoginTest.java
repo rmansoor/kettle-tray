@@ -96,7 +96,8 @@ class CarteLoginTest {
 
   @Test
   void aSigningWorkerWithoutAStoredSecretIsRefusedRatherThanSentTheLogin() throws Exception {
-    assertNothingSent(login("cluster", RANGES, true), worker(HTTPS, "signed-dispatch"), HTTPS, "Tray has no secret");
+    assertNothingSent(login("cluster", RANGES, true), worker(HTTPS, "signed-dispatch"), HTTPS,
+        "Tray can't sign calls to this worker until its next report");
   }
 
   @Test

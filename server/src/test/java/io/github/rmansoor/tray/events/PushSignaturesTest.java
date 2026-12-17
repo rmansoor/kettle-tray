@@ -62,6 +62,7 @@ class PushSignaturesTest {
   void aMissingOrMalformedHeaderOrAMissingSecretIsRefused() {
     assertThat(signatures.verify(null, hash, "POST", PATH, BODY)).contains("must carry");
     assertThat(signatures.verify("v1 t=1,n=short,s=x", hash, "POST", PATH, BODY)).contains("malformed");
-    assertThat(signatures.verify(VECTOR, null, "POST", PATH, BODY)).contains("has no secret");
+    assertThat(signatures.verify(VECTOR, null, "POST", PATH, BODY))
+        .isEqualTo("Tray can't check this worker's pushes until its next report");
   }
 }
