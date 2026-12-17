@@ -41,7 +41,7 @@ import tools.jackson.databind.json.JsonMapper;
  * {@link WorkerDialer}, so only the checked address is dialled and no redirect is followed.
  *
  * <p>Answers can hold what a person typed, SQL, host names and passwords. They go to the caller and nowhere else:
- * nothing is stored or logged, and nothing a worker answers is quoted in an error. Every refusal is a 404 or 409 with
+ * nothing is logged, only {@link LogFetcher} stores anything, and nothing a worker answers is quoted in an error. Every refusal is a 404 or 409 with
  * its own code; a 5xx would reach the Tray page as a generic failure, because Pentaho Server's proxy replaces those.
  */
 @Component
@@ -70,7 +70,7 @@ class WorkerRunCall {
     }
 
     ApiException unavailable(String why) {
-      return conflict(code + "_unavailable", "The run's " + what + " isn't available: " + why + ".");
+      return conflict(code + "_unavailable", "Tray can't get at the run's " + what + ": " + why + ".");
     }
   }
 

@@ -30,8 +30,10 @@ public class RunService {
 
   private final RunRepository repo;
   private final JobTracker tracker;
+  private final KeptLogs kept;
 
-  public RunService(RunRepository repo, JobTracker tracker) {
+  public RunService(RunRepository repo, JobTracker tracker, KeptLogs kept) {
+    this.kept = kept;
     this.repo = repo;
     this.tracker = tracker;
   }
@@ -59,6 +61,7 @@ public class RunService {
       repo.upsert(new RunRow(
           workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
           error, startedAt, endedAt, now, now, sortAt));
+      kept.onRun(workerId, d.carteId(), state, endedAt, now);
       tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now);
     }
   }

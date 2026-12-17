@@ -68,7 +68,7 @@ public record TrayProperties(
           "tray.registration-token and tray.admin-token must be different; with one value every worker would be an admin");
     }
     placement = placement == null ? Placement.defaults() : placement;
-    runs = runs == null ? new Runs(10, false, Runs.LOG_TIMEOUT) : runs;
+    runs = runs == null ? new Runs(14, false, Runs.LOG_TIMEOUT) : runs;
     carte = carte == null ? new Carte("", "", false) : carte;
     dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2)) : dispatch;
     submitToken = submitToken == null ? "" : submitToken.trim();
@@ -179,13 +179,13 @@ public record TrayProperties(
   }
 
   /**
-   * @param retentionDays runs not updated for this long are deleted (CWDI-175)
+   * @param retentionDays runs not updated for this long are deleted (CWDI-175), and their logs with them (CWDI-250)
    * @param logAllowHttp lets Tray fetch run logs from {@code http://} workers, where they travel unencrypted (CWDI-230)
    * @param logTimeout the most time a worker may take over one log request, up to its last byte; connecting has its own
    *     limit (tray.workers.connect-timeout). Shorter than the 5 s the Pentaho Server proxy waits by default, so the
    *     reason reaches the page
    */
-  public record Runs(@DefaultValue("10") int retentionDays, @DefaultValue("false") boolean logAllowHttp,
+  public record Runs(@DefaultValue("14") int retentionDays, @DefaultValue("false") boolean logAllowHttp,
       @DefaultValue("4s") Duration logTimeout) {
 
     static final Duration LOG_TIMEOUT = Duration.ofSeconds(4);
