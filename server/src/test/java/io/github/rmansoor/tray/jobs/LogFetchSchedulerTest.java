@@ -17,6 +17,7 @@ class LogFetchSchedulerTest {
     AtomicInteger running = new AtomicInteger();
     AtomicInteger most = new AtomicInteger();
     CountDownLatch done = new CountDownLatch(5);
+    CountDownLatch bothIn = new CountDownLatch(2);
     CountDownLatch go = new CountDownLatch(1);
     LogFetchScheduler s = new LogFetchScheduler(new LogFetcher(null, null, null) {
       @Override
@@ -34,6 +35,7 @@ class LogFetchSchedulerTest {
       @Override
       void fetch(Wanted w) {
         most.accumulateAndGet(running.incrementAndGet(), Math::max);
+        bothIn.countDown();
         try {
           go.await(10, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
@@ -45,6 +47,7 @@ class LogFetchSchedulerTest {
     });
     s.tick();
     s.tick(); // comes back at once while both are busy
+    assertThat(bothIn.await(10, TimeUnit.SECONDS)).isTrue();
     assertThat(left.get()).isEqualTo(3);
     go.countDown();
     assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
