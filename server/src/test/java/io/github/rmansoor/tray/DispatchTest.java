@@ -599,7 +599,7 @@ class DispatchTest extends ApiTestSupport {
 
   @Test
   void afterARestartTrayWaitsForTheWorkersNextHeartbeat() throws Exception {
-    StubCarte w = signedWorker("w1");
+    StubCarte w = signingWorker("w1");
     String running = submit("\"timeoutSeconds\":60");
     assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
     beatRuns("w1", 1, run("carte-1", running, "Running", null));
