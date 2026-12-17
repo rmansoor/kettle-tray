@@ -241,6 +241,13 @@ public class JobRepository {
         .list();
   }
 
+  public List<JobRow> findRunningOn(String workerId) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'RUNNING' AND worker_id = ? ORDER BY queue_seq")
+        .param(workerId)
+        .query(JobRepository::map)
+        .list();
+  }
+
   /** A lost job with attempts left: back in the queue, keeping its attempt count. */
   public boolean requeueLost(String jobId, JobState from, String workerId, String error) {
     return jdbc.sql("""

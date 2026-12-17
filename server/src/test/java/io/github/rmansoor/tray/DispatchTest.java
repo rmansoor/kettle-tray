@@ -563,6 +563,67 @@ class DispatchTest extends ApiTestSupport {
     assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
   }
 
+  // ---- CWDI-340: a worker killed during a run and back before it counts as offline.
+
+  private void registerAgain(String id, StubCarte c, String startedAt) throws Exception {
+    register(registration(id, id, c.url(), "{\"region\":\"eu\"}").replace("2026-12-08T09:59:50Z", startedAt))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void aJobItsRestartedWorkerNoLongerKnowsIsLostAndNotSentAgain() throws Exception {
+    StubCarte held = worker("w1", 0);
+    String id = submit("\"maxAttempts\":3");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    int sent = held.bodies.size();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+
+    clock.advance(Duration.ofSeconds(20)); // within the lease: never STALE or OFFLINE
+    registerAgain("w1", held, "2026-12-08T10:00:18Z");
+    beatRuns("w1", 0, "");
+
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("error").asText()).isEqualTo(
+        "The worker restarted (its new process started at 2026-12-08T10:00:18Z) before it reported how this run ended.");
+    ContractValidator.assertMatches("Job", j.toString());
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts[-1:].outcome").value("LOST"));
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("lost"));
+    assertThat(supervisor.superviseOnce()).isZero();
+    assertThat(dispatcher.dispatchOnce()).as("not sent again, though attempts are left").isZero();
+    assertThat(held.bodies).hasSize(sent);
+
+    // A late report of the old run changes nothing for the job.
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("LOST");
+  }
+
+  @Test
+  void aWorkerThatRegistersAgainFromTheSameProcessKeepsItsJob() throws Exception {
+    StubCarte w = worker("w1", 0);
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+
+    registerAgain("w1", w, "2026-12-08T09:59:50Z");
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("FINISHED");
+  }
+
+  @Test
+  void aJobTheNewProcessMayHaveReceivedIsNotLostByItsRegistration() throws Exception {
+    StubCarte w = worker("w1", 0);
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+
+    registerAgain("w1", w, "2026-12-08T09:59:58Z"); // started before Tray sent the job, registered after
+    assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+  }
+
   // ---- CWDI-217: workers whose plugin checks Tray's signature.
 
   /** A worker that advertises signed-dispatch, so Tray signs its calls with the worker's secret. */

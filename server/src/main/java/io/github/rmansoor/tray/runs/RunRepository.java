@@ -133,6 +133,15 @@ public class RunRepository {
         .single();
   }
 
+  /** Ends every run of the worker that hasn't ended, as lost. When it ended isn't known, so it gets no end time. */
+  public int endLost(String workerId, String why, Instant now) {
+    return jdbc.sql("""
+            UPDATE tray_run SET state = 'lost', error = ?, updated_at = ?
+            WHERE worker_id = ? AND state IN ('waiting', 'running', 'paused')""")
+        .params(why, ts(now), workerId)
+        .update();
+  }
+
   /** Retention: runs not updated since the cutoff. */
   public int deleteUpdatedBefore(Instant cutoff) {
     return jdbc.sql("DELETE FROM tray_run WHERE updated_at < ?").param(ts(cutoff)).update();

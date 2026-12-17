@@ -12,6 +12,7 @@ import io.github.rmansoor.tray.runs.RunRepository.RunRow;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
@@ -64,6 +65,22 @@ public class RunService {
       kept.onRun(workerId, d.carteId(), state, endedAt, now);
       tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now);
     }
+  }
+
+  /**
+   * The worker registered from a new process (CWDI-340). Carte holds its runs in memory, so those the old process
+   * reported and didn't end are gone, and no report of their end will come. Everything active here was reported by the
+   * old process: the new one sends its first heartbeat after it has registered.
+   */
+  @Transactional
+  public void workerRestarted(String workerId, Instant startedAt, Instant now) {
+    String why = "The worker restarted (its new process started at " + startedAt.truncatedTo(ChronoUnit.SECONDS)
+        + ") before it reported how this run ended.";
+    int n = repo.endLost(workerId, why, now);
+    if (n > 0) {
+      log.warn("worker {} restarted: {} run(s) it had not ended are lost", workerId, n);
+    }
+    tracker.onWorkerRestarted(workerId, why, now);
   }
 
   /** Runs that hold a slot on the worker now. */

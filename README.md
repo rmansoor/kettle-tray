@@ -128,7 +128,9 @@ never runs twice.
 Tray also watches the jobs workers hold (CWDI-190). If a worker goes `OFFLINE` (its lease ends) or deregisters, or
 doesn't report a dispatched run within `tray.dispatch.ack-timeout` (2 min), its job is `LOST`, or goes back in the
 queue while it has attempts left (`maxAttempts`, default 1: ETL isn't always safe to run twice). A `STALE` worker
-isn't given up on yet: it usually comes back with its runs still going. A run past its `timeoutSeconds` is stopped on
+isn't given up on yet: it usually comes back with its runs still going. A worker that registers with a new start time
+was restarted, so the runs it hadn't ended are `lost` and their jobs `LOST` at once. Such a job is never queued again,
+whatever its `maxAttempts`, because part of its work may be done. A run past its `timeoutSeconds` is stopped on
 Carte (`stopTrans` / `stopJob`) and the job fails. Cancelling a dispatched or running job stops it on Carte too.
 `GET /api/v1/jobs/{id}/attempts` lists every dispatch: the worker, the Carte run and how it ended.
 
@@ -273,8 +275,8 @@ as SSE or long-poll, and resumes with `Last-Event-ID`. The shape is Studio Pipel
 Tray keeps the newest 2000 events of each run in memory, and a run's events for 10 minutes after it ends; nothing is
 persisted. A reader that asks for dropped events is told how many. Sequence numbers keep increasing across a Tray
 restart, so a resumed reader never gets an older event, but events from before a restart are gone. Every stream ends
-with an `end` event: the worker's, or one Tray adds when the run ends another way (`lost` when its worker went offline
-and no attempts are left, `cancelled`, or a timeout). A job queued again after its worker was lost gets a `requeued`
+with an `end` event: the worker's, or one Tray adds when the run ends another way (`lost` when its worker restarted,
+or went offline and no attempts are left, `cancelled`, or a timeout). A job queued again after its worker was lost gets a `requeued`
 status, and its next attempt's events follow on the same stream.
 
 Workers on an older plugin (`capabilities` is empty in `GET /api/v1/workers`) need the shared `tray.carte.*` login

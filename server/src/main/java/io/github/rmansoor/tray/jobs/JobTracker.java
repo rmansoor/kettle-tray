@@ -1,6 +1,7 @@
 package io.github.rmansoor.tray.jobs;
 
 import io.github.rmansoor.tray.events.RunEventBuffer;
+import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.runs.RunState;
 import java.time.Instant;
 import org.slf4j.Logger;
@@ -59,6 +60,22 @@ public class JobTracker {
           // with the run's state.
           eventBuffer.finalise(trayJobId, state.wire(), why);
         }
+      }
+      case LOST -> { } // a worker doesn't report this; see onWorkerRestarted
+    }
+  }
+
+  /**
+   * The worker restarted (CWDI-340): the jobs it was running are lost. They are never queued again by Tray, whatever
+   * their {@code maxAttempts}: the old process may have done part of the work. A job that is only DISPATCHED stays as
+   * it is, because the new process may have received it; if nobody reports its run, the ack timeout ends it.
+   */
+  public void onWorkerRestarted(String workerId, String why, Instant now) {
+    for (JobRow job : jobs.findRunningOn(workerId)) {
+      if (jobs.endActive(job.jobId(), JobState.RUNNING, workerId, JobState.LOST, now, why)) {
+        jobs.recordAttempt(job.jobId(), "LOST", true, now, why);
+        audit.info("job {} LOST: worker {} restarted", job.jobId(), workerId);
+        eventBuffer.finalise(job.jobId(), "lost", why);
       }
     }
   }

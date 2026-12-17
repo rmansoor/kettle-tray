@@ -63,6 +63,7 @@ paths:
       description: |
         Called once Carte's web server is listening. Registering again with the same
         `workerId` updates the record and starts a new lease, so a restart keeps its history.
+        A `startedAt` other than the one before means a new process: runs the old one hadn't ended are `lost`.
         Tray rejects an `advertisedUrl` that isn't http/https, or that points to a loopback
         or link-local address, unless Tray runs in dev mode.
       security:
@@ -440,7 +441,7 @@ paths:
         gets an `error` event saying how many. A run's events are kept 10 minutes after it ends.
 
         **The end.** A run's stream ends with one `end` event whose `data.state` is `finished`, `failed`, `stopped`,
-        `lost` (its worker went offline and it has no attempts left) or `cancelled`. The worker sends it; Tray adds it
+        `lost` (its worker restarted, or went offline and it has no attempts left) or `cancelled`. The worker sends it; Tray adds it
         (`data.synthetic: true`, with `data.reason`) when the run ended without one. A run queued again after its
         worker was lost gets a `status` event with `data.state: requeued`, and its next attempt's events follow.
 
@@ -1209,8 +1210,10 @@ components:
 
     RunState:
       type: string
-      description: Normalised from Carte's status words (`Running`, `Finished (with errors)`, ...).
-      enum: [waiting, running, paused, stopped, finished, failed]
+      description: |
+        Normalised from Carte's status words (`Running`, `Finished (with errors)`, ...). `lost` is Tray's own: the
+        worker restarted before it reported the run's end, so how and when it ended isn't known (`error` says so).
+      enum: [waiting, running, paused, stopped, finished, failed, lost]
 
     Labels:
       type: object
@@ -1621,7 +1624,8 @@ components:
       description: |
         `QUEUED` → `DISPATCHED` (sent to a worker) → `RUNNING` → `FINISHED` or `FAILED`. Any job that hasn't ended
         can be `CANCELLED`. A job whose worker goes `OFFLINE` or deregisters, or that its worker never reports within
-        `tray.dispatch.ack-timeout`, is `LOST`, or queued again while it has attempts left (`maxAttempts`). A run
+        `tray.dispatch.ack-timeout`, is `LOST`, or queued again while it has attempts left (`maxAttempts`). A running job
+        whose worker restarts is `LOST` and never queued again: part of its work may be done. A run
         past `timeoutSeconds` is stopped on Carte and the job is `FAILED`.
       enum: [QUEUED, DISPATCHED, RUNNING, FINISHED, FAILED, CANCELLED, LOST]
 
@@ -1680,7 +1684,7 @@ components:
           minimum: 1
           maximum: 5
           default: 1
-          description: More than 1 lets Tray re-queue a run whose worker was lost. ETL isn't always safe to repeat.
+          description: More than 1 lets Tray re-queue a run whose worker was lost, but not one whose worker restarted. ETL isn't always safe to repeat.
 
     PlacementPreview:
       type: object
