@@ -1,0 +1,8 @@
+{
+  "state": "off",
+  "reason": "no_key",
+  "shortened": false,
+  "truncated": false,
+  "details": false,
+  "retentionDays": 14
+}

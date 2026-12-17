@@ -19,6 +19,8 @@ final class RunLogStub implements AutoCloseable {
   final List<Call> calls = new CopyOnWriteArrayList<>();
   volatile int status = 200;
   volatile String answer = "{}";
+  /** Instead of {@link #answer}, if set. */
+  volatile java.util.function.Function<Call, String> answers;
   volatile String location;
   /** Sends the answer's headers, then a byte every 50 ms without end. */
   volatile boolean drip;
@@ -36,8 +38,9 @@ final class RunLogStub implements AutoCloseable {
 
   private void handle(HttpExchange ex) throws IOException {
     var h = ex.getRequestHeaders();
-    calls.add(new Call(ex.getRequestMethod(), ex.getRequestURI().toString(), h.getFirst("X-Tray-Signature"),
-        h.getFirst("Authorization"), new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+    Call call = new Call(ex.getRequestMethod(), ex.getRequestURI().toString(), h.getFirst("X-Tray-Signature"),
+        h.getFirst("Authorization"), new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+    calls.add(call);
     try (ex) {
       if (location != null) {
         ex.getResponseHeaders().add("Location", location);
@@ -50,7 +53,7 @@ final class RunLogStub implements AutoCloseable {
           Thread.sleep(50);
         }
       }
-      byte[] b = answer.getBytes(StandardCharsets.UTF_8);
+      byte[] b = (answers == null ? answer : answers.apply(call)).getBytes(StandardCharsets.UTF_8);
       ex.sendResponseHeaders(status, b.length == 0 ? -1 : b.length);
       ex.getResponseBody().write(b);
     } catch (InterruptedException e) {

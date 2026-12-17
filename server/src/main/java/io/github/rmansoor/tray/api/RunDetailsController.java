@@ -62,7 +62,7 @@ class RunDetailsController {
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(details);
   }
 
-  private static List<RunPart> path(List<String> values) {
+  static List<RunPart> path(List<String> values) {
     if (values == null) {
       return List.of();
     }
