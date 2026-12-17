@@ -180,7 +180,8 @@ public record TrayProperties(
   }
 
   /**
-   * @param retentionDays runs not updated for this long are deleted (CWDI-175), and jobs that ended this long ago
+   * @param retentionDays runs not updated for this long are deleted (CWDI-175), and their logs with them (CWDI-250);
+   *     so are jobs that ended this long ago
    * @param logAllowHttp lets Tray fetch run logs from {@code http://} workers, where they travel unencrypted (CWDI-230)
    * @param logTimeout the most time a worker may take over one log request, up to its last byte; connecting has its own
    *     limit (tray.workers.connect-timeout). Shorter than the 5 s the Pentaho Server proxy waits by default, so the

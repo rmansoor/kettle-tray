@@ -1,0 +1,53 @@
+{
+  "kind": "job",
+  "state": "stopped",
+  "layoutId": "kq3VtE0m9bN2xYwA",
+  "entries": [
+    {
+      "name": "Start",
+      "copy": 0,
+      "execution": 1,
+      "state": "finished",
+      "started": "2026-12-08T10:03:12Z",
+      "ended": "2026-12-08T10:03:40Z",
+      "ms": 28000,
+      "result": true,
+      "errors": 0,
+      "opens": false
+    },
+    {
+      "name": "Left",
+      "copy": 0,
+      "execution": 1,
+      "state": "finished",
+      "started": "2026-12-08T10:03:12Z",
+      "ended": "2026-12-08T10:03:40Z",
+      "ms": 28000,
+      "result": true,
+      "errors": 0,
+      "opens": false
+    },
+    {
+      "name": "Right",
+      "copy": 0,
+      "execution": 1,
+      "state": "stopped",
+      "started": "2026-12-08T10:03:12Z",
+      "ended": "2026-12-08T10:03:40Z",
+      "ms": 28000,
+      "errors": 0,
+      "opens": false
+    },
+    {
+      "name": "After left",
+      "copy": 0,
+      "execution": 1,
+      "state": "stopped",
+      "started": "2026-12-08T10:03:12Z",
+      "ended": "2026-12-08T10:03:40Z",
+      "ms": 28000,
+      "errors": 0,
+      "opens": false
+    }
+  ]
+}
