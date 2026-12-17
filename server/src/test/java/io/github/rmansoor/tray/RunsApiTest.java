@@ -111,6 +111,44 @@ class RunsApiTest extends ApiTestSupport {
   }
 
   @Test
+  void runsOfAWorkerThatStaysAwayAreLostAfterADayUnlessItReportsThem() throws Exception {
+    online("w1");
+    online("w2");
+    String going = run("c-1", "trans", "going", "Running", "2026-12-08T09:59:00Z", null, null);
+    beat("w1", beatWithRuns(1, 1, going)).andExpect(status().isOk());
+    beat("w2", beatWithRuns(1, 1, run("c-2", "trans", "other", "Running", "2026-12-08T09:58:00Z", null, null)))
+        .andExpect(status().isOk());
+    clock.advance(Duration.ofSeconds(60));
+    reaper.run(); // both offline
+    clock.advance(Duration.ofHours(24).minusSeconds(1));
+    reaper.run();
+    adminGet("/api/v1/runs?status=lost").andExpect(jsonPath("$.runs", hasSize(0)));
+
+    online("w2"); // back, and silent about its run so far
+    clock.advance(Duration.ofSeconds(1));
+    reaper.run();
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[*].state", contains("lost", "running")))
+        .andExpect(jsonPath("$.runs[0].error")
+            .value("Tray hasn't heard from the worker for 24h, so how this run ended isn't known."));
+
+    online("w1"); // the same process, which was only cut off
+    beat("w1", beatWithRuns(1, 1, going)).andExpect(status().isOk());
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("running"))
+        .andExpect(jsonPath("$.runs[0].error").isEmpty());
+  }
+
+  @Test
+  void runsAreNotLostBecauseTrayItselfWasOffForADay() throws Exception {
+    online("w1");
+    beat("w1", beatWithRuns(1, 1, run("c-1", "trans", "going", "Running", "2026-12-08T09:59:00Z", null, null)))
+        .andExpect(status().isOk());
+    clock.advance(Duration.ofDays(2)); // no reaper in between
+    reaper.run();
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("OFFLINE"));
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("running"));
+  }
+
+  @Test
   void aDuplicateBeatDoesNotRewriteRuns() throws Exception {
     online("w1");
     beat("w1", beatWithRuns(5, 0, run("c-1", "trans", "t", "Finished", "2026-12-08T09:59:00Z", "2026-12-08T09:59:10Z", null)))

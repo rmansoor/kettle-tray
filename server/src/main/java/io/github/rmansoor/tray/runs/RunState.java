@@ -6,7 +6,7 @@ import java.util.Locale;
 /** A run's state, normalised from Carte's status words (contract: RunState). */
 public enum RunState {
   WAITING, RUNNING, PAUSED, STOPPED, FINISHED, FAILED,
-  /** Its worker restarted before it reported the end: how it ended is not known (CWDI-340). Only Tray says so. */
+  /** Its worker restarted, or was gone too long, before it reported the end: how it ended is not known (CWDI-340). Only Tray says so. */
   LOST;
 
   @JsonValue

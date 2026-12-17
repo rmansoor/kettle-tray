@@ -570,33 +570,66 @@ class DispatchTest extends ApiTestSupport {
         .andExpect(status().isOk());
   }
 
-  @Test
-  void aJobItsRestartedWorkerNoLongerKnowsIsLostAndNotSentAgain() throws Exception {
-    StubCarte held = worker("w1", 0);
-    String id = submit("\"maxAttempts\":3");
+  private static final String RESTARTED = "The worker restarted (its new process started at 2026-12-08T10:00:18Z) "
+      + "before it reported how this run ended.";
+
+  /** Dispatches the job to w1, reports it running, and brings w1 back as a new process within its lease. */
+  private StubCarte restartDuring(String id) throws Exception {
+    StubCarte w = cartes.get("w1");
     assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
-    int sent = held.bodies.size();
     beatRuns("w1", 1, run("carte-1", id, "Running", null));
     assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
-
-    clock.advance(Duration.ofSeconds(20)); // within the lease: never STALE or OFFLINE
-    registerAgain("w1", held, "2026-12-08T10:00:18Z");
+    clock.advance(Duration.ofSeconds(20)); // never STALE or OFFLINE
+    registerAgain("w1", w, "2026-12-08T10:00:18Z");
     beatRuns("w1", 0, "");
+    return w;
+  }
+
+  @Test
+  void aJobItsRestartedWorkerNoLongerKnowsIsLost() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    StubCarte w = restartDuring(id);
 
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("LOST");
-    assertThat(j.get("error").asText()).isEqualTo(
-        "The worker restarted (its new process started at 2026-12-08T10:00:18Z) before it reported how this run ended.");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: " + RESTARTED);
     ContractValidator.assertMatches("Job", j.toString());
-    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts[-1:].outcome").value("LOST"));
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(1))
+        .andExpect(jsonPath("$.attempts[0].outcome").value("LOST"))
+        .andExpect(jsonPath("$.attempts[0].error").value(RESTARTED));
     adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("lost"));
     assertThat(supervisor.superviseOnce()).isZero();
-    assertThat(dispatcher.dispatchOnce()).as("not sent again, though attempts are left").isZero();
-    assertThat(held.bodies).hasSize(sent);
+    assertThat(dispatcher.dispatchOnce()).as("not sent again by itself").isZero();
+    assertThat(w.bodies).hasSize(1);
 
     // A late report of the old run changes nothing for the job.
     beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
     assertThat(job(id).get("state").asText()).isEqualTo("LOST");
+  }
+
+  @Test
+  void aJobWithAttemptsLeftIsQueuedAgainWhenItsWorkerRestarts() throws Exception {
+    worker("w1", 0);
+    String id = submit("\"maxAttempts\":2");
+    StubCarte w = restartDuring(id);
+
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 2 lost: " + RESTARTED);
+    w.answer = w.answer.replace("carte-1", "carte-2");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(w.bodies).hasSize(2);
+    beatRuns("w1", 1, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z")); // the first attempt's run
+    assertThat(job(id).get("state").asText()).as("only its own run moves the second attempt").isEqualTo("DISPATCHED");
+    beatRuns("w1", 1, run("carte-2", id, "Running", null));
+    registerAgain("w1", w, "2026-12-08T10:00:19Z");
+
+    assertThat(job(id).get("state").asText()).as("no attempts left").isEqualTo("LOST");
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(2))
+        .andExpect(jsonPath("$.attempts[0].attempt").value(1)).andExpect(jsonPath("$.attempts[0].carteId").value("carte-1"))
+        .andExpect(jsonPath("$.attempts[0].outcome").value("LOST")).andExpect(jsonPath("$.attempts[0].error").value(RESTARTED))
+        .andExpect(jsonPath("$.attempts[1].attempt").value(2)).andExpect(jsonPath("$.attempts[1].carteId").value("carte-2"));
   }
 
   @Test

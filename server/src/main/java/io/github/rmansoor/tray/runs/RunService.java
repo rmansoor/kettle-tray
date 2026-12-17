@@ -4,6 +4,7 @@ import io.github.rmansoor.tray.api.Dtos.RunDelta;
 import io.github.rmansoor.tray.api.Dtos.RunPage;
 import io.github.rmansoor.tray.api.Dtos.RunTotals;
 import io.github.rmansoor.tray.api.Dtos.TrayRun;
+import io.github.rmansoor.tray.jobs.JobSupervisor;
 import io.github.rmansoor.tray.jobs.JobTracker;
 import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.runs.RunRepository.Filter;
@@ -81,6 +82,19 @@ public class RunService {
       log.warn("worker {} restarted: {} run(s) it had not ended are lost", workerId, n);
     }
     tracker.onWorkerRestarted(workerId, why, now);
+  }
+
+  /**
+   * Ends the runs of workers that have been gone for {@code after} (CWDI-340). If such a worker comes back, it registers
+   * again and reports all its runs, and what it says replaces this.
+   */
+  @Transactional
+  public void loseRunsOfGoneWorkers(Duration after, Instant now) {
+    int n = repo.endLostOfGoneWorkers(now.minus(after), "Tray hasn't heard from the worker for "
+        + JobSupervisor.human(after) + ", so how this run ended isn't known.", now);
+    if (n > 0) {
+      log.warn("{} run(s) are lost: their workers have been gone for {}", n, JobSupervisor.human(after));
+    }
   }
 
   /** Runs that hold a slot on the worker now. */

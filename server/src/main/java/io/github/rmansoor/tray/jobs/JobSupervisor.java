@@ -126,7 +126,7 @@ public class JobSupervisor {
   }
 
   /** "2m", "90s", "1h30m". */
-  static String human(Duration d) {
+  public static String human(Duration d) {
     long s = d.toSeconds();
     if (s % 60 != 0 || s < 60) {
       return s + "s";

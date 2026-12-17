@@ -142,6 +142,20 @@ public class RunRepository {
         .update();
   }
 
+  /**
+   * Ends the unfinished runs of workers that have been OFFLINE or DEREGISTERED since before the cutoff. Their newest
+   * event tells since when, not their last heartbeat: while Tray itself was off, workers only seemed silent.
+   */
+  public int endLostOfGoneWorkers(Instant cutoff, String why, Instant now) {
+    return jdbc.sql("""
+            UPDATE tray_run SET state = 'lost', error = ?, updated_at = ?
+            WHERE state IN ('waiting', 'running', 'paused') AND worker_id IN (
+              SELECT w.worker_id FROM tray_worker w WHERE w.state IN ('OFFLINE', 'DEREGISTERED') AND NOT EXISTS (
+                SELECT 1 FROM tray_worker_event e WHERE e.worker_id = w.worker_id AND e.event_at > ?))""")
+        .params(why, ts(now), ts(cutoff))
+        .update();
+  }
+
   /** Retention: runs not updated since the cutoff. */
   public int deleteUpdatedBefore(Instant cutoff) {
     return jdbc.sql("DELETE FROM tray_run WHERE updated_at < ?").param(ts(cutoff)).update();

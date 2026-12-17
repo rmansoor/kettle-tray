@@ -66,17 +66,24 @@ public class JobTracker {
   }
 
   /**
-   * The worker restarted (CWDI-340): the jobs it was running are lost. They are never queued again by Tray, whatever
-   * their {@code maxAttempts}: the old process may have done part of the work. A job that is only DISPATCHED stays as
-   * it is, because the new process may have received it; if nobody reports its run, the ack timeout ends it.
+   * The worker restarted (CWDI-340): the jobs it was running are lost, or back in the queue if they have attempts left
+   * ({@code maxAttempts}), as when a worker goes offline. A job that is only DISPATCHED stays as it is, because the new
+   * process may have received it; if nobody reports its run, the ack timeout ends it. Runs in the registration's
+   * transaction, with the jobs locked, so nobody can move one between the two changes below.
    */
   public void onWorkerRestarted(String workerId, String why, Instant now) {
-    for (JobRow job : jobs.findRunningOn(workerId)) {
-      if (jobs.endActive(job.jobId(), JobState.RUNNING, workerId, JobState.LOST, now, why)) {
-        jobs.recordAttempt(job.jobId(), "LOST", true, now, why);
-        audit.info("job {} LOST: worker {} restarted", job.jobId(), workerId);
+    for (JobRow job : jobs.findRunningForUpdate(workerId)) {
+      boolean retry = job.attempts() < job.maxAttempts();
+      String error = "attempt " + job.attempts() + " of " + job.maxAttempts() + " lost: " + why;
+      jobs.recordAttempt(job.jobId(), "LOST", true, now, why);
+      if (retry) {
+        jobs.requeueLost(job.jobId(), JobState.RUNNING, workerId, error);
+        eventBuffer.requeued(job.jobId(), why);
+      } else {
+        jobs.endActive(job.jobId(), JobState.RUNNING, workerId, JobState.LOST, now, error);
         eventBuffer.finalise(job.jobId(), "lost", why);
       }
+      audit.info("job {} {}: worker {} restarted", job.jobId(), retry ? "re-queued" : "LOST", workerId);
     }
   }
 }

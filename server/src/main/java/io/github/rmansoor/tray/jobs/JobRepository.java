@@ -241,8 +241,8 @@ public class JobRepository {
         .list();
   }
 
-  public List<JobRow> findRunningOn(String workerId) {
-    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'RUNNING' AND worker_id = ? ORDER BY queue_seq")
+  public List<JobRow> findRunningForUpdate(String workerId) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'RUNNING' AND worker_id = ? ORDER BY queue_seq FOR UPDATE")
         .param(workerId)
         .query(JobRepository::map)
         .list();
