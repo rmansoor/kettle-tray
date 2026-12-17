@@ -80,7 +80,7 @@ public class JobService {
         blankToNull(s.source().repository()), json.writeValueAsString(parameters), json.writeValueAsString(variables),
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
-        null, null);
+        null, null, null);
     repo.insert(row);
     audit.info("job {} queued: {} {} '{}' by {}", row.jobId(), row.kind(), row.sourcePath(), row.name(), submittedBy);
     return toJob(repo.find(row.jobId()).orElseThrow());
@@ -147,7 +147,7 @@ public class JobService {
     repo.find(jobId).orElseThrow(() -> unknownJob(jobId));
     return repo.findAttempts(jobId).stream()
         .map(a -> new JobAttempt(a.attempt(), a.counted(), a.workerId(), a.carteId(), a.dispatchedAt(),
-            a.startedAt(), a.endedAt(), a.outcome(), a.error()))
+            a.startedAt(), a.endedAt(), a.outcome(), a.error(), a.errorCode()))
         .toList();
   }
 
@@ -174,7 +174,7 @@ public class JobService {
         List.copyOf(readMap(j.parametersJson()).keySet()), List.copyOf(readMap(j.variablesJson()).keySet()),
         readMap(j.requiredLabelsJson()), j.priority(), j.timeoutSeconds(), j.maxAttempts(), j.attempts(),
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
-        j.placement(), j.error());
+        j.placement(), j.error(), j.errorCode());
   }
 
   Map<String, String> readMap(String text) {

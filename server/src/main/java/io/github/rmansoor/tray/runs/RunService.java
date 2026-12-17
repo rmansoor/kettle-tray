@@ -62,7 +62,7 @@ public class RunService {
       String trayJobId = jobId(d.trayJobId());
       repo.upsert(new RunRow(
           workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
-          error, startedAt, endedAt, now, now, sortAt));
+          error, null, startedAt, endedAt, now, now, sortAt));
       kept.onRun(workerId, d.carteId(), state, endedAt, now);
       tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now);
     }
@@ -77,7 +77,7 @@ public class RunService {
   public void workerRestarted(String workerId, Instant startedAt, Instant now) {
     String why = "The worker restarted (its new process started at " + startedAt.truncatedTo(ChronoUnit.SECONDS)
         + ") before it reported how this run ended.";
-    int n = repo.endLost(workerId, why, now);
+    int n = repo.endLost(workerId, LostReason.WORKER_RESTARTED, why, now);
     if (n > 0) {
       log.warn("worker {} restarted: {} run(s) it had not ended are lost", workerId, n);
     }
@@ -133,7 +133,7 @@ public class RunService {
         ? Duration.between(r.startedAt(), r.endedAt()).toMillis()
         : null;
     return new TrayRun(r.workerId(), r.workerName(), r.carteId(), r.trayJobId(), r.kind(), r.name(), r.state(),
-        r.status(), r.error(), r.startedAt(), r.endedAt(), duration);
+        r.status(), r.error(), r.errorCode(), r.startedAt(), r.endedAt(), duration);
   }
 
   /** The cursor is opaque to callers: base64url of "sortAt|workerId|carteId". */

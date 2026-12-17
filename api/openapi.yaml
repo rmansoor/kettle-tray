@@ -442,7 +442,7 @@ paths:
 
         **The end.** A run's stream ends with one `end` event whose `data.state` is `finished`, `failed`, `stopped`,
         `lost` (its worker restarted or went offline, and it has no attempts left) or `cancelled`. The worker sends it; Tray adds it
-        (`data.synthetic: true`, with `data.reason`) when the run ended without one. A run queued again after its
+        (`data.synthetic: true`, with `data.reason`, and `data.code` for a lost run: `ErrorCode`) when the run ended without one. A run queued again after its
         worker was lost gets a `status` event with `data.state: requeued`, and its next attempt's events follow.
 
         **Access.** Admins may read any run. A submitter may read only the runs of jobs it submitted, by the job's
@@ -1418,6 +1418,7 @@ components:
         state: { $ref: '#/components/schemas/RunState' }
         status: { type: string, description: Carte's original status word. }
         error: { type: [string, 'null'] }
+        errorCode: { $ref: '#/components/schemas/ErrorCode' }
         startedAt: { type: [string, 'null'], format: date-time }
         endedAt: { type: [string, 'null'], format: date-time }
         durationMs: { type: [integer, 'null'], minimum: 0 }
@@ -1631,6 +1632,17 @@ components:
         past `timeoutSeconds` is stopped on Carte and the job is `FAILED`.
       enum: [QUEUED, DISPATCHED, RUNNING, FINISHED, FAILED, CANCELLED, LOST]
 
+    ErrorCode:
+      type: string
+      description: |
+        Why Tray gave a run or a job's attempt up, for readers that use their own words. Absent for every other error.
+        More codes may follow: for one you don't know, show `error`, which says the same as a sentence.
+
+        * `worker_restarted`: the worker came back as a new process, which doesn't have the run.
+        * `worker_gone`: the worker went offline or deregistered.
+        * `not_reported`: Tray sent the job, and its worker didn't report the run within `tray.dispatch.ack-timeout`.
+      examples: [worker_restarted, worker_gone, not_reported]
+
     JobAttempt:
       type: object
       additionalProperties: false
@@ -1647,6 +1659,7 @@ components:
           type: string
           enum: [FINISHED, FAILED, LOST, TIMED_OUT, CANCELLED, REFUSED, REJECTED]
         error: { type: [string, 'null'] }
+        errorCode: { $ref: '#/components/schemas/ErrorCode' }
 
     JobSource:
       type: object
@@ -1762,6 +1775,7 @@ components:
           description: |
             Why the job failed, or, while it is queued again, why the last worker didn't start it (that worker is
             then skipped for this job). A refusal doesn't count as an attempt.
+        errorCode: { $ref: '#/components/schemas/ErrorCode' }
 
     Error:
       type: object

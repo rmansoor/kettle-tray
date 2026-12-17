@@ -101,7 +101,9 @@ class RunsApiTest extends ApiTestSupport {
         .andExpect(jsonPath("$.runs[1].status").value("Running"))
         .andExpect(jsonPath("$.runs[1].endedAt").isEmpty())
         .andExpect(jsonPath("$.runs[1].error").value("The worker restarted (its new process started at "
-            + "2026-12-08T10:00:30Z) before it reported how this run ended."));
+            + "2026-12-08T10:00:30Z) before it reported how this run ended."))
+        .andExpect(jsonPath("$.runs[1].errorCode").value("worker_restarted"))
+        .andExpect(jsonPath("$.runs[0].errorCode").doesNotExist());
     assertMatchesResponse("/runs", "get", 200, body(r));
     adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.snapshot.runningCount").value(1));
     adminGet("/api/v1/runs?status=lost").andExpect(jsonPath("$.runs", hasSize(2)));
@@ -129,12 +131,13 @@ class RunsApiTest extends ApiTestSupport {
     reaper.run();
     adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[*].state", contains("lost", "running")))
         .andExpect(jsonPath("$.runs[0].error")
-            .value("Tray hasn't heard from the worker for 24h, so how this run ended isn't known."));
+            .value("Tray hasn't heard from the worker for 24h, so how this run ended isn't known."))
+        .andExpect(jsonPath("$.runs[0].errorCode").value("worker_gone"));
 
     online("w1"); // the same process, which was only cut off
     beat("w1", beatWithRuns(1, 1, going)).andExpect(status().isOk());
     adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("running"))
-        .andExpect(jsonPath("$.runs[0].error").isEmpty());
+        .andExpect(jsonPath("$.runs[0].error").isEmpty()).andExpect(jsonPath("$.runs[0].errorCode").doesNotExist());
   }
 
   @Test

@@ -367,6 +367,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 went OFFLINE while it held the job");
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_gone");
     JsonNode a = attempts(id);
     assertThat(a).hasSize(1);
     assertThat(a.get(0).get("outcome").asText()).isEqualTo("LOST");
@@ -417,6 +418,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 didn't report the run within 2m");
+    assertThat(j.get("errorCode").asText()).isEqualTo("not_reported");
   }
 
   @Test
@@ -594,6 +596,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: " + RESTARTED);
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_restarted");
     ContractValidator.assertMatches("Job", j.toString());
     adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(1))
         .andExpect(jsonPath("$.attempts[0].outcome").value("LOST"))
@@ -617,9 +620,11 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("QUEUED");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 2 lost: " + RESTARTED);
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_restarted");
     w.answer = w.answer.replace("carte-1", "carte-2");
     assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
     assertThat(w.bodies).hasSize(2);
+    assertThat(job(id).has("errorCode")).as("the new attempt has no error").isFalse();
     beatRuns("w1", 1, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z")); // the first attempt's run
     assertThat(job(id).get("state").asText()).as("only its own run moves the second attempt").isEqualTo("DISPATCHED");
     beatRuns("w1", 1, run("carte-2", id, "Running", null));
@@ -629,6 +634,7 @@ class DispatchTest extends ApiTestSupport {
     adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(2))
         .andExpect(jsonPath("$.attempts[0].attempt").value(1)).andExpect(jsonPath("$.attempts[0].carteId").value("carte-1"))
         .andExpect(jsonPath("$.attempts[0].outcome").value("LOST")).andExpect(jsonPath("$.attempts[0].error").value(RESTARTED))
+        .andExpect(jsonPath("$.attempts[0].errorCode").value("worker_restarted"))
         .andExpect(jsonPath("$.attempts[1].attempt").value(2)).andExpect(jsonPath("$.attempts[1].carteId").value("carte-2"));
   }
 
