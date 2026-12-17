@@ -80,7 +80,13 @@ Outside dev, Tray won't start without both tokens:
 | `tray.legacy.poll-allow-http` | `TRAY_LEGACY_POLL_ALLOW_HTTP` | false: the `tray.carte.*` login is never sent to an `http://` legacy worker, so such workers aren't polled. `true` sends it unencrypted, with a warning at start-up |
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
-| `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 10: runs not updated for this many days are deleted |
+| `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 14: runs not updated for this many days are deleted, and their kept logs with them |
+| `tray.runs.logs.key` | `TRAY_RUNS_LOGS_KEY` | empty: no logs are kept. 32 random bytes in Base64 that encrypt the kept logs. See [Kept run logs](#kept-run-logs-cwdi-250) |
+| `tray.runs.logs.key-file` | `TRAY_RUNS_LOGS_KEYFILE` | empty. Instead of the key: a file with the key in its first line and older keys in the next |
+| `tray.runs.logs.old-keys` | `TRAY_RUNS_LOGS_OLDKEYS` | empty. Keys used before, separated by commas, so that what they encrypted can still be read |
+| `tray.runs.logs.retention-days` | `TRAY_RUNS_LOGS_RETENTIONDAYS` | 14: kept logs are deleted this many days after the run ended. If `tray.runs.retention-days` is shorter, that time counts for the logs too |
+| `tray.runs.logs.max-size` | `TRAY_RUNS_LOGS_MAXSIZE` | 5MB of text for one log. Of a longer one, Tray keeps the first fifth and the end, and says so |
+| `tray.runs.logs.total-size` | `TRAY_RUNS_LOGS_TOTALSIZE` | 2GB for all kept logs, compressed. The oldest are deleted first, and their runs say so |
 | `tray.runs.log-allow-http` | `TRAY_RUNS_LOG_ALLOW_HTTP` | false: Tray fetches run logs only from `https://` workers. `true` allows `http://`, where logs travel unencrypted, with a warning at start-up; the worker must allow it too (`log_allow_http`) |
 | `tray.runs.log-timeout` | `TRAY_RUNS_LOG_TIMEOUT` | 4s: the most time a worker may take over one log request, up to its last byte. Keep it below `tray.timeoutMs` (5000) in Pentaho Server's `tray.properties`, or its proxy gives up before Tray can say why |
 | `tray.placement.slots-weight`, `load-weight`, `heap-weight` | `TRAY_PLACEMENT_SLOTSWEIGHT`, ... | 1, 0.5, 0.25 |
@@ -150,7 +156,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | Heartbeat interval | 15 s (Tray can change it in each response) |
 | Lease | 60 s |
 | Approval for new workers | Off (`tray.approval-required`); recommended on in production |
-| Run history retention | 10 days (configurable) |
+| Run history retention | 14 days (configurable) |
 | Worker state history | 90 days |
 | Metrics | 1-minute buckets for 7 days, 1-hour roll-ups for 90 days |
 
@@ -193,13 +199,43 @@ Logs can hold SQL, host names and passwords, so:
 
 - **Only the admin token** can read them, as with the run history. Submit tokens can't, not even for their own jobs.
 - **https only**, unless both Tray (`tray.runs.log-allow-http`) and the worker (`log_allow_http`) allow http.
-- **Nothing is kept.** Answers are `no-store`, and the text is never written to Tray's database or log. The audit log
+- **Nothing of these answers is kept.** They are `no-store`, and the text is never written to Tray's log. (Logs of ended
+  runs are kept only as described below.) The audit log
   records each read: worker, run and position.
 - **Limits:** 256 KiB of text and `tray.runs.log-timeout` per request.
 
 A 404 means the run is gone; Carte keeps finished runs and their logs only for a while. A 409 means this worker can't
 give the log now, and its `error` says why. The worker needs both the Tray plugin and a Carte engine from CWDI-230 or
 later: with a newer plugin on an older engine, Carte asks for its own login and the answer is `run_log_unavailable`.
+
+## Kept run logs (CWDI-250)
+
+With an encryption key set, Tray keeps the log, the final figures and the diagram of every run that ended, for 14 days.
+They can be read after the worker has dropped the run or is gone. Without a key, none are kept and the Tray page says so;
+the run history works either way. Tray never makes a key itself:
+
+```bash
+openssl rand -base64 32 > /etc/tray/run-log-key && chmod 600 /etc/tray/run-log-key
+export TRAY_RUNS_LOGS_KEYFILE=/etc/tray/run-log-key   # then restart Tray
+```
+
+- **Back the key up, apart from the database.** Without it, the logs kept so far can't be read by anybody. New logs are
+  kept with the new key.
+- **To change the key,** put the new one first and leave the old one in the next line (or in `tray.runs.logs.old-keys`)
+  for as long as logs are kept. Tray's log names keys by an id that says nothing about them.
+- **In the database** everything is compressed and then encrypted with AES-256-GCM, each record for its own worker and
+  run. Names, times and errors in the run history aren't encrypted.
+- **Deleted means deleted:** at start-up and every hour, and an expired log isn't shown even before that. Backups of the
+  database keep what they hold until you delete them; encrypted logs in them need the key.
+- **Fetching:** when a heartbeat says that a run ended, Tray asks the worker, two logs at a time and by the same rules as
+  above: signed calls, allowed addresses, https unless http is allowed. If that fails, it tries again after 15 seconds,
+  then after ever longer pauses of up to an hour, for 24 hours. After that the log is "not available", with the reason. A
+  log is lost when the worker restarts or drops the run before Tray got it.
+- **Reading** needs the admin token. Every reading is in the audit log, and the line is written before the log is sent:
+  with that logger turned off (`logging.level.io.github.rmansoor.tray.audit`), Tray shows no kept log. Tray can't notice
+  when the line is lost later, e.g. on a full disk.
+
+`GET /api/v1/runs/{workerId}/{carteId}/kept` says whether a log is kept; `.../kept/log` and `.../kept/details` return it.
 
 ## Run details (CWDI-247)
 

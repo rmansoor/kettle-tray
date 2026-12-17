@@ -540,7 +540,7 @@ paths:
       operationId: getRunLog
       summary: Part of a run's log, fetched from its worker (CWDI-230)
       description: |
-        Tray asks the worker for the log on every request, with a signed call, and stores nothing. Admin only, as the
+        Tray asks the worker for the log on every request, with a signed call, and stores nothing of the answer. Admin only, as the
         run history is: a log can hold SQL, host names and passwords. Answers are never cached.
 
         Start without `fromLine` for the end of the log, then send the last `nextLine` to continue. While `more` is
@@ -653,6 +653,129 @@ paths:
           description: |
             The details can't be had from this worker now. `error` says why, as for the log: `run_details_unsupported`,
             `run_details_http_refused`, `run_details_unavailable`, `worker_unreachable` or `invalid_state`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runs/{workerId}/{carteId}/kept:
+    get:
+      tags: [admin]
+      operationId: getKeptLog
+      summary: Whether Tray keeps the log of an ended run, until when, and if not, why (CWDI-250)
+      description: |
+        Says nothing of what is in the log. Tray keeps logs only when an encryption key is set
+        (`tray.runs.logs.key`); it fetches a run's log soon after the run has ended.
+      parameters:
+        - name: workerId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/WorkerIdValue' }
+        - name: carteId
+          in: path
+          required: true
+          description: The run's Carte object id, from `GET /runs`.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: What Tray has.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/KeptLog' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Tray doesn't know the run (`unknown_run`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runs/{workerId}/{carteId}/kept/log:
+    get:
+      tags: [admin]
+      operationId: getKeptLogText
+      summary: The kept log of an ended run, from its start (CWDI-250)
+      description: |
+        Also when the worker is gone. Admin only and never cached. Every call is written to the audit log before anything
+        is sent.
+
+        Start without `from`, then send the last `nextLine` while `more` is true. Here `nextLine` is a place in the kept
+        text, and an answer holds up to a million characters. `running` is always false.
+      parameters:
+        - name: workerId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/WorkerIdValue' }
+        - name: carteId
+          in: path
+          required: true
+          description: The run's Carte object id, from `GET /runs`.
+          schema: { type: string, maxLength: 128 }
+        - name: from
+          in: query
+          description: The `nextLine` of the previous answer. 0, the default, is the start.
+          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Part of the log.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunLog' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Tray keeps no log of this run (`not_kept`); `GET .../kept` says why.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            * `audit_off`: the audit log is turned off, and nobody gets a kept log without an audit line.
+            * `kept_log_locked`: the key that encrypted it isn't set any more.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runs/{workerId}/{carteId}/kept/details:
+    get:
+      tags: [admin]
+      operationId: getKeptDetails
+      summary: The final figures and the layout of an ended run, as kept with its log (CWDI-250)
+      description: |
+        As `GET /runs/{workerId}/{carteId}/details`, but also when the worker is gone. For a job, up to 50 of the
+        transformations and jobs that its entries ran are kept too.
+      parameters:
+        - name: workerId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/WorkerIdValue' }
+        - name: carteId
+          in: path
+          required: true
+          description: The run's Carte object id, from `GET /runs`.
+          schema: { type: string, maxLength: 128 }
+        - name: path
+          in: query
+          description: As for the details from the worker.
+          schema: { type: array, maxItems: 20, items: { type: string, maxLength: 207, pattern: '^[0-9]{1,6}:' } }
+      responses:
+        '200':
+          description: The figures at the end of the run.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunDetails' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Nothing is kept of the run (`not_kept`) or of this entry (`no_such_sub_run`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            * `audit_off`: the audit log is turned off, and nobody gets a kept log without an audit line.
+            * `kept_log_locked`: the key that encrypted it isn't set any more.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1309,6 +1432,27 @@ components:
         more: { type: boolean, description: The answer was full and the next part is ready now. }
         running: { type: boolean, description: The run hasn't ended on the worker. }
 
+    KeptLog:
+      type: object
+      additionalProperties: false
+      required: [state, shortened, truncated, details, retentionDays]
+      properties:
+        state:
+          type: string
+          enum: [off, none, wanted, kept, locked, unavailable, expired, dropped]
+          description: |
+            `off`: no logs are kept (`reason`: `no_key` or `bad_key`). `none`: the run hasn't ended, or ended before logs
+            were kept. `wanted`: to be fetched; `reason` is why the last try failed. `kept`. `locked`: kept, but its key
+            isn't set any more; `reason` names the key. `unavailable`: it couldn't be had; `reason` is the last error.
+            `expired`: deleted after `retentionDays`. `dropped`: deleted early, because kept logs took too much space.
+        reason: { type: string }
+        keptAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time, description: When it is deleted. }
+        shortened: { type: boolean, description: 'It was over the limit for one log: its start and its end are kept, and the text says what is left out.' }
+        truncated: { type: boolean, description: 'Lines were missing on the worker already, or may have been.' }
+        details: { type: boolean, description: The final figures and the layout are kept too. }
+        retentionDays: { type: integer, minimum: 1 }
+
     RunDetails:
       type: object
       additionalProperties: false
@@ -1337,6 +1481,10 @@ components:
 
     RunPartState:
       type: string
+      description: >-
+        In a job that was stopped, an entry is `stopped` when it ended after the last entry had started. It may have been
+        cut short or have just finished: Kettle doesn't say which. `result` is left out then.
+        A worker older than CWDI-248 calls an entry without a transformation, such as a shell script, `finished`.
       enum: [waiting, running, paused, finished, failed, stopped]
 
     RunStep:

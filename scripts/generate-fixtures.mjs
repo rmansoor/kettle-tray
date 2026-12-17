@@ -301,6 +301,13 @@ const files = {
       { name: 'fact_sales', copy: 0, execution: 1, state: 'running', started: '2026-12-08T10:03:41Z', opens: true },
     ],
   },
+  // The first case of the shared example, stopped-job.json in pentaho-kettle (plugins/tray) and pentaho-platform.
+  'run-details-job-stopped.json': {
+    kind: 'job', state: 'stopped', layoutId: 'kq3VtE0m9bN2xYwA',
+    entries: [['Start', true], ['Left', true], ['Right'], ['After left']].map(([name, result]) => ({
+      name, copy: 0, execution: 1, state: result ? 'finished' : 'stopped', started: '2026-12-08T10:03:12Z', ended: '2026-12-08T10:03:40Z', ms: 28000, ...(result && { result }), errors: 0, opens: false,
+    })),
+  },
   'run-details-trans.json': {
     kind: 'trans', state: 'running', execution: { number: 1, started: '2026-12-08T10:03:41Z' }, layoutId: 'Zb81uQnLr5TgPe0c',
     layout: {
@@ -325,6 +332,8 @@ const files = {
       { name: 'Rejected rows', state: 'running', read: 12, written: 12, input: 0, output: 13, updated: 0, rejected: 0, errors: 0, ms: 79000, rowsPerSecond: 0 },
     ],
   },
+  'kept-log.json': { state: 'kept', keptAt: '2026-12-08T10:03:45Z', expiresAt: '2026-12-22T10:03:41Z', shortened: false, truncated: false, details: true, retentionDays: 14 },
+  'kept-log-off.json': { state: 'off', reason: 'no_key', shortened: false, truncated: false, details: false, retentionDays: 14 },
   'run-control.json': { applied: true, state: 'stopping', jobCancelled: false },
   'error-unknown-worker.json': { error: 'unknown_worker', message: 'No worker carte-worker-7f9c; register again.' },
 };

@@ -155,6 +155,14 @@ public final class Dtos {
     }
   }
 
+  /**
+   * GET /runs/{workerId}/{carteId}/kept (contract: KeptLog): whether Tray keeps the log of an ended run, until when, and
+   * if not, why.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record KeptLog(String state, String reason, Instant keptAt, Instant expiresAt, boolean shortened,
+      boolean truncated, boolean details, int retentionDays) {}
+
   /** An entry that leads into a job's sub-run: its name and copy number. */
   public record RunPart(String name, int copy) {}
 
