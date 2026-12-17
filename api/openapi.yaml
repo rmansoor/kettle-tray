@@ -1594,7 +1594,8 @@ components:
           maxLength: 32
           description: |
             Who queued the job: `admin`, `submitter` (the default `tray.submit-token`), or the name of a named submit
-            token (`tray.submitters.<name>`, CWDI-209). Only that submitter (or an admin) may read the run's live events.
+            token (`tray.submitters.<name>`, CWDI-209). Only that submitter (or an admin) may read or cancel
+            the job and read the run's live events; for anyone else it is `unknown_job`.
         workerId: { type: [string, 'null'] }
         carteId: { type: [string, 'null'], description: "The run's Carte object id on the worker, once known." }
         dispatchedAt: { type: [string, 'null'], format: date-time }

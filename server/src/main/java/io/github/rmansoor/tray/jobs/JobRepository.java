@@ -6,13 +6,19 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 /** The {@code tray_job} table: the queue and every job's outcome. */
 @Repository
@@ -53,10 +59,23 @@ public class JobRepository {
   /** Dispatch order: higher priority first, then the order of submission. */
   static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
 
-  private final JdbcClient jdbc;
+  /** A job in one of these has ended for good. One that is lost with attempts left goes back to QUEUED instead. */
+  static final Set<JobState> ENDED = EnumSet.of(JobState.FINISHED, JobState.FAILED, JobState.CANCELLED, JobState.LOST);
+  private static final String IS_ENDED = "state IN ('FINISHED', 'FAILED', 'CANCELLED', 'LOST')";
+  /** A map that still has a value. Names can't hold a colon or a quote, and a removed value is JSON null. */
+  private static final String HAS_VALUES = "(parameters LIKE '%:\"%' OR variables LIKE '%:\"%')";
+  private static final TypeReference<Map<String, String>> MAP = new TypeReference<>() {};
+  /** Jobs changed in one step when ended jobs are cleaned up. */
+  static final int BATCH = 500;
 
-  public JobRepository(JdbcClient jdbc) {
+  private final JdbcClient jdbc;
+  private final JdbcTemplate template;
+  private final JsonMapper json;
+
+  public JobRepository(JdbcClient jdbc, JdbcTemplate template, JsonMapper json) {
     this.jdbc = jdbc;
+    this.template = template;
+    this.json = json;
   }
 
   public void insert(JobRow j) {
@@ -112,11 +131,12 @@ public class JobRepository {
 
   /** Moves a job between states only if it is still in {@code from}; false when someone else moved it first. */
   public boolean compareAndSetState(String jobId, JobState from, JobState to, Instant endedAt, String error) {
-    return jdbc.sql("""
+    boolean moved = jdbc.sql("""
             UPDATE tray_job SET state = ?, ended_at = COALESCE(?, ended_at), error = COALESCE(?, error)
             WHERE job_id = ? AND state = ?""")
         .params(to.name(), ts(endedAt), error, jobId, from.name())
         .update() == 1;
+    return dropValuesIfEnded(moved, jobId, to);
   }
 
   // ---- Dispatch (CWDI-189). Each change is one conditional UPDATE, so two writers can't both move a job.
@@ -153,9 +173,10 @@ public class JobRepository {
 
   /** Ends a job that is still {@code from}. */
   public boolean finish(String jobId, JobState from, JobState to, Instant endedAt, String error) {
-    return jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ?, error = ? WHERE job_id = ? AND state = ?")
+    boolean moved = jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ?, error = ? WHERE job_id = ? AND state = ?")
         .params(to.name(), ts(endedAt), error, jobId, from.name())
         .update() == 1;
+    return dropValuesIfEnded(moved, jobId, to);
   }
 
   /** A dispatched job the worker reports running: RUNNING, with its Carte id and start time. */
@@ -170,12 +191,13 @@ public class JobRepository {
   /** A dispatched or running job the worker reports ended. */
   public boolean markEnded(String jobId, String workerId, String carteId, JobState to, Instant startedAt,
       Instant endedAt, String error) {
-    return jdbc.sql("""
+    boolean moved = jdbc.sql("""
             UPDATE tray_job SET state = ?, carte_id = ?, started_at = COALESCE(started_at, ?), ended_at = ?, error = ?
             WHERE job_id = ? AND state IN ('DISPATCHED', 'RUNNING') AND worker_id = ?
               AND (carte_id IS NULL OR carte_id = ?)""")
         .params(to.name(), carteId, ts(startedAt), ts(endedAt), error, jobId, workerId, carteId)
         .update() == 1;
+    return dropValuesIfEnded(moved, jobId, to);
   }
 
   /** Why a queued job is still waiting, written only when it changes. */
@@ -253,11 +275,74 @@ public class JobRepository {
 
   /** Ends a job its worker holds (lost, timed out, cancelled), if it is still {@code from} on that worker. */
   public boolean endActive(String jobId, JobState from, String workerId, JobState to, Instant endedAt, String error) {
-    return jdbc.sql("""
+    boolean moved = jdbc.sql("""
             UPDATE tray_job SET state = ?, ended_at = ?, error = ?
             WHERE job_id = ? AND state = ? AND worker_id = ?""")
         .params(to.name(), ts(endedAt), error, jobId, from.name(), workerId)
         .update() == 1;
+    return dropValuesIfEnded(moved, jobId, to);
+  }
+
+  // ---- What is kept of ended jobs.
+
+  private boolean dropValuesIfEnded(boolean moved, String jobId, JobState to) {
+    if (moved && ENDED.contains(to)) {
+      jdbc.sql("SELECT job_id, parameters, variables FROM tray_job WHERE job_id = ?").param(jobId)
+          .query(JobRepository::values).optional().ifPresent(v -> dropValues(List.of(v)));
+    }
+    return moved;
+  }
+
+  private record Values(String jobId, String parameters, String variables) {}
+
+  private static Values values(ResultSet rs, int row) throws SQLException {
+    return new Values(rs.getString("job_id"), rs.getString("parameters"), rs.getString("variables"));
+  }
+
+  /** Nothing needs the values of an ended job. Their names stay, because the API lists them. */
+  private void dropValues(List<Values> jobs) {
+    template.batchUpdate("UPDATE tray_job SET parameters = ?, variables = ? WHERE job_id = ? AND " + IS_ENDED, jobs, BATCH,
+        (ps, v) -> {
+          ps.setString(1, namesOnly(v.parameters()));
+          ps.setString(2, namesOnly(v.variables()));
+          ps.setString(3, v.jobId());
+        });
+  }
+
+  private String namesOnly(String map) {
+    Map<String, String> out = new TreeMap<>(json.readValue(map, MAP));
+    out.replaceAll((name, value) -> null);
+    return json.writeValueAsString(out);
+  }
+
+  /**
+   * Drops the values of up to {@link #BATCH} ended jobs that still have them: those that ended under an older Tray, or
+   * just before Tray stopped. Returns the last job id it changed, to go on from, or null when none are left.
+   */
+  public String dropLeftValues(String afterJobId) {
+    List<Values> jobs = jdbc.sql("SELECT job_id, parameters, variables FROM tray_job WHERE job_id > ? AND " + IS_ENDED
+            + " AND " + HAS_VALUES + " ORDER BY job_id LIMIT ?")
+        .params(afterJobId, BATCH)
+        .query(JobRepository::values)
+        .list();
+    if (jobs.isEmpty()) {
+      return null;
+    }
+    dropValues(jobs);
+    return jobs.get(jobs.size() - 1).jobId();
+  }
+
+  /** Deletes up to {@link #BATCH} jobs that ended before {@code cutoff}, with their attempts; returns how many. */
+  public int deleteEndedBefore(Instant cutoff) {
+    List<String> ids = jdbc.sql("SELECT job_id FROM tray_job WHERE " + IS_ENDED
+            + " AND COALESCE(ended_at, submitted_at) < ? ORDER BY queue_seq LIMIT ?")
+        .params(ts(cutoff), BATCH)
+        .query(String.class)
+        .list();
+    for (String table : new String[] {"tray_job_attempt", "tray_job"}) {
+      template.batchUpdate("DELETE FROM " + table + " WHERE job_id = ?", ids, BATCH, (ps, id) -> ps.setString(1, id));
+    }
+    return ids.size();
   }
 
   /** A job Tray handed to a worker that hasn't ended yet. */

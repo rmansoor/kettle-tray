@@ -12,5 +12,11 @@ public interface PlacementPolicy {
    * @param workers every known worker
    * @param excluded workers this job must not go to (for instance, ones that already refused it)
    */
-  PlacementDecision place(Map<String, String> requiredLabels, Collection<WorkerLoad> workers, Set<String> excluded);
+  default PlacementDecision place(Map<String, String> requiredLabels, Collection<WorkerLoad> workers, Set<String> excluded) {
+    return place(requiredLabels, workers, excluded, false);
+  }
+
+  /** @param hasValues the job has parameter or variable values, which not every worker may get */
+  PlacementDecision place(Map<String, String> requiredLabels, Collection<WorkerLoad> workers, Set<String> excluded,
+      boolean hasValues);
 }

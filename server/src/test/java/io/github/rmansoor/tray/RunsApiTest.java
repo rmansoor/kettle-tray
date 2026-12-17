@@ -169,7 +169,7 @@ class RunsApiTest extends ApiTestSupport {
         .andExpect(jsonPath("$.runs24h.total").value(2))
         .andExpect(jsonPath("$.runs24h.failed").value(1));
 
-    clock.advance(Duration.ofDays(10).minusMinutes(1));
+    clock.advance(Duration.ofDays(14).minusMinutes(1));
     reaper.run();
     adminGet("/api/v1/runs").andExpect(jsonPath("$.runs", hasSize(3)));
     clock.advance(Duration.ofMinutes(2));

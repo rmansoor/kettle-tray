@@ -110,6 +110,27 @@ class JobApiTest extends ApiTestSupport {
   }
 
   @Test
+  void aSubmitterHasOnlyItsOwnJobs() throws Exception {
+    String pipelines = "test-pipelines-token-0001";
+    String theirs = submittedId(job("/etl/a.kjb", 5)); // the shared submit token's
+    String own = JSON.readTree(body(submit(pipelines, job("/etl/b.kjb", 5)).andExpect(status().isCreated()))).get("jobId").asText();
+    for (String[] pair : new String[][] {{pipelines, theirs}, {SUBMIT_TOKEN, own}, {"test-scheduler-token-0002", own}}) {
+      for (String[] call : new String[][] {{"GET", ""}, {"GET", "/attempts"}, {"POST", "/cancel"}}) {
+        as(pair[0], call[0], "/api/v1/jobs/{id}" + call[1], pair[1])
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error").value("unknown_job"))
+            .andExpect(jsonPath("$.message").value("No job " + pair[1] + "."));
+      }
+    }
+    for (String[] pair : new String[][] {{pipelines, own}, {SUBMIT_TOKEN, theirs}, {ADMIN_TOKEN, own}, {ADMIN_TOKEN, theirs}}) {
+      as(pair[0], "GET", "/api/v1/jobs/{id}", pair[1]).andExpect(status().isOk()).andExpect(jsonPath("$.state").value("QUEUED"));
+      as(pair[0], "GET", "/api/v1/jobs/{id}/attempts", pair[1]).andExpect(status().isOk());
+    }
+    as(pipelines, "POST", "/api/v1/jobs/{id}/cancel", own).andExpect(status().isOk());
+    as(ADMIN_TOKEN, "POST", "/api/v1/jobs/{id}/cancel", theirs).andExpect(status().isOk());
+  }
+
+  @Test
   void unknownAndMalformedJobIdsAre404() throws Exception {
     for (String id : new String[] {"6f1c2d7e-0000-4000-8000-000000000000", "not-a-uuid", "1-1-1-1-1"}) {
       ResultActions r = as(SUBMIT_TOKEN, "GET", "/api/v1/jobs/{id}", id)

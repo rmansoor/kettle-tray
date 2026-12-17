@@ -13,6 +13,7 @@ import java.util.Map;
  * @param loadAverage system load from the latest heartbeat, null when the worker can't report it
  * @param heapUsedBytes null when there is no heartbeat yet
  * @param lastDispatchAt when Tray last dispatched a job to it, null if never
+ * @param valuesProblem why it can't get a job with parameter or variable values, null when it can
  */
 public record WorkerLoad(
     String workerId,
@@ -25,7 +26,14 @@ public record WorkerLoad(
     Double loadAverage,
     Long heapUsedBytes,
     Long heapMaxBytes,
-    Instant lastDispatchAt) {
+    Instant lastDispatchAt,
+    String valuesProblem) {
+
+  public WorkerLoad(String workerId, WorkerState state, Map<String, String> labels, int slots, int slotsInUse, int inFlight,
+      int cpuCores, Double loadAverage, Long heapUsedBytes, Long heapMaxBytes, Instant lastDispatchAt) {
+    this(workerId, state, labels, slots, slotsInUse, inFlight, cpuCores, loadAverage, heapUsedBytes, heapMaxBytes,
+        lastDispatchAt, null);
+  }
 
   public int freeSlots() {
     return Math.max(0, slots - slotsInUse - inFlight);

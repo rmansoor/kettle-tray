@@ -86,6 +86,14 @@ public class JobService {
     return toJob(repo.find(row.jobId()).orElseThrow());
   }
 
+  /** A submitter only has its own jobs. Any other is answered like one that doesn't exist, so ids can't be probed. */
+  @Transactional(readOnly = true)
+  public void requireOwn(String requestedId, String submitter) {
+    if (!repo.find(checkId(requestedId)).orElseThrow(() -> unknownJob(requestedId)).submittedBy().equals(submitter)) {
+      throw unknownJob(requestedId);
+    }
+  }
+
   @Transactional(readOnly = true)
   public Job get(String jobId) {
     return toJob(repo.find(checkId(jobId)).orElseThrow(() -> unknownJob(jobId)));
@@ -159,7 +167,8 @@ public class JobService {
     if (j.state() != JobState.QUEUED) {
       throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; only a QUEUED job has a placement to preview.");
     }
-    PlacementDecision d = placement.place(readMap(j.requiredLabelsJson()), Set.of());
+    PlacementDecision d = placement.place(readMap(j.requiredLabelsJson()), Set.of(),
+        !readMap(j.parametersJson()).isEmpty() || !readMap(j.variablesJson()).isEmpty());
     return new PlacementPreview(jobId, d.workerId(), d.reason(), d.candidates());
   }
 

@@ -43,7 +43,8 @@ class JobController {
   }
 
   @GetMapping("/{jobId}")
-  Job get(@PathVariable String jobId) {
+  Job get(@PathVariable String jobId, Authentication auth) {
+    own(jobId, auth);
     return jobs.get(jobId);
   }
 
@@ -54,18 +55,26 @@ class JobController {
   }
 
   @GetMapping("/{jobId}/attempts")
-  Dtos.JobAttempts attempts(@PathVariable String jobId) {
+  Dtos.JobAttempts attempts(@PathVariable String jobId, Authentication auth) {
+    own(jobId, auth);
     return new Dtos.JobAttempts(jobs.attempts(jobId));
   }
 
   @PostMapping("/{jobId}/cancel")
   Job cancel(@PathVariable String jobId, Authentication auth) {
+    own(jobId, auth);
     return jobs.cancel(jobId, caller(auth));
+  }
+
+  private void own(String jobId, Authentication auth) {
+    if (!TrayRoles.isAdmin(auth)) {
+      jobs.requireOwn(jobId, auth.getName());
+    }
   }
 
   /**
    * Who queued or cancelled a job: {@code admin}, {@code submitter} (the default submit token), or the name of a named
-   * submit token (CWDI-209). A job's submitter is the only non-admin who may read its live run events.
+   * submit token (CWDI-209). A job's submitter is the only non-admin who may read or cancel it.
    */
   static String caller(Authentication auth) {
     return TrayRoles.isAdmin(auth) ? "admin" : auth.getName();

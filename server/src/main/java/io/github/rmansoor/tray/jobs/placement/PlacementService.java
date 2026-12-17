@@ -3,6 +3,7 @@ package io.github.rmansoor.tray.jobs.placement;
 import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.jobs.JobRepository;
+import io.github.rmansoor.tray.jobs.ValueTransport;
 import io.github.rmansoor.tray.jobs.JobRepository.ActiveDispatch;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
@@ -29,8 +30,11 @@ public class PlacementService {
   private final JobRepository jobs;
   private final PlacementPolicy policy;
   private final JsonMapper json;
+  private final ValueTransport transport;
 
-  public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json) {
+  public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json,
+      ValueTransport transport) {
+    this.transport = transport;
     this.workers = workers;
     this.jobs = jobs;
     this.policy = policy;
@@ -38,8 +42,8 @@ public class PlacementService {
   }
 
   @Transactional(readOnly = true)
-  public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded) {
-    PlacementDecision d = policy.place(requiredLabels, loads(), excluded);
+  public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded, boolean hasValues) {
+    PlacementDecision d = policy.place(requiredLabels, loads(), excluded, hasValues);
     log.debug("placement {} -> {}", requiredLabels, d.reason());
     return d;
   }
@@ -64,7 +68,7 @@ public class PlacementService {
     return new WorkerLoad(
         w.workerId(), w.state(), labels(w.labelsJson()), w.slots(), m == null ? 0 : m.slotsInUse(), inFlight,
         w.cpuCores(), m == null ? null : m.loadAverage(), m == null ? null : m.heapUsedBytes(),
-        m == null ? w.maxHeap() : m.heapMaxBytes(), lastDispatchAt);
+        m == null ? w.maxHeap() : m.heapMaxBytes(), lastDispatchAt, transport.problem(w.advertisedUrl()));
   }
 
   private Map<String, String> labels(String text) {

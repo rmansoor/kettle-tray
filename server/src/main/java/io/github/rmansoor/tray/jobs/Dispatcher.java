@@ -48,9 +48,11 @@ public class Dispatcher {
   private final RegistryService registry;
   private final Clock clock;
   private final JsonMapper json;
+  private final ValueTransport transport;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
-      RegistryService registry, Clock clock, JsonMapper json) {
+      RegistryService registry, Clock clock, JsonMapper json, ValueTransport transport) {
+    this.transport = transport;
     this.registry = registry;
     this.jobs = jobs;
     this.workers = workers;
@@ -78,7 +80,10 @@ public class Dispatcher {
   /** True when a worker started the job (or may have: see {@link Unknown}). */
   boolean dispatch(JobRow job) {
     Set<String> excluded = excluded(job.jobId());
-    PlacementDecision d = placement.place(map(job.requiredLabelsJson()), excluded);
+    Map<String, String> parameters = map(job.parametersJson());
+    Map<String, String> variables = map(job.variablesJson());
+    boolean hasValues = !parameters.isEmpty() || !variables.isEmpty();
+    PlacementDecision d = placement.place(map(job.requiredLabelsJson()), excluded, hasValues);
     if (!d.placed()) {
       if (!excluded.isEmpty() && onlyRefusalsLeft(d)) {
         String last = job.error() == null ? "" : " Last: " + job.error();
@@ -95,6 +100,9 @@ public class Dispatcher {
     if (worker == null) {
       return false; // deregistered between placement and now; the next pass places it again
     }
+    if (hasValues && transport.problem(worker.advertisedUrl()) != null) {
+      return false; // it has another address since a moment ago; the next pass places the job again
+    }
     Instant now = clock.instant();
     if (!jobs.claim(job.jobId(), worker.workerId(), now, d.reason())) {
       return false; // cancelled meanwhile, or another Tray took it
@@ -102,7 +110,7 @@ public class Dispatcher {
     audit.info("job {} dispatched to {} ({})", job.jobId(), worker.workerId(), d.reason());
 
     Outcome outcome = carte.start(worker.workerId(), worker.advertisedUrl(), job.jobId(), job.kind(), job.sourceType(), job.sourcePath(),
-        job.sourceRepository(), map(job.parametersJson()), map(job.variablesJson()));
+        job.sourceRepository(), parameters, variables);
     return switch (outcome) {
       case Started s -> {
         jobs.setCarteId(job.jobId(), worker.workerId(), s.carteId());
@@ -152,13 +160,13 @@ public class Dispatcher {
 
   /**
    * No worker can take the job, and none ever will without a change: every worker with its labels refused it, and
-   * no other is merely busy, draining, stale or pending.
+   * no other is merely busy, draining, stale, pending or not safe for the job's values.
    */
   static boolean onlyRefusalsLeft(PlacementDecision d) {
     return d.candidates().stream()
         .map(PlacementDecision.Candidate::excludedBecause)
         .noneMatch(why -> why != null && (why.startsWith("no free slot") || why.equals("draining")
-            || why.equals("stale") || why.equals("pending")));
+            || why.equals("stale") || why.equals("pending") || why.equals(ValueTransport.PROBLEM)));
   }
 
   private Set<String> excluded(String jobId) {

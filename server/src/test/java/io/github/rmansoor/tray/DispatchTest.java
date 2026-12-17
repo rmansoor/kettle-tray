@@ -33,7 +33,8 @@ import org.springframework.test.context.TestPropertySource;
     "tray.carte.username=cluster",
     "tray.carte.password=cluster-pass",
     "tray.carte.allow-http=true",
-    "tray.workers.allowed-cidrs=127.0.0.0/8",
+    "tray.workers.allowed-cidrs=127.0.0.0/8,192.0.2.0/24",
+    "tray.workers.connect-timeout=300ms",
     "tray.workers.read-timeout=1s"})
 class DispatchTest extends ApiTestSupport {
 
@@ -161,6 +162,36 @@ class DispatchTest extends ApiTestSupport {
 
   private JsonNode job(String id) throws Exception {
     return JSON.readTree(body(adminGet("/api/v1/jobs/{id}", id).andExpect(status().isOk())));
+  }
+
+  @Test
+  void valuesWaitForAWorkerWithHttpsOrOnThisMachine() throws Exception {
+    // 192.0.2.0/24 is set aside for documentation: nothing answers there.
+    register(registration("far", "far", "http://192.0.2.10:8081", "{}")).andExpect(status().isOk());
+    beatRuns("far", 0, "");
+    String withValues = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(withValues);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("placement").asText()).startsWith("waiting:").contains("far has an http:// address")
+        .contains("tray.dispatch.values-allow-http");
+    assertThat(JSON.readTree(body(adminGet("/api/v1/jobs/{id}/placement", withValues))).get("workerId").isNull()).isTrue();
+
+    StubCarte near = worker("near", 0);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(near.bodies.get(0).at("/parameters/DB_PASSWORD").asText()).isEqualTo("s3cret");
+    assertThat(job(withValues).get("workerId").asText()).isEqualTo("near");
+  }
+
+  @Test
+  void aJobWithoutValuesStillGoesOverHttp() throws Exception {
+    register(registration("far", "far", "http://192.0.2.10:8081", "{}")).andExpect(status().isOk());
+    beatRuns("far", 0, "");
+    String id = JSON.readTree(body(mvc.perform(post("/api/v1/jobs").header("Authorization", "Bearer " + SUBMIT_TOKEN)
+        .contentType(MediaType.APPLICATION_JSON).content("{\"kind\":\"trans\",\"source\":{\"type\":\"file\",\"path\":\"/a.ktr\"}}"))
+        .andExpect(status().isCreated()))).get("jobId").asText();
+    dispatcher.dispatchOnce();
+    assertThat(JSON.readTree(body(adminGet("/api/v1/jobs/{id}/attempts", id))).toString()).as("Tray tried it").contains("\"far\"");
   }
 
   @Test
