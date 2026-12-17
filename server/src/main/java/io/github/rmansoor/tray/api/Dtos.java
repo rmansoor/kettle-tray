@@ -194,6 +194,9 @@ public final class Dtos {
   public record RunEntry(String name, int copy, int execution, String state, Instant started, Instant ended, Long ms,
       Boolean result, Long errors, boolean opens) {}
 
+  /** POST /runs/{workerId}/{carteId}/stop, pause or resume (contract: RunControl). */
+  public record RunControl(boolean applied, String state, boolean jobCancelled) {}
+
   /** GET /runs: one page, newest first. */
   public record RunPage(List<TrayRun> runs, String nextCursor) {}
 

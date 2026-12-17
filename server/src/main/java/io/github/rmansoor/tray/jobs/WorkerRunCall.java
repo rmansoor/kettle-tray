@@ -12,6 +12,9 @@ import io.github.rmansoor.tray.runs.RunRepository;
 import io.github.rmansoor.tray.runs.RunRepository.RunRow;
 import jakarta.annotation.PreDestroy;
 import java.io.IOException;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -21,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
 import org.apache.hc.core5.http.ContentType;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
@@ -54,8 +58,16 @@ class WorkerRunCall {
    * @param path       with the trailing slash: Carte redirects the bare path
    * @param since      the story the worker's plugin needs
    * @param maxAnswer  the most bytes Tray reads of an answer
+   * @param changes    it changes the run, instead of reading what people wrote. The signature protects it on its own,
+   *                   as it does for trayRun and trayStop, so it needs no https; and when the worker was asked but
+   *                   didn't answer, nobody knows whether it did it
    */
-  record Question(String what, String code, String capability, String path, String since, int maxAnswer) {
+  record Question(String what, String code, String capability, String path, String since, int maxAnswer,
+      boolean changes) {
+
+    Question(String what, String code, String capability, String path, String since, int maxAnswer) {
+      this(what, code, capability, path, since, maxAnswer, false);
+    }
 
     ApiException unavailable(String why) {
       return conflict(code + "_unavailable", "The run's " + what + " isn't available: " + why + ".");
@@ -122,7 +134,7 @@ class WorkerRunCall {
     } catch (WorkerAddressRefused e) {
       throw unreachable(q, e.getMessage());
     }
-    if (!allowHttp && !"https".equalsIgnoreCase(target.baseUri().getScheme())) {
+    if (!q.changes() && !allowHttp && !"https".equalsIgnoreCase(target.baseUri().getScheme())) {
       throw conflict(q.code() + "_http_refused", "The worker's address isn't https, and Tray doesn't fetch a run's "
           + q.what() + " unencrypted unless tray.runs.log-allow-http=true.");
     }
@@ -146,7 +158,13 @@ class WorkerRunCall {
           response.getEntity() == null ? new byte[0] : response.getEntity().getContent().readNBytes(q.maxAnswer() + 1)));
     } catch (WorkerAddressRefused e) {
       throw unreachable(q, e.getMessage());
+    } catch (ConnectTimeoutException | ConnectException | NoRouteToHostException | UnknownHostException e) {
+      throw unreachable(q, e.getClass().getSimpleName());
     } catch (IOException e) {
+      if (q.changes()) {
+        throw conflict(q.code() + "_unknown", "The worker was asked but didn't answer, so Tray can't say whether it did "
+            + "it. The run's state shows it soon.");
+      }
       throw unreachable(q, post.isAborted() ? "it didn't answer within " + timeout.toMillis() + " ms"
           : e.getClass().getSimpleName());
     } finally {

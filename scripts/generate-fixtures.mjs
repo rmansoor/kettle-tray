@@ -67,7 +67,7 @@ const workers = specs.map((s) => {
     labels: s.labels,
     // worker-04 runs a Tray plugin older than CWDI-217 and worker-03 one older than CWDI-230; legacy workers have none.
     capabilities: s.legacy || s.id === 'carte-worker-90e1' ? []
-      : s.id === 'carte-worker-5d03' ? ['signed-dispatch'] : ['signed-dispatch', 'run-log', 'run-details'],
+      : s.id === 'carte-worker-5d03' ? ['signed-dispatch'] : ['signed-dispatch', 'run-log', 'run-details', 'run-control'],
     startedAt: iso(startedAt),
     registeredAt: iso(startedAt + 4000),
     lastHeartbeatAt: lastBeat == null ? null : iso(lastBeat),
@@ -177,7 +177,7 @@ for (let t = NOW - 86400_000; t < NOW; t += 60_000) {
 const registration = {
   workerId: main.workerId, name: main.name, advertisedUrl: main.advertisedUrl, pdiVersion: main.pdiVersion,
   javaVersion: main.javaVersion, os: main.os, cpuCores: main.cpuCores, maxHeapBytes: main.maxHeapBytes,
-  slots: main.slots, labels: main.labels, startedAt: main.startedAt, capabilities: ['signed-dispatch', 'run-log', 'run-details'],
+  slots: main.slots, labels: main.labels, startedAt: main.startedAt, capabilities: ['signed-dispatch', 'run-log', 'run-details', 'run-control'],
 };
 const heartbeat = {
   seq: 412, at: main.lastHeartbeatAt, metrics: main.snapshot.metrics,
@@ -325,6 +325,7 @@ const files = {
       { name: 'Rejected rows', state: 'running', read: 12, written: 12, input: 0, output: 13, updated: 0, rejected: 0, errors: 0, ms: 79000, rowsPerSecond: 0 },
     ],
   },
+  'run-control.json': { applied: true, state: 'stopping', jobCancelled: false },
   'error-unknown-worker.json': { error: 'unknown_worker', message: 'No worker carte-worker-7f9c; register again.' },
 };
 

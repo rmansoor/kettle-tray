@@ -657,6 +657,145 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /runs/{workerId}/{carteId}/stop:
+    post:
+      tags: [admin]
+      operationId: stopRun
+      summary: Stop a run, whoever started it (CWDI-247)
+      description: |
+        Tray asks the worker with a signed call; `run-control` in its capabilities says that it can. The answer is what
+        the worker says: `applied` is false when there was nothing to do, such as a run that has just ended, and `state`
+        is how the run is right after.
+
+        Stopping takes a while, because steps and entries finish what they are in the middle of: until then the state is
+        `stopping`. If Tray started the run, its job is cancelled too (`jobCancelled`).
+      parameters:
+        - name: workerId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/WorkerIdValue' }
+        - name: carteId
+          in: path
+          required: true
+          description: The run's Carte object id, from `GET /runs`.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: The worker answered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunControl' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Tray doesn't know the run (`unknown_run`), or the worker no longer has it (`run_gone`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            * `worker_unreachable`: the worker can't be reached, so nothing has changed.
+            * `run_control_unknown`: the worker was asked but didn't answer in time. Whether it did it shows in the run's
+              state soon.
+            * `run_control_unsupported`: the worker doesn't advertise `run-control`.
+            * `run_control_unavailable`: the worker refused the call or gave an unusable answer.
+            * `invalid_state`: the worker isn't approved, or has deregistered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runs/{workerId}/{carteId}/pause:
+    post:
+      tags: [admin]
+      operationId: pauseRun
+      summary: Pause a transformation (CWDI-247)
+      description: |
+        Tray asks the worker with a signed call; `run-control` in its capabilities says that it can. The answer is what
+        the worker says: `applied` is false when there was nothing to do, such as a run that has just ended, and `state`
+        is how the run is right after.
+
+        Only for a transformation.
+      parameters:
+        - name: workerId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/WorkerIdValue' }
+        - name: carteId
+          in: path
+          required: true
+          description: The run's Carte object id, from `GET /runs`.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: The worker answered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunControl' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Tray doesn't know the run (`unknown_run`), or the worker no longer has it (`run_gone`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            * `worker_unreachable`: the worker can't be reached, so nothing has changed.
+            * `run_control_unknown`: the worker was asked but didn't answer in time. Whether it did it shows in the run's
+              state soon.
+            * `run_control_unsupported`: the worker doesn't advertise `run-control`.
+            * `run_control_unavailable`: the worker refused the call or gave an unusable answer.
+            * `invalid_state`: the worker isn't approved, or has deregistered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /runs/{workerId}/{carteId}/resume:
+    post:
+      tags: [admin]
+      operationId: resumeRun
+      summary: Resume a paused transformation (CWDI-247)
+      description: |
+        Tray asks the worker with a signed call; `run-control` in its capabilities says that it can. The answer is what
+        the worker says: `applied` is false when there was nothing to do, such as a run that has just ended, and `state`
+        is how the run is right after.
+
+        Only for a transformation.
+      parameters:
+        - name: workerId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/WorkerIdValue' }
+        - name: carteId
+          in: path
+          required: true
+          description: The run's Carte object id, from `GET /runs`.
+          schema: { type: string, maxLength: 128 }
+      responses:
+        '200':
+          description: The worker answered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RunControl' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Tray doesn't know the run (`unknown_run`), or the worker no longer has it (`run_gone`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            * `worker_unreachable`: the worker can't be reached, so nothing has changed.
+            * `run_control_unknown`: the worker was asked but didn't answer in time. Whether it did it shows in the run's
+              state soon.
+            * `run_control_unsupported`: the worker doesn't advertise `run-control`.
+            * `run_control_unavailable`: the worker refused the call or gave an unusable answer.
+            * `invalid_state`: the worker isn't approved, or has deregistered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /jobs:
     post:
       tags: [jobs]
@@ -1055,8 +1194,9 @@ components:
         login and never gets one. A worker without it is called with the shared account in `tray.carte.username`,
         where that is allowed; see `dispatchProblem`. `run-log` (CWDI-230):
         the worker serves its runs' logs to Tray (`/kettle/trayLog/`); it needs `signed-dispatch` too. `run-details`
-        (CWDI-247): the same for its runs' steps, entries and layout (`/kettle/trayDetails/`). Unknown values are
-        ignored.
+        (CWDI-247): the same for its runs' steps, entries and layout (`/kettle/trayDetails/`). `run-control` (CWDI-247):
+        it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`). Unknown values
+        are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:
@@ -1282,6 +1422,15 @@ components:
               width: { type: integer }
               height: { type: integer }
         truncated: { type: boolean, description: It was too big and parts are missing. }
+
+    RunControl:
+      type: object
+      additionalProperties: false
+      required: [applied, state, jobCancelled]
+      properties:
+        applied: { type: boolean, description: False when there was nothing to do. }
+        state: { type: string, enum: [waiting, running, paused, stopping, finished, failed, stopped] }
+        jobCancelled: { type: boolean, description: The Tray job that this run belongs to has been cancelled. }
 
     Environment:
       type: object

@@ -215,6 +215,17 @@ and run, and another if they are still reading after ten minutes.
 The worker needs the Tray plugin and a Carte engine from CWDI-247 or later. It keeps the last figures of a job's ended
 sub-runs until Carte drops the job, within a limit for all jobs together.
 
+## Stopping, pausing and resuming a run (CWDI-247)
+
+`POST /api/v1/runs/{workerId}/{carteId}/stop`, `/pause` and `/resume` work for any run, whoever started it; only a
+transformation can be paused. They need the admin token, and the audit log records every attempt with its outcome. The
+call to `/kettle/trayControl/` is signed, like those that start and stop Tray's own jobs.
+
+The answer is what the worker says. A run that ended a moment before is `finished`, not stopped. Stopping takes a while,
+because steps and entries finish what they are in the middle of; until then the state is `stopping`. When Tray started
+the run, its job is cancelled too. 409 `worker_unreachable` means that nothing has changed; `run_control_unknown` means
+that the worker was asked but didn't answer, so the run's state has to tell.
+
 ## Live run events (CWDI-209)
 
 While a worker runs a job Tray dispatched, its Tray plugin pushes the run's events to
