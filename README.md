@@ -203,6 +203,27 @@ nothing. Copies of the database from before that still have the old values, so r
 (`POST /api/v1/workers/{id}/reset-secret`); each worker gets a new one by itself. An older Tray can't read the new values: to
 go back, reset the secrets there too.
 
+## Workers for runs of the Pentaho Server (CWDI-325)
+
+A worker gets runs of the Pentaho Server only when all of this holds:
+
+- **It offers two keys.** At registration it sends `runKeys`: two public P-256 keys, one to receive a run's package
+  (`use: enc`) and one to sign its claims (`use: sig`), each with its thumbprint (RFC 7638) as `kid`. The private
+  halves never leave the worker. Tray refuses a key with a private part, on another curve, with a wrong `kid`, or one
+  key for both uses, and stores nothing.
+- **It takes server runs only.** It announces `server-runs-only`: the worker itself refuses jobs from a file or its
+  own repository.
+- **Its address is https**, or loopback.
+- **An administrator approved it.** `GET /workers/{id}` shows `serverRuns`: its state and the keys' `fingerprint`.
+  The worker writes the same fingerprint in its log. After comparing the two, an administrator approves with
+  `PUT /workers/{id}/server-runs` and `{"fingerprint": "…"}`; a different fingerprint is refused.
+  `DELETE /workers/{id}/server-runs` ends the approval.
+
+The approval belongs to the keys, the address and the labels the worker had when it was given. When the worker
+registers with other keys, another address or other labels, or no longer takes server runs only, or an administrator
+resets its secret, the approval ends and the worker's events say why. Registering again with the same ones, e.g. after
+lost contact, keeps it. Approving, ending and refused approvals are audit lines.
+
 ## Run logs (CWDI-230)
 
 `GET /api/v1/runs/{workerId}/{carteId}/log` returns the end of a run's log. Send the answer's `nextLine` as `fromLine`

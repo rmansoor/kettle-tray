@@ -34,6 +34,7 @@ const map = {
   'runs.json': responseSchema('/runs', 'get'),
   'metrics.json': responseSchema('/workers/{id}/metrics', 'get'),
   'registration.json': ref('Registration'),
+  'registration-server-runs.json': ref('Registration'),
   'lease.json': ref('Lease'),
   'lease-pending.json': ref('Lease'),
   'lease-reregistered.json': ref('Lease'),

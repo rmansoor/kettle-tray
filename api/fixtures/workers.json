@@ -39,7 +39,8 @@
         "signed-dispatch",
         "run-log",
         "run-details",
-        "run-control"
+        "run-control",
+        "server-runs-only"
       ],
       "startedAt": "2026-12-07T12:05:00Z",
       "registeredAt": "2026-12-07T12:05:04Z",
@@ -58,6 +59,12 @@
           "slotsInUse": 3
         },
         "runningCount": 3
+      },
+      "serverRuns": {
+        "state": "approved",
+        "fingerprint": "43dc 98f0 7d96 aed3 dd38 6a32 efc8 7ccb",
+        "approvedBy": "admin",
+        "approvedAt": "2026-12-07T12:05:04Z"
       }
     },
     {
@@ -99,6 +106,10 @@
           "slotsInUse": 1
         },
         "runningCount": 1
+      },
+      "serverRuns": {
+        "state": "not_offered",
+        "reason": "The worker offers no keys for runs of the Pentaho Server."
       }
     },
     {
@@ -137,6 +148,10 @@
           "slotsInUse": 2
         },
         "runningCount": 2
+      },
+      "serverRuns": {
+        "state": "not_offered",
+        "reason": "The worker offers no keys for runs of the Pentaho Server."
       }
     },
     {
@@ -161,7 +176,11 @@
       "lastHeartbeatAt": "2026-12-08T07:05:00Z",
       "leaseExpiresAt": null,
       "heartbeatSeconds": 15,
-      "snapshot": null
+      "snapshot": null,
+      "serverRuns": {
+        "state": "not_offered",
+        "reason": "The worker offers no keys for runs of the Pentaho Server."
+      }
     },
     {
       "workerId": "carte-worker-c4d7",
@@ -190,7 +209,11 @@
       "lastHeartbeatAt": null,
       "leaseExpiresAt": null,
       "heartbeatSeconds": 15,
-      "snapshot": null
+      "snapshot": null,
+      "serverRuns": {
+        "state": "not_offered",
+        "reason": "The worker offers no keys for runs of the Pentaho Server."
+      }
     },
     {
       "workerId": "carte-worker-0b6e",
@@ -219,7 +242,11 @@
       "lastHeartbeatAt": "2026-12-07T08:05:00Z",
       "leaseExpiresAt": null,
       "heartbeatSeconds": 15,
-      "snapshot": null
+      "snapshot": null,
+      "serverRuns": {
+        "state": "not_offered",
+        "reason": "The worker offers no keys for runs of the Pentaho Server."
+      }
     }
   ]
 }

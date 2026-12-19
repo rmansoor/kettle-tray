@@ -37,7 +37,47 @@ public final class Dtos {
       @NotNull @Min(1) Integer slots,
       Map<String, String> labels,
       @NotNull Instant startedAt,
-      @Size(max = 16) List<@Size(max = 64) String> capabilities) {}
+      @Size(max = 16) List<@Size(max = 64) String> capabilities,
+      @Size(max = 2) List<@Valid RunKey> runKeys) {
+
+    /** The registration of a worker that offers no keys for server runs. */
+    public Registration(String workerId, String name, String advertisedUrl, String pdiVersion, String javaVersion,
+        String os, Integer cpuCores, Long maxHeapBytes, Integer slots, Map<String, String> labels, Instant startedAt,
+        List<String> capabilities) {
+      this(workerId, name, advertisedUrl, pdiVersion, javaVersion, os, cpuCores, maxHeapBytes, slots, labels,
+          startedAt, capabilities, null);
+    }
+  }
+
+  /**
+   * A public key of the worker for server runs, as a JWK (RFC 7517). {@code d} is only read to refuse a key that
+   * holds its private part.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record RunKey(
+      @Size(max = 8) String kty,
+      @Size(max = 16) String crv,
+      @Size(max = 64) String x,
+      @Size(max = 64) String y,
+      @Size(max = 8) String use,
+      @Size(max = 64) String kid,
+      @Size(max = 64) String d) {}
+
+  /**
+   * Whether Tray may send the worker runs of the Pentaho Server. {@code state}: {@code not_offered} (no keys, or not
+   * set to take server runs only), {@code not_secure} (its address isn't https), {@code needs_approval} or
+   * {@code approved}. {@code reason} says why in a sentence.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record ServerRuns(
+      String state,
+      String reason,
+      String fingerprint,
+      String approvedBy,
+      Instant approvedAt) {}
+
+  /** An administrator approves server runs for the keys whose fingerprint they compared with the worker's log. */
+  public record ServerRunsApproval(@NotBlank @Size(max = 64) String fingerprint) {}
 
   /**
    * Reply to a registration. {@code workerSecret} is present only when Tray issued a new secret: keep it and send
@@ -115,7 +155,8 @@ public final class Dtos {
       int heartbeatSeconds,
       WorkerSnapshot snapshot,
       @JsonInclude(JsonInclude.Include.NON_NULL) String dispatchProblem,
-      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean shuttingDown) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean shuttingDown,
+      @JsonInclude(JsonInclude.Include.NON_NULL) ServerRuns serverRuns) {}
 
   public record WorkerEvent(Instant at, WorkerState fromState, WorkerState toState, String reason, String actor) {}
 

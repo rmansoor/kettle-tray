@@ -59,6 +59,7 @@ public class RegistryService {
   private final JsonMapper json;
   private final JobRepository jobs;
   private final RunService runs;
+  private final ServerRunApprovals serverRuns;
 
   private final ApplicationEventPublisher events;
 
@@ -68,7 +69,9 @@ public class RegistryService {
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
-      ApplicationEventPublisher events) {
+      ApplicationEventPublisher events,
+      ServerRunApprovals serverRuns) {
+    this.serverRuns = serverRuns;
     this.events = events;
     this.login = login;
     this.metrics = metrics;
@@ -92,6 +95,7 @@ public class RegistryService {
   @Transactional
   public Lease register(Registration r, String presentedSecret) {
     urlPolicy.check(r.advertisedUrl());
+    RunKeys.Pair runKeys = RunKeys.check(r.runKeys()); // refused before anything is stored
     Instant now = clock.instant();
     WorkerRow existing = repo.findForUpdate(r.workerId()).orElse(null);
     String storedHash = existing == null ? null : repo.findSecretHash(r.workerId());
@@ -146,6 +150,7 @@ public class RegistryService {
     if (!java.util.Objects.equals(newHash, storedHash)) {
       repo.setSecretHash(r.workerId(), newHash);
     }
+    serverRuns.registered(row, runKeys);
     secrets.proved(r.workerId(), issuedSecret != null ? issuedSecret : presentedSecret);
     audit.info("register worker={} name={} url={} state={}{}", r.workerId(), r.name(), r.advertisedUrl(), state,
         storedHash == null ? (issuedSecret != null ? " secret=issued" : " secret=worker-chosen") : "");
@@ -301,6 +306,7 @@ public class RegistryService {
     WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
     repo.revokeSecret(workerId);
     repo.insertEvent(workerId, clock.instant(), w.state(), w.state(), "secret reset", actor);
+    serverRuns.end(w, "its secret was reset", actor);
     audit.info("reset-secret worker={} actor={}", workerId, actor);
   }
 
@@ -536,7 +542,24 @@ public class RegistryService {
         w.state().isLive() ? readSnapshot(w.snapshotJson()) : null,
         // Legacy workers never get jobs, whatever the settings.
         w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w),
-        shuttingDown(w) ? true : null);
+        shuttingDown(w) ? true : null,
+        w.legacy() ? null : serverRuns.describe(w));
+  }
+
+  /** An administrator approves runs of the Pentaho Server on a worker, for the keys with this fingerprint. */
+  @Transactional
+  public Worker approveServerRuns(String workerId, String fingerprint, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    serverRuns.approve(w, fingerprint, actor);
+    return toWorker(w);
+  }
+
+  /** An administrator ends the approval of server runs on a worker. */
+  @Transactional
+  public Worker endServerRuns(String workerId, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    serverRuns.end(w, "an administrator ended it", actor);
+    return toWorker(w);
   }
 
   /** The worker drained itself and hasn't registered again; an ONLINE worker never has, so it costs no lookup. */

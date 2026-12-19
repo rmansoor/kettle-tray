@@ -212,9 +212,54 @@ paths:
       summary: Forget a worker's secret (for a rebuilt machine or a lost volume)
       description: |
         The worker's next registration gets a new secret. Until then its heartbeats and deregistration answer 404,
-        which makes it register again.
+        which makes it register again. It also ends the approval of server runs on the worker.
       responses:
         '204': { description: Reset. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /workers/{id}/server-runs:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    put:
+      tags: [admin]
+      operationId: approveServerRuns
+      summary: Approve runs of the Pentaho Server on a worker
+      description: |
+        For the keys whose fingerprint the administrator compared with the one in the worker's log. A different
+        fingerprint is refused (409 `fingerprint_mismatch`), as is a worker whose `serverRuns.state` isn't
+        `needs_approval` (409, with the reason). The approval holds while the worker has these keys, this address and
+        these labels, and until its secret is reset. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint]
+              additionalProperties: false
+              properties:
+                fingerprint: { type: string, maxLength: 64, description: Spaces and case don't matter. }
+      responses:
+        '200':
+          description: Approved.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [admin]
+      operationId: endServerRuns
+      summary: End the approval of runs of the Pentaho Server on a worker
+      description: Nothing changes when there is no approval. Audited.
+      responses:
+        '200':
+          description: Ended.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -1239,6 +1284,46 @@ components:
         labels: { $ref: '#/components/schemas/Labels' }
         startedAt: { type: string, format: date-time }
         capabilities: { $ref: '#/components/schemas/Capabilities' }
+        runKeys:
+          type: array
+          maxItems: 2
+          description: |
+            The worker's two public keys for runs of the Pentaho Server: one to receive a run's package (`use: enc`),
+            one to sign its claims (`use: sig`). Both are P-256 JWKs with their thumbprint (RFC 7638) as `kid`. A key
+            with a private part, on another curve, with a wrong `kid`, or one key for both uses is refused (400), and
+            nothing is stored. Omit them when the worker takes no server runs.
+          items: { $ref: '#/components/schemas/RunKey' }
+
+    RunKey:
+      type: object
+      required: [kty, crv, x, y, use, kid]
+      properties:
+        kty: { type: string, const: EC }
+        crv: { type: string, const: P-256 }
+        x: { type: string, description: Unpadded base64url, 32 bytes. }
+        y: { type: string, description: Unpadded base64url, 32 bytes. }
+        use: { type: string, enum: [enc, sig] }
+        kid: { type: string, description: The key's thumbprint (RFC 7638). }
+
+    ServerRuns:
+      type: object
+      required: [state]
+      description: |
+        Whether Tray may send the worker runs of the Pentaho Server. That needs an administrator's approval, always,
+        given for the worker's keys, its address and its labels. When one of them changes, or the worker's secret is
+        reset, the approval ends.
+      properties:
+        state:
+          type: string
+          enum: [not_offered, not_secure, needs_approval, approved]
+          description: |
+            `not_offered`: the worker sent no keys, or doesn't have `server-runs-only`. `not_secure`: its address isn't
+            https (loopback excepted). `needs_approval`: an administrator compares `fingerprint` with the worker's log
+            and approves. `approved`.
+        reason: { type: string, description: Why it isn't approved, in a sentence. }
+        fingerprint: { type: string, examples: ['3f2a 9c01 77de 0b4e 5a6c 1d2e 8f90 ab12'] }
+        approvedBy: { type: string }
+        approvedAt: { type: string, format: date-time }
 
     Lease:
       type: object
@@ -1323,8 +1408,9 @@ components:
         where that is allowed; see `dispatchProblem`. `run-log` (CWDI-230):
         the worker serves its runs' logs to Tray (`/kettle/trayLog/`); it needs `signed-dispatch` too. `run-details`
         (CWDI-247): the same for its runs' steps, entries and layout (`/kettle/trayDetails/`). `run-control` (CWDI-247):
-        it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`). Unknown values
-        are ignored.
+        it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`).
+        `server-runs-only`: the worker is set to refuse jobs from a file or its own repository, so it takes only runs
+        of the Pentaho Server; without it the worker gets none (see `serverRuns`). Unknown values are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:
@@ -1366,6 +1452,7 @@ components:
           description: |
             True while the worker is shutting down: it drained itself (CWDI-181), or refused a job for that reason. An admin can't
             resume it; it takes jobs again when it registers again. Absent otherwise.
+        serverRuns: { $ref: '#/components/schemas/ServerRuns' }
 
     WorkerEvent:
       type: object

@@ -6,6 +6,7 @@ import io.github.rmansoor.tray.api.Dtos.HeartbeatAck;
 import io.github.rmansoor.tray.api.Dtos.Lease;
 import io.github.rmansoor.tray.api.Dtos.MetricSeries;
 import io.github.rmansoor.tray.api.Dtos.Registration;
+import io.github.rmansoor.tray.api.Dtos.ServerRunsApproval;
 import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerList;
@@ -106,6 +107,18 @@ class RegistryController {
   ResponseEntity<Void> resetSecret(@PathVariable String id) {
     registry.resetSecret(id, "admin");
     return ResponseEntity.noContent().build();
+  }
+
+  /** Admin: approve runs of the Pentaho Server on a worker, for the keys whose fingerprint was compared. */
+  @PutMapping("/workers/{id}/server-runs")
+  Worker approveServerRuns(@PathVariable String id, @Valid @RequestBody ServerRunsApproval approval) {
+    return registry.approveServerRuns(id, approval.fingerprint(), "admin");
+  }
+
+  /** Admin: end the approval of server runs on a worker. */
+  @DeleteMapping("/workers/{id}/server-runs")
+  Worker endServerRuns(@PathVariable String id) {
+    return registry.endServerRuns(id, "admin");
   }
 
   @GetMapping("/workers")

@@ -168,6 +168,30 @@ public class WorkerRepository {
   }
 
   /** Moves the current secret to revoked; the next registration gets a new one. */
+  // ---- Server runs: the worker's keys and an administrator's approval.
+
+  /** What is stored for a worker's server runs; null fields when it offered no keys or nobody approved them. */
+  public record ServerRunsRow(String runKeysJson, String fingerprint, String approvalJson) {}
+
+  public ServerRunsRow findServerRuns(String workerId) {
+    return jdbc.sql("SELECT run_keys, run_keys_fingerprint, server_runs_approval FROM tray_worker WHERE worker_id = ?")
+        .param(workerId)
+        .query((rs, i) -> new ServerRunsRow(rs.getString(1), rs.getString(2), rs.getString(3)))
+        .optional()
+        .orElse(new ServerRunsRow(null, null, null));
+  }
+
+  public void setRunKeys(String workerId, String runKeysJson, String fingerprint) {
+    jdbc.sql("UPDATE tray_worker SET run_keys = ?, run_keys_fingerprint = ? WHERE worker_id = ?")
+        .params(runKeysJson, fingerprint, workerId)
+        .update();
+  }
+
+  public void setServerRunsApproval(String workerId, String approvalJson) {
+    jdbc.sql("UPDATE tray_worker SET server_runs_approval = ? WHERE worker_id = ?").params(approvalJson, workerId)
+        .update();
+  }
+
   public void revokeSecret(String workerId) {
     jdbc.sql("UPDATE tray_worker SET revoked_secret_hash = secret_hash, secret_hash = NULL WHERE worker_id = ?"
             + " AND secret_hash IS NOT NULL")
