@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.rmansoor.tray.jobs.EndedJobs;
 import io.github.rmansoor.tray.jobs.JobRepository;
 import io.github.rmansoor.tray.jobs.JobState;
+import io.github.rmansoor.tray.runs.LostReason;
 import java.time.Duration;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,7 +77,7 @@ class EndedJobsTest extends ApiTestSupport {
   void aLostJobWithAttemptsLeftKeepsItsValues() throws Exception {
     String id = submit();
     jobs.claim(id, "w1", clock.instant(), "w1");
-    assertThat(jobs.requeueLost(id, JobState.DISPATCHED, "w1", "lost")).isTrue();
+    assertThat(jobs.requeueLost(id, JobState.DISPATCHED, "w1", "lost", LostReason.WORKER_GONE)).isTrue();
     ended.cleanUp();
     assertThat(stored(id)).contains("s3cret");
   }
