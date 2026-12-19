@@ -17,6 +17,7 @@ import io.github.rmansoor.tray.jobs.CarteLogin;
 import io.github.rmansoor.tray.jobs.JobRepository;
 import io.github.rmansoor.tray.jobs.JobState;
 import io.github.rmansoor.tray.runs.RunService;
+import io.github.rmansoor.tray.runs.RunState;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
 import java.time.Duration;
@@ -32,6 +33,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -58,9 +60,16 @@ public class RegistryService {
   private final JobRepository jobs;
   private final RunService runs;
 
+  private final ApplicationEventPublisher events;
+
+  /** A heartbeat said that slots became free (CWDI-341): the next jobs need not wait for the next dispatch pass. */
+  public record SlotsFreed(String workerId) {}
+
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
-      JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login) {
+      JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
+      ApplicationEventPublisher events) {
+    this.events = events;
     this.login = login;
     this.metrics = metrics;
     this.jobs = jobs;
@@ -129,6 +138,10 @@ public class RegistryService {
       repo.update(row);
       repo.setSelfDrained(r.workerId(), false); // it is back; an admin's drain is in desiredState and stays
       repo.insertEvent(r.workerId(), now, existing.state(), state, "re-registered", "worker");
+      // The same process registers again after Tray forgot it, with its runs still going. A new one has none of them.
+      if (existing.startedAt() != null && existing.startedAt().toEpochMilli() != r.startedAt().toEpochMilli()) {
+        runs.workerRestarted(r.workerId(), r.startedAt(), now);
+      }
     }
     if (!java.util.Objects.equals(newHash, storedHash)) {
       repo.setSecretHash(r.workerId(), newHash);
@@ -170,6 +183,7 @@ public class RegistryService {
       state = w.approved() ? placeable(w) : WorkerState.PENDING;
       repo.insertEvent(workerId, now, WorkerState.STALE, state, "heartbeat resumed", "worker");
     }
+    boolean freed = slotsFreed(w, hb);
     runs.record(workerId, hb.runs(), now);
     metrics.record(workerId, hb.metrics(), now);
     WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), runs.activeCount(workerId));
@@ -177,7 +191,22 @@ public class RegistryService {
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),
         w.maxHeap(), w.slots(), w.labelsJson(), state, w.desiredState(), w.approved(), w.legacy(), w.startedAt(),
         w.registeredAt(), now, now.plus(props.lease()), hb.seq(), json.writeValueAsString(snapshot), w.capabilities()));
+    if (freed) {
+      events.publishEvent(new SlotsFreed(workerId)); // heard once this heartbeat is committed
+    }
     return ack(state, w.desiredState(), hb.seq());
+  }
+
+  /** A run in the heartbeat has ended, or fewer slots are busy than in the last one. */
+  private boolean slotsFreed(WorkerRow w, Heartbeat hb) {
+    if (hb.runs() != null && hb.runs().stream().anyMatch(d -> RunState.fromCarte(d.status(), d.error()).isFinal())) {
+      return true;
+    }
+    if (w.snapshotJson() == null) {
+      return false;
+    }
+    WorkerSnapshot before = json.readValue(w.snapshotJson(), WorkerSnapshot.class);
+    return before.metrics() != null && hb.metrics().slotsInUse() < before.metrics().slotsInUse();
   }
 
   /**

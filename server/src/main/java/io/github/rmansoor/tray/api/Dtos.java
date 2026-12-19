@@ -139,6 +139,7 @@ public final class Dtos {
       RunState state,
       String status,
       String error,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode,
       Instant startedAt,
       Instant endedAt,
       Long durationMs) {}
@@ -259,7 +260,8 @@ public final class Dtos {
       Instant startedAt,
       Instant endedAt,
       String placement,
-      String error) {}
+      String error,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode) {}
 
   public record JobList(List<Job> jobs) {}
 
@@ -273,7 +275,8 @@ public final class Dtos {
       Instant startedAt,
       Instant endedAt,
       String outcome,
-      String error) {}
+      String error,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode) {}
 
   public record JobAttempts(List<JobAttempt> attempts) {}
 

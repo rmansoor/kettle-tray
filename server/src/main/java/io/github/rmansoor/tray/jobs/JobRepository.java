@@ -1,5 +1,6 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.runs.LostReason;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -49,12 +50,13 @@ public class JobRepository {
       Instant startedAt,
       Instant endedAt,
       String placement,
-      String error) {}
+      String error,
+      String errorCode) {}
 
   private static final String COLUMNS = """
       job_id, queue_seq, state, kind, name, source_type, source_path, source_repository, parameters, variables,
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
-      carte_id, dispatched_at, started_at, ended_at, placement, error""";
+      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code""";
 
   /** Dispatch order: higher priority first, then the order of submission. */
   static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
@@ -132,7 +134,7 @@ public class JobRepository {
   /** Moves a job between states only if it is still in {@code from}; false when someone else moved it first. */
   public boolean compareAndSetState(String jobId, JobState from, JobState to, Instant endedAt, String error) {
     boolean moved = jdbc.sql("""
-            UPDATE tray_job SET state = ?, ended_at = COALESCE(?, ended_at), error = COALESCE(?, error)
+            UPDATE tray_job SET state = ?, ended_at = COALESCE(?, ended_at), error = COALESCE(?, error), error_code = NULL
             WHERE job_id = ? AND state = ?""")
         .params(to.name(), ts(endedAt), error, jobId, from.name())
         .update() == 1;
@@ -145,7 +147,7 @@ public class JobRepository {
   public boolean claim(String jobId, String workerId, Instant at, String placement) {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = NULL, dispatched_at = ?,
-              started_at = NULL, ended_at = NULL, attempts = attempts + 1, placement = ?, error = NULL
+              started_at = NULL, ended_at = NULL, attempts = attempts + 1, placement = ?, error = NULL, error_code = NULL
             WHERE job_id = ? AND state = 'QUEUED'""")
         .params(workerId, ts(at), placement, jobId)
         .update() == 1;
@@ -165,7 +167,7 @@ public class JobRepository {
   public boolean requeue(String jobId, String workerId, String excludedJson, String error) {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'QUEUED', worker_id = NULL, carte_id = NULL, dispatched_at = NULL,
-              attempts = attempts - 1, excluded_workers = ?, error = ?
+              attempts = attempts - 1, excluded_workers = ?, error = ?, error_code = NULL
             WHERE job_id = ? AND state = 'DISPATCHED' AND worker_id = ? AND carte_id IS NULL""")
         .params(excludedJson, error, jobId, workerId)
         .update() == 1;
@@ -173,7 +175,7 @@ public class JobRepository {
 
   /** Ends a job that is still {@code from}. */
   public boolean finish(String jobId, JobState from, JobState to, Instant endedAt, String error) {
-    boolean moved = jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ?, error = ? WHERE job_id = ? AND state = ?")
+    boolean moved = jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ?, error = ?, error_code = NULL WHERE job_id = ? AND state = ?")
         .params(to.name(), ts(endedAt), error, jobId, from.name())
         .update() == 1;
     return dropValuesIfEnded(moved, jobId, to);
@@ -192,7 +194,8 @@ public class JobRepository {
   public boolean markEnded(String jobId, String workerId, String carteId, JobState to, Instant startedAt,
       Instant endedAt, String error) {
     boolean moved = jdbc.sql("""
-            UPDATE tray_job SET state = ?, carte_id = ?, started_at = COALESCE(started_at, ?), ended_at = ?, error = ?
+            UPDATE tray_job SET state = ?, carte_id = ?, started_at = COALESCE(started_at, ?), ended_at = ?, error = ?,
+              error_code = NULL
             WHERE job_id = ? AND state IN ('DISPATCHED', 'RUNNING') AND worker_id = ?
               AND (carte_id IS NULL OR carte_id = ?)""")
         .params(to.name(), carteId, ts(startedAt), ts(endedAt), error, jobId, workerId, carteId)
@@ -218,30 +221,37 @@ public class JobRepository {
 
   /** How one dispatch of a job ended. */
   public record AttemptRow(int attempt, boolean counted, String workerId, String carteId, Instant dispatchedAt,
-      Instant startedAt, Instant endedAt, String outcome, String error) {}
+      Instant startedAt, Instant endedAt, String outcome, String error, String errorCode) {}
 
   /**
    * Records the job's current dispatch (its worker, Carte id and times as the row holds them now) as one attempt.
    * Call it while the row still names the worker: after a final state, before a requeue.
    */
   public void recordAttempt(String jobId, String outcome, boolean counted, Instant endedAt, String error) {
+    recordAttempt(jobId, outcome, counted, endedAt, error, null);
+  }
+
+  /** @param why set when Tray gave the attempt up; null for every other outcome */
+  public void recordAttempt(String jobId, String outcome, boolean counted, Instant endedAt, String error,
+      LostReason why) {
     jdbc.sql("""
             INSERT INTO tray_job_attempt (job_id, attempt, counted, worker_id, carte_id, dispatched_at, started_at,
-              ended_at, outcome, error)
-            SELECT job_id, attempts, ?, worker_id, carte_id, dispatched_at, started_at, ?, ?, ?
+              ended_at, outcome, error, error_code)
+            SELECT job_id, attempts, ?, worker_id, carte_id, dispatched_at, started_at, ?, ?, ?, CAST(? AS VARCHAR(32))
             FROM tray_job WHERE job_id = ? AND worker_id IS NOT NULL""")
-        .params(counted, ts(endedAt), outcome, error, jobId)
+        .params(counted, ts(endedAt), outcome, error, code(why), jobId)
         .update();
   }
 
   public List<AttemptRow> findAttempts(String jobId) {
     return jdbc.sql("""
-            SELECT attempt, counted, worker_id, carte_id, dispatched_at, started_at, ended_at, outcome, error
+            SELECT attempt, counted, worker_id, carte_id, dispatched_at, started_at, ended_at, outcome, error, error_code
             FROM tray_job_attempt WHERE job_id = ? ORDER BY id""")
         .param(jobId)
         .query((rs, i) -> new AttemptRow(rs.getInt("attempt"), rs.getBoolean("counted"), rs.getString("worker_id"),
             rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"),
-            instant(rs, "ended_at"), rs.getString("outcome"), rs.getString("error")))
+            instant(rs, "ended_at"), rs.getString("outcome"), rs.getString("error"),
+            rs.getString("error_code")))
         .list();
   }
 
@@ -263,22 +273,34 @@ public class JobRepository {
         .list();
   }
 
+  public List<JobRow> findRunningForUpdate(String workerId) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'RUNNING' AND worker_id = ? ORDER BY queue_seq FOR UPDATE")
+        .param(workerId)
+        .query(JobRepository::map)
+        .list();
+  }
+
   /** A lost job with attempts left: back in the queue, keeping its attempt count. */
-  public boolean requeueLost(String jobId, JobState from, String workerId, String error) {
+  public boolean requeueLost(String jobId, JobState from, String workerId, String error, LostReason why) {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'QUEUED', worker_id = NULL, carte_id = NULL, carte_name = NULL,
-              dispatched_at = NULL, started_at = NULL, ended_at = NULL, error = ?
+              dispatched_at = NULL, started_at = NULL, ended_at = NULL, error = ?, error_code = ?
             WHERE job_id = ? AND state = ? AND worker_id = ?""")
-        .params(error, jobId, from.name(), workerId)
+        .params(error, code(why), jobId, from.name(), workerId)
         .update() == 1;
   }
 
   /** Ends a job its worker holds (lost, timed out, cancelled), if it is still {@code from} on that worker. */
   public boolean endActive(String jobId, JobState from, String workerId, JobState to, Instant endedAt, String error) {
+    return endActive(jobId, from, workerId, to, endedAt, error, null);
+  }
+
+  public boolean endActive(String jobId, JobState from, String workerId, JobState to, Instant endedAt, String error,
+      LostReason why) {
     boolean moved = jdbc.sql("""
-            UPDATE tray_job SET state = ?, ended_at = ?, error = ?
+            UPDATE tray_job SET state = ?, ended_at = ?, error = ?, error_code = ?
             WHERE job_id = ? AND state = ? AND worker_id = ?""")
-        .params(to.name(), ts(endedAt), error, jobId, from.name(), workerId)
+        .params(to.name(), ts(endedAt), error, code(why), jobId, from.name(), workerId)
         .update() == 1;
     return dropValuesIfEnded(moved, jobId, to);
   }
@@ -345,14 +367,15 @@ public class JobRepository {
     return ids.size();
   }
 
-  /** A job Tray handed to a worker that hasn't ended yet. */
-  public record ActiveDispatch(String workerId, Instant dispatchedAt) {}
+  /** A job Tray handed to a worker that hasn't ended yet; {@code reported} once the worker has reported its run. */
+  public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported) {}
 
   public List<ActiveDispatch> findActiveDispatches() {
     return jdbc.sql("""
-            SELECT worker_id, dispatched_at FROM tray_job
+            SELECT worker_id, dispatched_at, state FROM tray_job
             WHERE state IN ('DISPATCHED', 'RUNNING') AND worker_id IS NOT NULL""")
-        .query((rs, i) -> new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at")))
+        .query((rs, i) -> new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at"),
+            !"DISPATCHED".equals(rs.getString("state"))))
         .list();
   }
 
@@ -376,7 +399,11 @@ public class JobRepository {
         rs.getString("required_labels"), rs.getInt("priority"), timeoutSeconds, rs.getInt("max_attempts"),
         rs.getInt("attempts"), instant(rs, "submitted_at"), rs.getString("submitted_by"), rs.getString("worker_id"),
         rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"), instant(rs, "ended_at"),
-        rs.getString("placement"), rs.getString("error"));
+        rs.getString("placement"), rs.getString("error"), rs.getString("error_code"));
+  }
+
+  private static String code(LostReason why) {
+    return why == null ? null : why.wire();
   }
 
   private static Instant instant(ResultSet rs, String column) throws SQLException {

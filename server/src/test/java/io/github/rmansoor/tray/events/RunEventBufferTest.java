@@ -81,12 +81,12 @@ class RunEventBufferTest {
   @Test
   void finaliseEndsAStreamTheWorkerDidntEnd() throws Exception {
     buf.push(RUN, List.of(event("status")));
-    buf.finalise(RUN, "lost", "worker w1 went OFFLINE while it held the job");
+    buf.finalise(RUN, "lost", "worker w1 went OFFLINE while it held the job", "worker_gone");
     Slice s = buf.read(RUN, 0, NO_WAIT);
     RunEvent end = s.events().get(s.events().size() - 1);
     assertThat(end.kind()).isEqualTo("end");
     assertThat(end.data()).containsEntry("state", "lost").containsEntry("synthetic", true)
-        .containsEntry("reason", "worker w1 went OFFLINE while it held the job");
+        .containsEntry("reason", "worker w1 went OFFLINE while it held the job").containsEntry("code", "worker_gone");
     assertThat(s.ended()).isTrue();
   }
 
@@ -101,13 +101,13 @@ class RunEventBufferTest {
   @Test
   void aRequeuedRunGetsAStatusAndItsStreamStaysOpen() throws Exception {
     buf.push(RUN, List.of(event("status")));
-    buf.requeued(RUN, "worker w1 went OFFLINE while it held the job");
+    buf.requeued(RUN, "worker w1 went OFFLINE while it held the job", "worker_gone");
     buf.push(RUN, List.of(event("status"))); // the next attempt
     Slice s = buf.read(RUN, 0, NO_WAIT);
     assertThat(s.events()).hasSize(3);
-    assertThat(s.events().get(1).data()).containsEntry("state", "requeued");
+    assertThat(s.events().get(1).data()).containsEntry("state", "requeued").containsEntry("code", "worker_gone");
     assertThat(s.ended()).isFalse();
-    buf.requeued("no-such-run", "x"); // no buffer: nothing to say
+    buf.requeued("no-such-run", "x", "worker_gone"); // no buffer: nothing to say
     assertThat(buf.has("no-such-run")).isFalse();
   }
 
