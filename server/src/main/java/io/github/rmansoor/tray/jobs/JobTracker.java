@@ -1,6 +1,8 @@
 package io.github.rmansoor.tray.jobs;
 
 import io.github.rmansoor.tray.events.RunEventBuffer;
+import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.runs.LostReason;
 import io.github.rmansoor.tray.runs.RunState;
 import java.time.Instant;
 import org.slf4j.Logger;
@@ -60,6 +62,30 @@ public class JobTracker {
           eventBuffer.finalise(trayJobId, state.wire(), why);
         }
       }
+      case LOST -> { } // a worker doesn't report this; see onWorkerRestarted
+    }
+  }
+
+  /**
+   * The worker restarted (CWDI-340): the jobs it was running are lost, or back in the queue if they have attempts left
+   * ({@code maxAttempts}), as when a worker goes offline. A job that is only DISPATCHED stays as it is, because the new
+   * process may have received it; if nobody reports its run, the ack timeout ends it. Runs in the registration's
+   * transaction, with the jobs locked, so nobody can move one between the two changes below.
+   */
+  public void onWorkerRestarted(String workerId, String why, Instant now) {
+    LostReason reason = LostReason.WORKER_RESTARTED;
+    for (JobRow job : jobs.findRunningForUpdate(workerId)) {
+      boolean retry = job.attempts() < job.maxAttempts();
+      String error = "attempt " + job.attempts() + " of " + job.maxAttempts() + " lost: " + why;
+      jobs.recordAttempt(job.jobId(), "LOST", true, now, why, reason);
+      if (retry) {
+        jobs.requeueLost(job.jobId(), JobState.RUNNING, workerId, error, reason);
+        eventBuffer.requeued(job.jobId(), why, reason.wire());
+      } else {
+        jobs.endActive(job.jobId(), JobState.RUNNING, workerId, JobState.LOST, now, error, reason);
+        eventBuffer.finalise(job.jobId(), "lost", why, reason.wire());
+      }
+      audit.info("job {} {}: worker {} restarted", job.jobId(), retry ? "re-queued" : "LOST", workerId);
     }
   }
 }

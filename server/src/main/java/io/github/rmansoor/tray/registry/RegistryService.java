@@ -129,6 +129,10 @@ public class RegistryService {
       repo.update(row);
       repo.setSelfDrained(r.workerId(), false); // it is back; an admin's drain is in desiredState and stays
       repo.insertEvent(r.workerId(), now, existing.state(), state, "re-registered", "worker");
+      // The same process registers again after Tray forgot it, with its runs still going. A new one has none of them.
+      if (existing.startedAt() != null && existing.startedAt().toEpochMilli() != r.startedAt().toEpochMilli()) {
+        runs.workerRestarted(r.workerId(), r.startedAt(), now);
+      }
     }
     if (!java.util.Objects.equals(newHash, storedHash)) {
       repo.setSecretHash(r.workerId(), newHash);

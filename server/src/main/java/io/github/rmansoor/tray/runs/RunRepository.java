@@ -25,6 +25,7 @@ public class RunRepository {
       RunState state,
       String status,
       String error,
+      String errorCode,
       Instant startedAt,
       Instant endedAt,
       Instant firstSeenAt,
@@ -38,7 +39,7 @@ public class RunRepository {
   public record Filter(String workerId, RunState state, String kind, Instant from, Instant to) {}
 
   private static final String COLUMNS = """
-      r.worker_id, w.name AS worker_name, r.carte_id, r.tray_job_id, r.kind, r.name, r.state, r.status, r.error,
+      r.worker_id, w.name AS worker_name, r.carte_id, r.tray_job_id, r.kind, r.name, r.state, r.status, r.error, r.error_code,
       r.started_at, r.ended_at, r.first_seen_at, r.updated_at, r.sort_at""";
 
   private final JdbcClient jdbc;
@@ -59,7 +60,7 @@ public class RunRepository {
   public void upsert(RunRow r) {
     int updated = jdbc.sql("""
             UPDATE tray_run SET tray_job_id = COALESCE(?, tray_job_id), kind = ?, name = ?, state = ?, status = ?,
-              error = ?, started_at = COALESCE(?, started_at), ended_at = ?, updated_at = ?
+              error = ?, error_code = NULL, started_at = COALESCE(?, started_at), ended_at = ?, updated_at = ?
             WHERE worker_id = ? AND carte_id = ?""")
         .params(r.trayJobId(), r.kind(), r.name(), r.state().wire(), r.status(), r.error(), ts(r.startedAt()),
             ts(r.endedAt()), ts(r.updatedAt()), r.workerId(), r.carteId())
@@ -133,6 +134,29 @@ public class RunRepository {
         .single();
   }
 
+  /** Ends every run of the worker that hasn't ended, as lost. When it ended isn't known, so it gets no end time. */
+  public int endLost(String workerId, LostReason reason, String why, Instant now) {
+    return jdbc.sql("""
+            UPDATE tray_run SET state = 'lost', error = ?, error_code = ?, updated_at = ?
+            WHERE worker_id = ? AND state IN ('waiting', 'running', 'paused')""")
+        .params(why, reason.wire(), ts(now), workerId)
+        .update();
+  }
+
+  /**
+   * Ends the unfinished runs of workers that have been OFFLINE or DEREGISTERED since before the cutoff. Their newest
+   * event tells since when, not their last heartbeat: while Tray itself was off, workers only seemed silent.
+   */
+  public int endLostOfGoneWorkers(Instant cutoff, String why, Instant now) {
+    return jdbc.sql("""
+            UPDATE tray_run SET state = 'lost', error = ?, error_code = ?, updated_at = ?
+            WHERE state IN ('waiting', 'running', 'paused') AND worker_id IN (
+              SELECT w.worker_id FROM tray_worker w WHERE w.state IN ('OFFLINE', 'DEREGISTERED') AND NOT EXISTS (
+                SELECT 1 FROM tray_worker_event e WHERE e.worker_id = w.worker_id AND e.event_at > ?))""")
+        .params(why, LostReason.WORKER_GONE.wire(), ts(now), ts(cutoff))
+        .update();
+  }
+
   /** Retention: runs not updated since the cutoff. */
   public int deleteUpdatedBefore(Instant cutoff) {
     return jdbc.sql("DELETE FROM tray_run WHERE updated_at < ?").param(ts(cutoff)).update();
@@ -142,7 +166,7 @@ public class RunRepository {
     return new RunRow(
         rs.getString("worker_id"), rs.getString("worker_name"), rs.getString("carte_id"), rs.getString("tray_job_id"),
         rs.getString("kind"), rs.getString("name"), RunState.fromWire(rs.getString("state")), rs.getString("status"),
-        rs.getString("error"), instant(rs, "started_at"), instant(rs, "ended_at"), instant(rs, "first_seen_at"),
+        rs.getString("error"), rs.getString("error_code"), instant(rs, "started_at"), instant(rs, "ended_at"), instant(rs, "first_seen_at"),
         instant(rs, "updated_at"), instant(rs, "sort_at"));
   }
 

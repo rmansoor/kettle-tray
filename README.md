@@ -84,6 +84,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.runs.logs.key` | `TRAY_RUNS_LOGS_KEY` | empty: no logs are kept. 32 random bytes in Base64 that encrypt the kept logs. See [Kept run logs](#kept-run-logs-cwdi-250) |
 | `tray.runs.logs.key-file` | `TRAY_RUNS_LOGS_KEYFILE` | empty. Instead of the key: a file with the key in its first line and older keys in the next |
 | `tray.runs.logs.old-keys` | `TRAY_RUNS_LOGS_OLDKEYS` | empty. Keys used before, separated by commas, so that what they encrypted can still be read |
+| `tray.runs.lost-after` | `TRAY_RUNS_LOSTAFTER` | 24h: the unfinished runs of a worker that has been offline this long end as `lost` |
 | `tray.runs.logs.retention-days` | `TRAY_RUNS_LOGS_RETENTIONDAYS` | 14: kept logs are deleted this many days after the run ended. If `tray.runs.retention-days` is shorter, that time counts for the logs too |
 | `tray.runs.logs.max-size` | `TRAY_RUNS_LOGS_MAXSIZE` | 5MB of text for one log. Of a longer one, Tray keeps the first fifth and the end, and says so |
 | `tray.runs.logs.total-size` | `TRAY_RUNS_LOGS_TOTALSIZE` | 2GB for all kept logs, compressed. The oldest are deleted first, and their runs say so |
@@ -128,7 +129,10 @@ never runs twice.
 Tray also watches the jobs workers hold (CWDI-190). If a worker goes `OFFLINE` (its lease ends) or deregisters, or
 doesn't report a dispatched run within `tray.dispatch.ack-timeout` (2 min), its job is `LOST`, or goes back in the
 queue while it has attempts left (`maxAttempts`, default 1: ETL isn't always safe to run twice). A `STALE` worker
-isn't given up on yet: it usually comes back with its runs still going. A run past its `timeoutSeconds` is stopped on
+isn't given up on yet: it usually comes back with its runs still going. A worker that registers with a new start time
+was restarted, so the runs it hadn't ended are `lost` at once, and their jobs `LOST` or queued again by the same rule. The
+runs of a worker that stays away end as `lost` after `tray.runs.lost-after`; if it comes back and reports one, its report
+counts. A run past its `timeoutSeconds` is stopped on
 Carte (`stopTrans` / `stopJob`) and the job fails. Cancelling a dispatched or running job stops it on Carte too.
 `GET /api/v1/jobs/{id}/attempts` lists every dispatch: the worker, the Carte run and how it ended.
 
@@ -273,8 +277,8 @@ as SSE or long-poll, and resumes with `Last-Event-ID`. The shape is Studio Pipel
 Tray keeps the newest 2000 events of each run in memory, and a run's events for 10 minutes after it ends; nothing is
 persisted. A reader that asks for dropped events is told how many. Sequence numbers keep increasing across a Tray
 restart, so a resumed reader never gets an older event, but events from before a restart are gone. Every stream ends
-with an `end` event: the worker's, or one Tray adds when the run ends another way (`lost` when its worker went offline
-and no attempts are left, `cancelled`, or a timeout). A job queued again after its worker was lost gets a `requeued`
+with an `end` event: the worker's, or one Tray adds when the run ends another way (`lost` when its worker restarted or
+went offline and no attempts are left, `cancelled`, or a timeout). A job queued again after its worker was lost gets a `requeued`
 status, and its next attempt's events follow on the same stream.
 
 Workers on an older plugin (`capabilities` is empty in `GET /api/v1/workers`) need the shared `tray.carte.*` login

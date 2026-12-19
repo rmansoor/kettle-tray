@@ -55,6 +55,7 @@ public class Reaper {
         moved += move(w, WorkerState.STALE, "missed " + props.staleAfterMissedHeartbeats() + " heartbeats", now);
       }
     }
+    runs.loseRunsOfGoneWorkers(props.runs().lostAfter(), now);
     int purged = repo.deleteEventsBefore(now.minus(props.eventRetention()));
     if (purged > 0) {
       log.debug("purged {} worker events older than {}", purged, props.eventRetention());

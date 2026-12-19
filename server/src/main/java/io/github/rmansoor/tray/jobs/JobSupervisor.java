@@ -6,6 +6,7 @@ import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import io.github.rmansoor.tray.registry.WorkerState;
+import io.github.rmansoor.tray.runs.LostReason;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -57,11 +58,12 @@ public class JobSupervisor {
       Optional<WorkerRow> worker = workers.find(job.workerId());
       WorkerState ws = worker.map(WorkerRow::state).orElse(WorkerState.DEREGISTERED);
       if (ws == WorkerState.OFFLINE || ws == WorkerState.DEREGISTERED) {
-        changed += lose(job, "worker " + job.workerId() + " went " + ws + " while it held the job", now) ? 1 : 0;
+        changed += lose(job, "worker " + job.workerId() + " went " + ws + " while it held the job",
+            LostReason.WORKER_GONE, now) ? 1 : 0;
       } else if (job.state() == JobState.DISPATCHED && job.dispatchedAt() != null
           && !job.dispatchedAt().plus(props.dispatch().ackTimeout()).isAfter(now)) {
         changed += lose(job, "worker " + job.workerId() + " didn't report the run within "
-            + human(props.dispatch().ackTimeout()), now) ? 1 : 0;
+            + human(props.dispatch().ackTimeout()), LostReason.NOT_REPORTED, now) ? 1 : 0;
       } else if (timedOut(job, now)) {
         changed += timeOut(job, worker.orElse(null), now) ? 1 : 0;
       }
@@ -78,14 +80,14 @@ public class JobSupervisor {
   }
 
   /** Lost: back in the queue if attempts are left (maxAttempts), else LOST for good. */
-  boolean lose(JobRow job, String why, Instant now) {
+  boolean lose(JobRow job, String why, LostReason reason, Instant now) {
     boolean retry = job.attempts() < job.maxAttempts();
     Boolean done = tx.execute(status -> {
       String error = "attempt " + job.attempts() + " of " + job.maxAttempts() + " lost: " + why;
-      jobs.recordAttempt(job.jobId(), "LOST", true, now, why);
+      jobs.recordAttempt(job.jobId(), "LOST", true, now, why, reason);
       boolean ok = retry
-          ? jobs.requeueLost(job.jobId(), job.state(), job.workerId(), error)
-          : jobs.endActive(job.jobId(), job.state(), job.workerId(), JobState.LOST, now, error);
+          ? jobs.requeueLost(job.jobId(), job.state(), job.workerId(), error, reason)
+          : jobs.endActive(job.jobId(), job.state(), job.workerId(), JobState.LOST, now, error, reason);
       if (!ok) {
         status.setRollbackOnly(); // the worker reported the run meanwhile: nothing was lost
       }
@@ -95,9 +97,9 @@ public class JobSupervisor {
       audit.info("job {} {}: {}", job.jobId(), retry ? "re-queued" : "LOST", why);
       // CWDI-209: a lost run's stream ends as lost; a re-queued one stays open for the next attempt.
       if (retry) {
-        eventBuffer.requeued(job.jobId(), why);
+        eventBuffer.requeued(job.jobId(), why, reason.wire());
       } else {
-        eventBuffer.finalise(job.jobId(), "lost", why);
+        eventBuffer.finalise(job.jobId(), "lost", why, reason.wire());
       }
       return true;
     }
@@ -126,7 +128,7 @@ public class JobSupervisor {
   }
 
   /** "2m", "90s", "1h30m". */
-  static String human(Duration d) {
+  public static String human(Duration d) {
     long s = d.toSeconds();
     if (s % 60 != 0 || s < 60) {
       return s + "s";

@@ -78,6 +78,80 @@ class RunsApiTest extends ApiTestSupport {
   }
 
   @Test
+  void runsTheOldProcessDidNotEndAreLostWhenTheWorkerRestarts() throws Exception {
+    online("w1");
+    online("w2");
+    beat("w1", beatWithRuns(1, 2, String.join(",",
+        run("c-1", "trans", "going", "Running", "2026-12-08T09:59:00Z", null, null),
+        run("c-2", "job", "held", "Paused", "2026-12-08T09:58:00Z", null, null),
+        run("c-3", "job", "done", "Finished", "2026-12-08T09:57:00Z", "2026-12-08T09:57:10Z", null))))
+        .andExpect(status().isOk());
+    beat("w2", beatWithRuns(1, 1, run("c-9", "trans", "elsewhere", "Running", "2026-12-08T09:56:00Z", null, null)))
+        .andExpect(status().isOk());
+
+    online("w1"); // the same process again, as after a 404
+    adminGet("/api/v1/runs?status=lost").andExpect(jsonPath("$.runs", hasSize(0)));
+
+    register(registration("w1").replace("2026-12-08T09:59:50Z", "2026-12-08T10:00:30Z")).andExpect(status().isOk());
+    beat("w1", beatWithRuns(1, 1, run("c-4", "trans", "new", "Running", "2026-12-08T10:00:40Z", null, null)))
+        .andExpect(status().isOk());
+    ResultActions r = adminGet("/api/v1/runs")
+        .andExpect(jsonPath("$.runs[*].carteId", contains("c-4", "c-1", "c-2", "c-3", "c-9")))
+        .andExpect(jsonPath("$.runs[*].state", contains("running", "lost", "lost", "finished", "running")))
+        .andExpect(jsonPath("$.runs[1].status").value("Running"))
+        .andExpect(jsonPath("$.runs[1].endedAt").isEmpty())
+        .andExpect(jsonPath("$.runs[1].error").value("The worker restarted (its new process started at "
+            + "2026-12-08T10:00:30Z) before it reported how this run ended."))
+        .andExpect(jsonPath("$.runs[1].errorCode").value("worker_restarted"))
+        .andExpect(jsonPath("$.runs[0].errorCode").doesNotExist());
+    assertMatchesResponse("/runs", "get", 200, body(r));
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.snapshot.runningCount").value(1));
+    adminGet("/api/v1/runs?status=lost").andExpect(jsonPath("$.runs", hasSize(2)));
+    ResultActions kept = adminGet("/api/v1/runs/w1/c-1/kept")
+        .andExpect(jsonPath("$.state").value("unavailable")).andExpect(jsonPath("$.reason").value("run_gone"));
+    assertMatches("KeptLog", body(kept));
+  }
+
+  @Test
+  void runsOfAWorkerThatStaysAwayAreLostAfterADayUnlessItReportsThem() throws Exception {
+    online("w1");
+    online("w2");
+    String going = run("c-1", "trans", "going", "Running", "2026-12-08T09:59:00Z", null, null);
+    beat("w1", beatWithRuns(1, 1, going)).andExpect(status().isOk());
+    beat("w2", beatWithRuns(1, 1, run("c-2", "trans", "other", "Running", "2026-12-08T09:58:00Z", null, null)))
+        .andExpect(status().isOk());
+    clock.advance(Duration.ofSeconds(60));
+    reaper.run(); // both offline
+    clock.advance(Duration.ofHours(24).minusSeconds(1));
+    reaper.run();
+    adminGet("/api/v1/runs?status=lost").andExpect(jsonPath("$.runs", hasSize(0)));
+
+    online("w2"); // back, and silent about its run so far
+    clock.advance(Duration.ofSeconds(1));
+    reaper.run();
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[*].state", contains("lost", "running")))
+        .andExpect(jsonPath("$.runs[0].error")
+            .value("Tray hasn't heard from the worker for 24h, so how this run ended isn't known."))
+        .andExpect(jsonPath("$.runs[0].errorCode").value("worker_gone"));
+
+    online("w1"); // the same process, which was only cut off
+    beat("w1", beatWithRuns(1, 1, going)).andExpect(status().isOk());
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("running"))
+        .andExpect(jsonPath("$.runs[0].error").isEmpty()).andExpect(jsonPath("$.runs[0].errorCode").doesNotExist());
+  }
+
+  @Test
+  void runsAreNotLostBecauseTrayItselfWasOffForADay() throws Exception {
+    online("w1");
+    beat("w1", beatWithRuns(1, 1, run("c-1", "trans", "going", "Running", "2026-12-08T09:59:00Z", null, null)))
+        .andExpect(status().isOk());
+    clock.advance(Duration.ofDays(2)); // no reaper in between
+    reaper.run();
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("OFFLINE"));
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("running"));
+  }
+
+  @Test
   void aDuplicateBeatDoesNotRewriteRuns() throws Exception {
     online("w1");
     beat("w1", beatWithRuns(5, 0, run("c-1", "trans", "t", "Finished", "2026-12-08T09:59:00Z", "2026-12-08T09:59:10Z", null)))

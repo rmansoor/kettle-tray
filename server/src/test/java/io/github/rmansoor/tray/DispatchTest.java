@@ -367,6 +367,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 went OFFLINE while it held the job");
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_gone");
     JsonNode a = attempts(id);
     assertThat(a).hasSize(1);
     assertThat(a.get(0).get("outcome").asText()).isEqualTo("LOST");
@@ -417,6 +418,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 didn't report the run within 2m");
+    assertThat(j.get("errorCode").asText()).isEqualTo("not_reported");
   }
 
   @Test
@@ -561,6 +563,104 @@ class DispatchTest extends ApiTestSupport {
     up(w);
     assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
     assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
+  }
+
+  // ---- CWDI-340: a worker killed during a run and back before it counts as offline.
+
+  private void registerAgain(String id, StubCarte c, String startedAt) throws Exception {
+    register(registration(id, id, c.url(), "{\"region\":\"eu\"}").replace("2026-12-08T09:59:50Z", startedAt))
+        .andExpect(status().isOk());
+  }
+
+  private static final String RESTARTED = "The worker restarted (its new process started at 2026-12-08T10:00:18Z) "
+      + "before it reported how this run ended.";
+
+  /** Dispatches the job to w1, reports it running, and brings w1 back as a new process within its lease. */
+  private StubCarte restartDuring(String id) throws Exception {
+    StubCarte w = cartes.get("w1");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+    clock.advance(Duration.ofSeconds(20)); // never STALE or OFFLINE
+    registerAgain("w1", w, "2026-12-08T10:00:18Z");
+    beatRuns("w1", 0, "");
+    return w;
+  }
+
+  @Test
+  void aJobItsRestartedWorkerNoLongerKnowsIsLost() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    StubCarte w = restartDuring(id);
+
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: " + RESTARTED);
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_restarted");
+    ContractValidator.assertMatches("Job", j.toString());
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(1))
+        .andExpect(jsonPath("$.attempts[0].outcome").value("LOST"))
+        .andExpect(jsonPath("$.attempts[0].error").value(RESTARTED));
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("lost"));
+    assertThat(supervisor.superviseOnce()).isZero();
+    assertThat(dispatcher.dispatchOnce()).as("not sent again by itself").isZero();
+    assertThat(w.bodies).hasSize(1);
+
+    // A late report of the old run changes nothing for the job.
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("LOST");
+  }
+
+  @Test
+  void aJobWithAttemptsLeftIsQueuedAgainWhenItsWorkerRestarts() throws Exception {
+    worker("w1", 0);
+    String id = submit("\"maxAttempts\":2");
+    StubCarte w = restartDuring(id);
+
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 2 lost: " + RESTARTED);
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_restarted");
+    w.answer = w.answer.replace("carte-1", "carte-2");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(w.bodies).hasSize(2);
+    assertThat(job(id).has("errorCode")).as("the new attempt has no error").isFalse();
+    beatRuns("w1", 1, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z")); // the first attempt's run
+    assertThat(job(id).get("state").asText()).as("only its own run moves the second attempt").isEqualTo("DISPATCHED");
+    beatRuns("w1", 1, run("carte-2", id, "Running", null));
+    registerAgain("w1", w, "2026-12-08T10:00:19Z");
+
+    assertThat(job(id).get("state").asText()).as("no attempts left").isEqualTo("LOST");
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(2))
+        .andExpect(jsonPath("$.attempts[0].attempt").value(1)).andExpect(jsonPath("$.attempts[0].carteId").value("carte-1"))
+        .andExpect(jsonPath("$.attempts[0].outcome").value("LOST")).andExpect(jsonPath("$.attempts[0].error").value(RESTARTED))
+        .andExpect(jsonPath("$.attempts[0].errorCode").value("worker_restarted"))
+        .andExpect(jsonPath("$.attempts[1].attempt").value(2)).andExpect(jsonPath("$.attempts[1].carteId").value("carte-2"));
+  }
+
+  @Test
+  void aWorkerThatRegistersAgainFromTheSameProcessKeepsItsJob() throws Exception {
+    StubCarte w = worker("w1", 0);
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+
+    registerAgain("w1", w, "2026-12-08T09:59:50Z");
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("FINISHED");
+  }
+
+  @Test
+  void aJobTheNewProcessMayHaveReceivedIsNotLostByItsRegistration() throws Exception {
+    StubCarte w = worker("w1", 0);
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+
+    registerAgain("w1", w, "2026-12-08T09:59:58Z"); // started before Tray sent the job, registered after
+    assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
   }
 
   // ---- CWDI-217: workers whose plugin checks Tray's signature.
