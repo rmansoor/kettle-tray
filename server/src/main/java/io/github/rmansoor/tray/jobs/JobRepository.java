@@ -282,14 +282,15 @@ public class JobRepository {
         .update() == 1;
   }
 
-  /** A job Tray handed to a worker that hasn't ended yet. */
-  public record ActiveDispatch(String workerId, Instant dispatchedAt) {}
+  /** A job Tray handed to a worker that hasn't ended yet; {@code reported} once the worker has reported its run. */
+  public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported) {}
 
   public List<ActiveDispatch> findActiveDispatches() {
     return jdbc.sql("""
-            SELECT worker_id, dispatched_at FROM tray_job
+            SELECT worker_id, dispatched_at, state FROM tray_job
             WHERE state IN ('DISPATCHED', 'RUNNING') AND worker_id IS NOT NULL""")
-        .query((rs, i) -> new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at")))
+        .query((rs, i) -> new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at"),
+            !"DISPATCHED".equals(rs.getString("state"))))
         .list();
   }
 

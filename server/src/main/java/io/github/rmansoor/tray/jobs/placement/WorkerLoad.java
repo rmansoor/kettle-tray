@@ -9,7 +9,7 @@ import java.util.Map;
  * it since that heartbeat.
  *
  * @param slotsInUse slots busy in the latest heartbeat (0 when there is none yet)
- * @param inFlight jobs dispatched after the latest heartbeat: not in {@code slotsInUse} yet, but already busy
+ * @param inFlight jobs the worker hasn't reported yet (CWDI-341): not in {@code slotsInUse}, but already busy
  * @param loadAverage system load from the latest heartbeat, null when the worker can't report it
  * @param heapUsedBytes null when there is no heartbeat yet
  * @param lastDispatchAt when Tray last dispatched a job to it, null if never

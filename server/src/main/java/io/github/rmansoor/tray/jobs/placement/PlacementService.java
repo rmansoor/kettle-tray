@@ -55,10 +55,12 @@ public class PlacementService {
   private WorkerLoad load(WorkerRow w, List<ActiveDispatch> active, Instant lastDispatchAt) {
     WorkerSnapshot snap = w.snapshotJson() == null ? null : json.readValue(w.snapshotJson(), WorkerSnapshot.class);
     Instant seenAt = snap == null ? null : snap.at();
-    // A heartbeat already counts a job dispatched before it (in slotsInUse); one dispatched after isn't in it yet.
+    // A job the worker hasn't reported yet isn't in any heartbeat's slotsInUse, even one that arrived after it was
+    // sent: the worker may have taken its figures before the job came (CWDI-341). Once reported, it is in them; the
+    // worker counts a run it is still starting as busy. A reported job sent after the last heartbeat counts too.
     int inFlight = (int) active.stream()
         .filter(a -> a.workerId().equals(w.workerId()))
-        .filter(a -> seenAt == null || a.dispatchedAt() == null || a.dispatchedAt().isAfter(seenAt))
+        .filter(a -> !a.reported() || seenAt == null || a.dispatchedAt() == null || a.dispatchedAt().isAfter(seenAt))
         .count();
     Metrics m = snap == null ? null : snap.metrics();
     return new WorkerLoad(

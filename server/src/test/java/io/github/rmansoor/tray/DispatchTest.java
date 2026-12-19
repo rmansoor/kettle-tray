@@ -55,6 +55,8 @@ class DispatchTest extends ApiTestSupport {
     final List<String> stops = new CopyOnWriteArrayList<>();
     volatile int status = 200;
     volatile String answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
+    /** Answers each run with an id of its own: carte-1, carte-2, ... */
+    volatile boolean numbered;
     volatile long delayMs;
     /** Runs after a trayRun call arrived and before it is answered; {@link #failure} keeps what it threw. */
     volatile org.junit.jupiter.api.function.Executable whileAnswering;
@@ -80,7 +82,8 @@ class DispatchTest extends ApiTestSupport {
             failure = e;
           }
         }
-        byte[] b = answer.getBytes(StandardCharsets.UTF_8);
+        String text = numbered ? "{\"carteId\":\"carte-" + bodies.size() + "\",\"name\":\"load_dw\"}" : answer;
+        byte[] b = text.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().add("Content-Type", "application/json");
         ex.sendResponseHeaders(status, b.length);
         ex.getResponseBody().write(b);
@@ -738,5 +741,73 @@ class DispatchTest extends ApiTestSupport {
     assertThat(w.signed.get(0)[0]).isNull();
     assertThat(w.auth.get(0)).startsWith("Basic ");
     adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.capabilities").isEmpty());
+  }
+
+  // ---- CWDI-341: a slot is busy from the dispatch until the worker reports the run's end.
+
+  @Test
+  void aJobTheWorkerHasNotReportedYetHoldsItsSlotThoughALaterHeartbeatShowsItFree() throws Exception {
+    worker("w1", 3); // one slot of four free
+    String first = submit(null);
+    String second = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(first).get("state").asText()).isEqualTo("DISPATCHED");
+
+    // The worker took its figures before the job arrived: nothing new is busy, and the run isn't in it.
+    clock.advance(Duration.ofSeconds(1));
+    beatRuns("w1", 3, "");
+    assertThat(dispatcher.dispatchOnce()).as("the slot still belongs to the first job").isZero();
+    assertThat(job(second).get("state").asText()).isEqualTo("QUEUED");
+
+    beatRuns("w1", 4, run("carte-1", first, "Running", null));
+    assertThat(dispatcher.dispatchOnce()).isZero();
+
+    beatRuns("w1", 3, run("carte-1", first, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(second).get("state").asText()).isEqualTo("DISPATCHED");
+  }
+
+  @Test
+  void aRunThatEndsBeforeAnyHeartbeatReportedItFreesItsSlotWithThatHeartbeat() throws Exception {
+    StubCarte c = worker("w1", 3);
+    String first = submit(null);
+    String second = submit(null);
+    dispatcher.dispatchOnce();
+    assertThat(dispatcher.dispatchOnce()).isZero();
+
+    // Dispatched, ran and ended between two heartbeats: the next one reports it ended, never running.
+    clock.advance(Duration.ofSeconds(2));
+    beatRuns("w1", 3, run("carte-1", first, "Finished (with errors)", "2026-12-08T10:00:01.250Z"));
+    JsonNode j = job(first);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("endedAt").asText()).as("the worker's end, not the heartbeat's time")
+        .isEqualTo("2026-12-08T10:00:01.250Z");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(second).get("workerId").asText()).isEqualTo("w1");
+    assertThat(c.bodies).hasSize(2);
+  }
+
+  @Test
+  void twoRunsEndingInTheSameMillisecondFreeTwoSlotsAndNoMore() throws Exception {
+    StubCarte c = worker("w1", 2); // two slots of four free
+    c.numbered = true;
+    String a = submit(null);
+    String b = submit(null);
+    String next1 = submit(null);
+    String next2 = submit(null);
+    String last = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(2);
+    beatRuns("w1", 4, run("carte-1", a, "Running", null) + "," + run("carte-2", b, "Running", null));
+    assertThat(dispatcher.dispatchOnce()).isZero();
+
+    String at = "2026-12-08T10:00:09.123Z";
+    beatRuns("w1", 2, run("carte-1", a, "Finished", at) + "," + run("carte-2", b, "Finished", at));
+    assertThat(job(a).get("endedAt").asText()).isEqualTo(at);
+    assertThat(job(b).get("endedAt").asText()).isEqualTo(at);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(2);
+    assertThat(job(next1).get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(job(next2).get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(dispatcher.dispatchOnce()).as("never more runs than slots").isZero();
+    assertThat(job(last).get("state").asText()).isEqualTo("QUEUED");
   }
 }

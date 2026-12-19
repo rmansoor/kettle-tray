@@ -2,7 +2,7 @@
 
 Tray is a worker registry and dispatcher for Kettle (Pentaho Data Integration) Carte workers.
 
-- **Carte 10.1+ registers itself.** It registers on start, sends a heartbeat every 15 s with metrics and run changes, and deregisters on shutdown.
+- **Carte 10.1+ registers itself.** It registers on start, sends a heartbeat every 15 s with metrics and run changes, and one at once when a run ends, and deregisters on shutdown.
 - **Tray is the source of truth.** It knows which workers exist, their state, their capacity, and which jobs and transformations ran where.
 - **Admins see it in Helix Console.** Pentaho Server proxies `/api/tray/*` to Tray for the Console's **Tray** tab. Only users with Administer Security can use it.
 
@@ -109,14 +109,15 @@ keeps them only to hand them to Carte. `GET /api/v1/jobs/{id}` and `POST /api/v1
 only) work with the submit token; listing the queue (`GET /api/v1/jobs`) is admin-only.
 
 Tray sends each job to the least-used worker that can take it (CWDI-188). A worker can take it when it is `ONLINE`
-(not draining or stale), has every `requiredLabels` entry, and has a free slot; jobs Tray dispatched after the
-worker's last heartbeat count as busy, so a burst spreads out. Among those, the highest score wins: a weighted mean
+(not draining or stale), has every `requiredLabels` entry, and has a free slot; jobs whose run the worker hasn't reported yet count as busy,
+so a burst spreads out and a heartbeat taken just before a job arrived can't make its slot look free (CWDI-341). Among those, the highest score wins: a weighted mean
 of the share of slots free, 1 - load per core and the share of heap free (`tray.placement.slots-weight`,
 `load-weight`, `heap-weight`; defaults 1, 0.5, 0.25). On a tie, the worker that has waited longest since its last
 job wins. `GET /api/v1/jobs/{id}/placement` (admin) shows where a queued job would go now and why every other
 worker was passed over.
 
-Every `tray.dispatch.interval` (2 s) Tray sends queued jobs to their workers with `POST /kettle/trayRun`, which the
+Every `tray.dispatch.interval` (2 s), and at once after a heartbeat that frees a slot (CWDI-341), Tray sends queued
+jobs to their workers with `POST /kettle/trayRun`, which the
 Tray Carte plugin adds (CWDI-189). Parameter and variable values go in the request body, never in a URL. Tray
 connects only to the address it checked (CWDI-183) and signs the call with the worker's secret
 ([CWDI-217](#signed-calls-to-workers-cwdi-217)). From then on the worker's heartbeat moves the job: `DISPATCHED → RUNNING → FINISHED` or
