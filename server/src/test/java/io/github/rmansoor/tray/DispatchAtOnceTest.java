@@ -53,7 +53,7 @@ class DispatchAtOnceTest extends ApiTestSupport {
   private static String run(String carteId, String jobId, String status, String endedAt) {
     return """
         {"carteId":"%s","kind":"trans","name":"load_dw","status":"%s","startedAt":"2026-12-08T10:00:01Z"%s,
-         "trayJobId":"%s"}""".formatted(carteId, status, endedAt == null ? "" : ",\\"endedAt\\":\\"" + endedAt + "\\"", jobId);
+         "trayJobId":"%s"}""".formatted(carteId, status, endedAt == null ? "" : ",\"endedAt\":\"" + endedAt + "\"", jobId);
   }
 
   private String submit() throws Exception {
