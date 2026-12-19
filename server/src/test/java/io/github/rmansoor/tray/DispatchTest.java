@@ -56,6 +56,8 @@ class DispatchTest extends ApiTestSupport {
     final List<String> stops = new CopyOnWriteArrayList<>();
     volatile int status = 200;
     volatile String answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
+    /** Answers each run with an id of its own: carte-1, carte-2, ... */
+    volatile boolean numbered;
     volatile long delayMs;
     /** Runs after a trayRun call arrived and before it is answered; {@link #failure} keeps what it threw. */
     volatile org.junit.jupiter.api.function.Executable whileAnswering;
@@ -81,7 +83,8 @@ class DispatchTest extends ApiTestSupport {
             failure = e;
           }
         }
-        byte[] b = answer.getBytes(StandardCharsets.UTF_8);
+        String text = numbered ? "{\"carteId\":\"carte-" + bodies.size() + "\",\"name\":\"load_dw\"}" : answer;
+        byte[] b = text.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().add("Content-Type", "application/json");
         ex.sendResponseHeaders(status, b.length);
         ex.getResponseBody().write(b);
@@ -398,6 +401,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 went OFFLINE while it held the job");
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_gone");
     JsonNode a = attempts(id);
     assertThat(a).hasSize(1);
     assertThat(a.get(0).get("outcome").asText()).isEqualTo("LOST");
@@ -448,6 +452,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 didn't report the run within 2m");
+    assertThat(j.get("errorCode").asText()).isEqualTo("not_reported");
   }
 
   @Test
@@ -594,6 +599,104 @@ class DispatchTest extends ApiTestSupport {
     assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
   }
 
+  // ---- CWDI-340: a worker killed during a run and back before it counts as offline.
+
+  private void registerAgain(String id, StubCarte c, String startedAt) throws Exception {
+    register(registration(id, id, c.url(), "{\"region\":\"eu\"}").replace("2026-12-08T09:59:50Z", startedAt))
+        .andExpect(status().isOk());
+  }
+
+  private static final String RESTARTED = "The worker restarted (its new process started at 2026-12-08T10:00:18Z) "
+      + "before it reported how this run ended.";
+
+  /** Dispatches the job to w1, reports it running, and brings w1 back as a new process within its lease. */
+  private StubCarte restartDuring(String id) throws Exception {
+    StubCarte w = cartes.get("w1");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+    clock.advance(Duration.ofSeconds(20)); // never STALE or OFFLINE
+    registerAgain("w1", w, "2026-12-08T10:00:18Z");
+    beatRuns("w1", 0, "");
+    return w;
+  }
+
+  @Test
+  void aJobItsRestartedWorkerNoLongerKnowsIsLost() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    StubCarte w = restartDuring(id);
+
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: " + RESTARTED);
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_restarted");
+    ContractValidator.assertMatches("Job", j.toString());
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(1))
+        .andExpect(jsonPath("$.attempts[0].outcome").value("LOST"))
+        .andExpect(jsonPath("$.attempts[0].error").value(RESTARTED));
+    adminGet("/api/v1/runs").andExpect(jsonPath("$.runs[0].state").value("lost"));
+    assertThat(supervisor.superviseOnce()).isZero();
+    assertThat(dispatcher.dispatchOnce()).as("not sent again by itself").isZero();
+    assertThat(w.bodies).hasSize(1);
+
+    // A late report of the old run changes nothing for the job.
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("LOST");
+  }
+
+  @Test
+  void aJobWithAttemptsLeftIsQueuedAgainWhenItsWorkerRestarts() throws Exception {
+    worker("w1", 0);
+    String id = submit("\"maxAttempts\":2");
+    StubCarte w = restartDuring(id);
+
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 2 lost: " + RESTARTED);
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_restarted");
+    w.answer = w.answer.replace("carte-1", "carte-2");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(w.bodies).hasSize(2);
+    assertThat(job(id).has("errorCode")).as("the new attempt has no error").isFalse();
+    beatRuns("w1", 1, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z")); // the first attempt's run
+    assertThat(job(id).get("state").asText()).as("only its own run moves the second attempt").isEqualTo("DISPATCHED");
+    beatRuns("w1", 1, run("carte-2", id, "Running", null));
+    registerAgain("w1", w, "2026-12-08T10:00:19Z");
+
+    assertThat(job(id).get("state").asText()).as("no attempts left").isEqualTo("LOST");
+    adminGet("/api/v1/jobs/{id}/attempts", id).andExpect(jsonPath("$.attempts.length()").value(2))
+        .andExpect(jsonPath("$.attempts[0].attempt").value(1)).andExpect(jsonPath("$.attempts[0].carteId").value("carte-1"))
+        .andExpect(jsonPath("$.attempts[0].outcome").value("LOST")).andExpect(jsonPath("$.attempts[0].error").value(RESTARTED))
+        .andExpect(jsonPath("$.attempts[0].errorCode").value("worker_restarted"))
+        .andExpect(jsonPath("$.attempts[1].attempt").value(2)).andExpect(jsonPath("$.attempts[1].carteId").value("carte-2"));
+  }
+
+  @Test
+  void aWorkerThatRegistersAgainFromTheSameProcessKeepsItsJob() throws Exception {
+    StubCarte w = worker("w1", 0);
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+
+    registerAgain("w1", w, "2026-12-08T09:59:50Z");
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("FINISHED");
+  }
+
+  @Test
+  void aJobTheNewProcessMayHaveReceivedIsNotLostByItsRegistration() throws Exception {
+    StubCarte w = worker("w1", 0);
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+
+    registerAgain("w1", w, "2026-12-08T09:59:58Z"); // started before Tray sent the job, registered after
+    assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+  }
+
   // ---- CWDI-217: workers whose plugin checks Tray's signature.
 
   /** A worker that advertises signed-dispatch, so Tray signs its calls with the worker's secret. */
@@ -669,5 +772,73 @@ class DispatchTest extends ApiTestSupport {
     assertThat(w.signed.get(0)[0]).isNull();
     assertThat(w.auth.get(0)).startsWith("Basic ");
     adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.capabilities").isEmpty());
+  }
+
+  // ---- CWDI-341: a slot is busy from the dispatch until the worker reports the run's end.
+
+  @Test
+  void aJobTheWorkerHasNotReportedYetHoldsItsSlotThoughALaterHeartbeatShowsItFree() throws Exception {
+    worker("w1", 3); // one slot of four free
+    String first = submit(null);
+    String second = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(first).get("state").asText()).isEqualTo("DISPATCHED");
+
+    // The worker took its figures before the job arrived: nothing new is busy, and the run isn't in it.
+    clock.advance(Duration.ofSeconds(1));
+    beatRuns("w1", 3, "");
+    assertThat(dispatcher.dispatchOnce()).as("the slot still belongs to the first job").isZero();
+    assertThat(job(second).get("state").asText()).isEqualTo("QUEUED");
+
+    beatRuns("w1", 4, run("carte-1", first, "Running", null));
+    assertThat(dispatcher.dispatchOnce()).isZero();
+
+    beatRuns("w1", 3, run("carte-1", first, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(second).get("state").asText()).isEqualTo("DISPATCHED");
+  }
+
+  @Test
+  void aRunThatEndsBeforeAnyHeartbeatReportedItFreesItsSlotWithThatHeartbeat() throws Exception {
+    StubCarte c = worker("w1", 3);
+    String first = submit(null);
+    String second = submit(null);
+    dispatcher.dispatchOnce();
+    assertThat(dispatcher.dispatchOnce()).isZero();
+
+    // Dispatched, ran and ended between two heartbeats: the next one reports it ended, never running.
+    clock.advance(Duration.ofSeconds(2));
+    beatRuns("w1", 3, run("carte-1", first, "Finished (with errors)", "2026-12-08T10:00:01.250Z"));
+    JsonNode j = job(first);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("endedAt").asText()).as("the worker's end, not the heartbeat's time")
+        .isEqualTo("2026-12-08T10:00:01.250Z");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(second).get("workerId").asText()).isEqualTo("w1");
+    assertThat(c.bodies).hasSize(2);
+  }
+
+  @Test
+  void twoRunsEndingInTheSameMillisecondFreeTwoSlotsAndNoMore() throws Exception {
+    StubCarte c = worker("w1", 2); // two slots of four free
+    c.numbered = true;
+    String a = submit(null);
+    String b = submit(null);
+    String next1 = submit(null);
+    String next2 = submit(null);
+    String last = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(2);
+    beatRuns("w1", 4, run("carte-1", a, "Running", null) + "," + run("carte-2", b, "Running", null));
+    assertThat(dispatcher.dispatchOnce()).isZero();
+
+    String at = "2026-12-08T10:00:09.123Z";
+    beatRuns("w1", 2, run("carte-1", a, "Finished", at) + "," + run("carte-2", b, "Finished", at));
+    assertThat(job(a).get("endedAt").asText()).isEqualTo(at);
+    assertThat(job(b).get("endedAt").asText()).isEqualTo(at);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(2);
+    assertThat(job(next1).get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(job(next2).get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(dispatcher.dispatchOnce()).as("never more runs than slots").isZero();
+    assertThat(job(last).get("state").asText()).isEqualTo("QUEUED");
   }
 }

@@ -4,6 +4,7 @@ import io.github.rmansoor.tray.api.Dtos.RunDelta;
 import io.github.rmansoor.tray.api.Dtos.RunPage;
 import io.github.rmansoor.tray.api.Dtos.RunTotals;
 import io.github.rmansoor.tray.api.Dtos.TrayRun;
+import io.github.rmansoor.tray.jobs.JobSupervisor;
 import io.github.rmansoor.tray.jobs.JobTracker;
 import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.runs.RunRepository.Filter;
@@ -12,6 +13,7 @@ import io.github.rmansoor.tray.runs.RunRepository.RunRow;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
@@ -60,9 +62,38 @@ public class RunService {
       String trayJobId = jobId(d.trayJobId());
       repo.upsert(new RunRow(
           workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
-          error, startedAt, endedAt, now, now, sortAt));
+          error, null, startedAt, endedAt, now, now, sortAt));
       kept.onRun(workerId, d.carteId(), state, endedAt, now);
       tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now);
+    }
+  }
+
+  /**
+   * The worker registered from a new process (CWDI-340). Carte holds its runs in memory, so those the old process
+   * reported and didn't end are gone, and no report of their end will come. Everything active here was reported by the
+   * old process: the new one sends its first heartbeat after it has registered.
+   */
+  @Transactional
+  public void workerRestarted(String workerId, Instant startedAt, Instant now) {
+    String why = "The worker restarted (its new process started at " + startedAt.truncatedTo(ChronoUnit.SECONDS)
+        + ") before it reported how this run ended.";
+    int n = repo.endLost(workerId, LostReason.WORKER_RESTARTED, why, now);
+    if (n > 0) {
+      log.warn("worker {} restarted: {} run(s) it had not ended are lost", workerId, n);
+    }
+    tracker.onWorkerRestarted(workerId, why, now);
+  }
+
+  /**
+   * Ends the runs of workers that have been gone for {@code after} (CWDI-340). If such a worker comes back, it registers
+   * again and reports all its runs, and what it says replaces this.
+   */
+  @Transactional
+  public void loseRunsOfGoneWorkers(Duration after, Instant now) {
+    int n = repo.endLostOfGoneWorkers(now.minus(after), "Tray hasn't heard from the worker for "
+        + JobSupervisor.human(after) + ", so how this run ended isn't known.", now);
+    if (n > 0) {
+      log.warn("{} run(s) are lost: their workers have been gone for {}", n, JobSupervisor.human(after));
     }
   }
 
@@ -102,7 +133,7 @@ public class RunService {
         ? Duration.between(r.startedAt(), r.endedAt()).toMillis()
         : null;
     return new TrayRun(r.workerId(), r.workerName(), r.carteId(), r.trayJobId(), r.kind(), r.name(), r.state(),
-        r.status(), r.error(), r.startedAt(), r.endedAt(), duration);
+        r.status(), r.error(), r.errorCode(), r.startedAt(), r.endedAt(), duration);
   }
 
   /** The cursor is opaque to callers: base64url of "sortAt|workerId|carteId". */

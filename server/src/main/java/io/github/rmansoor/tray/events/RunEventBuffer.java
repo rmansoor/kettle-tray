@@ -104,6 +104,11 @@ public class RunEventBuffer {
    * {@code state} is one of finished, failed, stopped, lost, cancelled.
    */
   public void finalise(String runId, String state, String reason) {
+    finalise(runId, state, reason, null);
+  }
+
+  /** @param code the reason as a code ({@link io.github.rmansoor.tray.runs.LostReason}), or null */
+  public void finalise(String runId, String state, String reason, String code) {
     Buffer buf = buffer(runId);
     buf.lock.lock();
     try {
@@ -116,6 +121,9 @@ public class RunEventBuffer {
       if (reason != null && !reason.isBlank()) {
         data.put("reason", reason);
       }
+      if (code != null) {
+        data.put("code", code);
+      }
       append(buf, clock.millis(), "end", Map.of("type", "run"), data);
       buf.changed.signalAll();
     } finally {
@@ -127,7 +135,7 @@ public class RunEventBuffer {
    * The run's worker was lost and Tray queued the job again: a {@code status} event says so, and the stream stays open
    * for the next attempt, whose events follow under the same run id.
    */
-  public void requeued(String runId, String reason) {
+  public void requeued(String runId, String reason, String code) {
     Buffer buf = buffers.get(runId);
     if (buf == null) {
       return;
@@ -135,7 +143,8 @@ public class RunEventBuffer {
     buf.lock.lock();
     try {
       if (!buf.ended) {
-        append(buf, clock.millis(), "status", Map.of("type", "run"), Map.of("state", "requeued", "reason", reason));
+        append(buf, clock.millis(), "status", Map.of("type", "run"), 
+            Map.of("state", "requeued", "reason", reason, "code", code));
         buf.changed.signalAll();
       }
     } finally {

@@ -161,6 +161,9 @@ public class KeptLogs {
     Row r = repo.find(workerId, carteId).orElse(null);
     int days = (int) retention.toDays();
     String off = vault.problem() == null ? null : vault.problem().name().toLowerCase(java.util.Locale.ROOT);
+    if (r == null && run.state() == RunState.LOST) {
+      return new KeptLog("unavailable", "run_gone", null, null, false, false, false, days); // it was in the old process
+    }
     if (r == null) {
       boolean old = run.state().isFinal() && run.endedAt() != null && !run.endedAt().isAfter(clock.instant().minus(retention));
       return new KeptLog(old ? "expired" : off != null ? "off" : "none", old ? null : off, null, null, false, false, false, days);

@@ -35,7 +35,7 @@ class RunController {
       state = status == null ? null : RunState.fromWire(status);
     } catch (IllegalArgumentException e) {
       throw new io.github.rmansoor.tray.registry.ApiException(org.springframework.http.HttpStatus.BAD_REQUEST,
-          "invalid_request", "status must be one of waiting, running, paused, stopped, finished, failed");
+          "invalid_request", "status must be one of waiting, running, paused, stopped, finished, failed, lost");
     }
     return runs.page(new Filter(worker, state, kind, from, to), cursor, limit);
   }
