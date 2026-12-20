@@ -215,7 +215,8 @@ A worker gets runs of the Pentaho Server only when all of this holds:
   own repository, and Tray doesn't send it any.
 - **Its address is https**, or loopback, and it registers with Tray over https, or from the same machine. A proxy that
   ends https must be named in `tray.server-runs.trusted-proxies` (addresses or ranges) and set `X-Forwarded-Proto`
-  itself; from anyone else the header is ignored. `server.forward-headers-strategy` must stay off.
+  itself; from anyone else the header is ignored. This matters most for a proxy on Tray's own machine: one that
+  adds no header at all looks like a local caller, and then plain http behind it would count as safe. `server.forward-headers-strategy` must stay off.
 - **An administrator approved it.** `GET /workers/{id}` shows `serverRuns`: its state and the keys' `fingerprint`.
   The worker writes the same fingerprint in its log. After comparing the two, an administrator approves with
   `PUT /workers/{id}/server-runs` and `{"fingerprint": "…"}`; a different fingerprint is refused.

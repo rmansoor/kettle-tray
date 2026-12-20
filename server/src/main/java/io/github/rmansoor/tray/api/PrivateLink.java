@@ -13,7 +13,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * Whether nobody on the network can read or change a request: it came over https, or from this machine. A proxy that ends
- * https is believed only when {@code tray.server-runs.trusted-proxies} names it: anyone can send X-Forwarded-Proto.
+ * https is believed only when {@code tray.server-runs.trusted-proxies} names it: anyone can send X-Forwarded-Proto. A
+ * proxy on this machine that sends no header at all can't be told from a local caller.
  *
  * <p>Spring's own handling of forwarded headers believes every private address by default and hides who really called.
  * When it is on, no link counts as private.
@@ -23,6 +24,9 @@ class PrivateLink {
 
   private static final Logger log = LoggerFactory.getLogger(PrivateLink.class);
   static final String HEADER = "X-Forwarded-Proto";
+  /** Without {@link #HEADER} these still say that a proxy passed the call on, and then the caller isn't on this machine. */
+  private static final List<String> SIGNS =
+      List.of("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Via");
   private static final List<IpAddressMatcher> THIS_MACHINE =
       List.of(new IpAddressMatcher("127.0.0.0/8"), new IpAddressMatcher("::1"));
 
@@ -52,7 +56,7 @@ class PrivateLink {
     List<String> sent = Collections.list(request.getHeaders(HEADER));
     String caller = request.getRemoteAddr();
     if (sent.isEmpty()) {
-      return matches(THIS_MACHINE, caller);
+      return matches(THIS_MACHINE, caller) && SIGNS.stream().allMatch(name -> request.getHeader(name) == null);
     }
     // A proxy passed it on: exactly one value, which the proxy set itself.
     return sent.size() == 1 && sent.get(0).trim().equalsIgnoreCase("https") && matches(proxies, caller);
