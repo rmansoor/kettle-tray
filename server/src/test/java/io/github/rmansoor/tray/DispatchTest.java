@@ -841,4 +841,18 @@ class DispatchTest extends ApiTestSupport {
     assertThat(dispatcher.dispatchOnce()).as("never more runs than slots").isZero();
     assertThat(job(last).get("state").asText()).isEqualTo("QUEUED");
   }
+
+  @Test
+  void aStoredSnapshotWithoutSlotFiguresDoesNotBreakTheNextHeartbeat() throws Exception {
+    worker("w1", 2);
+    // A snapshot stored by an older Tray, or by status polling, can lack the figure.
+    jdbc.sql("UPDATE tray_worker SET snapshot = REPLACE(snapshot, '\"slotsInUse\":2', '\"slotsInUse\":null') WHERE worker_id = 'w1'")
+        .update();
+    assertThat(jdbc.sql("SELECT snapshot FROM tray_worker WHERE worker_id = 'w1'").query(String.class).single())
+        .contains("\"slotsInUse\":null");
+    beatRuns("w1", 1, "");
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
+  }
 }
