@@ -152,6 +152,22 @@ class ServerRunApprovalTest extends ApiTestSupport {
     assertEnded("needs_approval", "its keys changed");
   }
 
+  /** After a suspected leak: whoever still has the old keys gets no approval with them. */
+  @Test
+  void replacedKeysAreRefusedFromThenOn() throws Exception {
+    Jwk oldEnc = newKey();
+    Jwk oldSig = newKey();
+    String old = approved(oldEnc, oldSig);
+    mvc.perform(delete("/api/v1/workers/w1/server-runs").header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().isOk());
+    register(worker(URL, LABELS, CAPS, keys(newKey(), newKey()))).andExpect(status().isOk());
+    approve(old).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("fingerprint_mismatch"));
+    approve(serverRuns().path("fingerprint").asText()).andExpect(status().isOk());
+    // The old keys come back: no approval, and the new one ends, because the worker can't be told from the other.
+    register(worker(URL, LABELS, CAPS, keys(oldEnc, oldSig))).andExpect(status().isOk());
+    assertEnded("needs_approval", "its keys changed");
+  }
+
   @Test
   void anotherAddressEndsTheApproval() throws Exception {
     Jwk enc = newKey();
