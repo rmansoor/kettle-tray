@@ -202,11 +202,12 @@ public class RegistryService {
     if (hb.runs() != null && hb.runs().stream().anyMatch(d -> RunState.fromCarte(d.status(), d.error()).isFinal())) {
       return true;
     }
-    if (w.snapshotJson() == null) {
+    if (w.snapshotJson() == null || hb.metrics() == null || hb.metrics().slotsInUse() == null) {
       return false;
     }
     WorkerSnapshot before = json.readValue(w.snapshotJson(), WorkerSnapshot.class);
-    return before.metrics() != null && hb.metrics().slotsInUse() < before.metrics().slotsInUse();
+    return before.metrics() != null && before.metrics().slotsInUse() != null
+        && hb.metrics().slotsInUse() < before.metrics().slotsInUse();
   }
 
   /**
