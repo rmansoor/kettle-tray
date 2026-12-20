@@ -22,6 +22,7 @@ import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -49,8 +50,9 @@ class RegistryController {
   @PostMapping("/workers")
   Lease register(
       @Valid @RequestBody Registration registration,
-      @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret) {
-    return registry.register(registration, secret);
+      @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret,
+      HttpServletRequest request) {
+    return registry.register(registration, secret, PrivateLink.of(request));
   }
 
   @PutMapping("/workers/{id}/heartbeat")

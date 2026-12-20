@@ -38,6 +38,7 @@ public class Dispatcher {
   private static final Logger log = LoggerFactory.getLogger(Dispatcher.class);
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
   private static final TypeReference<Map<String, String>> MAP = new TypeReference<>() {};
+  private static final TypeReference<Map<String, Pause>> PAUSES = new TypeReference<>() {};
   private static final TypeReference<List<String>> LIST = new TypeReference<>() {};
   /** Jobs looked at per pass; the rest wait for the next pass (every tray.dispatch.interval). */
   static final int BATCH = 50;
@@ -84,7 +85,14 @@ public class Dispatcher {
     Map<String, String> parameters = map(job.parametersJson());
     Map<String, String> variables = map(job.variablesJson());
     boolean server = job.server() != null;
-    PlacementDecision d = placement.place(job, excluded);
+    Map<String, Pause> pauses = server ? pauses(job.jobId()) : Map.of();
+    Map<String, String> paused = new TreeMap<>();
+    pauses.forEach((worker, p) -> {
+      if (clock.instant().isBefore(p.until())) {
+        paused.put(worker, ServerRuns.PAUSED);
+      }
+    });
+    PlacementDecision d = placement.place(job, excluded, paused);
     if (!d.placed()) {
       if (!excluded.isEmpty() && onlyRefusalsLeft(d)) {
         String last = job.error() == null ? "" : " Last: " + job.error();
@@ -119,6 +127,9 @@ public class Dispatcher {
             jobs.find(job.jobId()).orElseThrow().dispatches(), servers.servers().get(job.submittedBy())) : null);
     return switch (outcome) {
       case Started s -> {
+        if (!pauses.isEmpty()) {
+          jobs.setUnreachable(job.jobId(), null, null);
+        }
         jobs.setCarteId(job.jobId(), worker.workerId(), s.carteId());
         if (s.name() != null) {
           jobs.setCarteName(job.jobId(), s.name());
@@ -141,7 +152,11 @@ public class Dispatcher {
       case Refused r -> {
         Set<String> more = new LinkedHashSet<>(excluded);
         more.add(worker.workerId());
-        backInTheQueue(job, worker.workerId(), more, r.message());
+        backInTheQueue(job, worker.workerId(), more, Why.RUN_REFUSED, r.message());
+        yield false;
+      }
+      case CarteClient.ServerUnreachable u -> {
+        serverUnreachable(job, worker.workerId(), excluded, pauses);
         yield false;
       }
       case CarteClient.ShuttingDown s -> {
@@ -150,31 +165,70 @@ public class Dispatcher {
         } catch (RuntimeException e) {
           log.error("couldn't note that worker {} is shutting down", worker.workerId(), e); // the job still goes back
         }
-        backInTheQueue(job, worker.workerId(), excluded, s.message()); // not excluded: it may take the job once back
+        backInTheQueue(job, worker.workerId(), excluded, Why.RUN_REFUSED, s.message()); // not excluded: it may take the job once back
         yield false;
       }
     };
   }
 
+  /**
+   * The worker stays out for a while, longer each time, and isn't excluded. When no worker has reached the server for
+   * {@code tray.server-runs.give-up-after}, the job fails, instead of being tried for ever.
+   */
+  private void serverUnreachable(JobRow job, String workerId, Set<String> excluded, Map<String, Pause> pauses) {
+    Instant now = clock.instant();
+    Instant before = jobs.findUnreachable(job.jobId()).since();
+    Instant since = before == null ? now : before;
+    Instant end = since.plus(servers.giveUpAfter());
+    String message = "the worker couldn't reach the Pentaho Server";
+    if (!now.isBefore(end)) {
+      Why why = Why.of(Why.SERVER_UNREACHABLE, message);
+      if (jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, now, why)) {
+        jobs.recordAttempt(job.jobId(), "REFUSED", false, now, why);
+        audit.info("job {} failed: no worker could reach the Pentaho Server since {}", job.jobId(), since);
+      }
+      return;
+    }
+    Map<String, Pause> next = new TreeMap<>(pauses);
+    next.put(workerId, Pause.after(pauses.get(workerId), now, end));
+    jobs.setUnreachable(job.jobId(), json.writeValueAsString(next), since);
+    backInTheQueue(job, workerId, excluded, Why.SERVER_UNREACHABLE, message);
+  }
+
+  /** 30 s, then twice as long each time, at most 5 minutes; never past the moment Tray gives up. */
+  record Pause(Instant until, int times) {
+
+    static Pause after(Pause last, Instant now, Instant end) {
+      int times = last == null ? 1 : last.times() + 1;
+      Instant until = now.plusSeconds(Math.min(300, 30L << Math.min(times - 1, 4)));
+      return new Pause(until.isBefore(end) ? until : end, times);
+    }
+  }
+
+  private Map<String, Pause> pauses(String jobId) {
+    String text = jobs.findUnreachable(jobId).pausedWorkersJson();
+    return text == null ? Map.of() : json.readValue(text, PAUSES);
+  }
+
   /** The worker didn't start the job: the try doesn't count, and no {@code excluded} worker is asked again. */
-  private void backInTheQueue(JobRow job, String workerId, Set<String> excluded, String message) {
+  private void backInTheQueue(JobRow job, String workerId, Set<String> excluded, String code, String message) {
     String why = cap(workerId + ": " + message);
-    jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), Why.of(Why.RUN_REFUSED, cap(message)));
-    if (jobs.requeue(job.jobId(), workerId, json.writeValueAsString(List.copyOf(excluded)), Why.of(Why.RUN_REFUSED, why))) {
-      audit.info("job {} back in the queue: {}", job.jobId(), job.server() != null ? workerId + ": " + Why.RUN_REFUSED : why);
+    jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), Why.of(code, cap(message)));
+    if (jobs.requeue(job.jobId(), workerId, json.writeValueAsString(List.copyOf(excluded)), Why.of(code, why))) {
+      audit.info("job {} back in the queue: {}", job.jobId(), job.server() != null ? workerId + ": " + code : why);
     }
   }
 
   /**
    * No worker can take the job, and none ever will without a change: every worker with its labels refused it, and
-   * no other is merely busy, draining, stale, pending, waiting for approval or not safe for the job's values.
+   * no other is merely busy, draining, stale, pending, waiting for approval, paused or not safe for the job's values.
    */
   static boolean onlyRefusalsLeft(PlacementDecision d) {
     return d.candidates().stream()
         .map(PlacementDecision.Candidate::excludedBecause)
         .noneMatch(why -> why != null && (why.startsWith("no free slot") || why.equals("draining")
             || why.equals("stale") || why.equals("pending") || why.equals(ValueTransport.PROBLEM)
-            || why.equals(ServerRuns.NEEDS_APPROVAL)));
+            || why.equals(ServerRuns.NEEDS_APPROVAL) || why.equals(ServerRuns.PAUSED)));
   }
 
   private Set<String> excluded(String jobId) {

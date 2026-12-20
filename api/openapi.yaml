@@ -1001,7 +1001,8 @@ paths:
         '409':
           description: |
             For a `server` source. `run_id_used`: the `runId` belongs to a job with other contents. `server_unknown`: Tray
-            has no server address for this submitter (`tray.server-runs.servers.<submitter>`).
+            has no server address for this submitter (`tray.server-runs.servers.<submitter>`). `link_not_secure`: the request
+            came over plain http from another machine.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1841,6 +1842,8 @@ components:
         * `run_rejected`: the worker found the job invalid.
         * `run_refused`: a worker didn't start it, and Tray tries another one.
         * `no_worker_left`: every worker that could run it refused it.
+        * `server_unreachable`: no worker could reach the Pentaho Server. While the job is queued, Tray tries again after a
+          pause; it fails after `tray.server-runs.give-up-after` (15 minutes).
         * `timed_out`: it took longer than `timeoutSeconds`.
         * `cancelled`: somebody cancelled the job.
       examples: [worker_restarted, worker_gone, not_reported, run_failed]

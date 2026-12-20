@@ -149,7 +149,7 @@ class CarteLoginTest {
   @Test
   void aCarteLoginPromptFromASigningWorkerSaysToUpgradeItsEngine() {
     CarteClient client = client(login("cluster", RANGES, false), worker(HTTPS, "signed-dispatch"), "ab".repeat(32));
-    assertThat(((Refused) client.classify(401, "<html>", true)).message()).contains("Upgrade the engine");
-    assertThat(((Refused) client.classify(401, "<html>", false)).message()).contains("check tray.carte.username");
+    assertThat(((Refused) client.classify(401, "<html>", true, false)).message()).contains("Upgrade the engine");
+    assertThat(((Refused) client.classify(401, "<html>", false, false)).message()).contains("check tray.carte.username");
   }
 }

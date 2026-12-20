@@ -93,9 +93,13 @@ public class RegistryService {
    * requires that secret, so holding the shared registration token isn't enough to take over another worker.
    */
   @Transactional
-  public Lease register(Registration r, String presentedSecret) {
+  public Lease register(Registration r, String presentedSecret, boolean privateLink) {
     urlPolicy.check(r.advertisedUrl());
-    RunKeys.Pair runKeys = RunKeys.check(r.runKeys()); // refused before anything is stored
+    RunKeys.Pair offered = RunKeys.check(r.runKeys()); // refused before anything is stored
+    if (offered != null && !privateLink) {
+      audit.warn("worker={} registered over plain http: its keys for runs of the Pentaho Server don't count", r.workerId());
+    }
+    RunKeys.Pair runKeys = privateLink ? offered : null;
     Instant now = clock.instant();
     WorkerRow existing = repo.findForUpdate(r.workerId()).orElse(null);
     String storedHash = existing == null ? null : repo.findSecretHash(r.workerId());

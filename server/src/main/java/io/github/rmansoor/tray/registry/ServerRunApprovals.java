@@ -73,7 +73,8 @@ public class ServerRunApprovals {
 
   private ServerRuns describe(WorkerRow w, ServerRunsRow sr) {
     if (sr.fingerprint() == null) {
-      return new ServerRuns(NOT_OFFERED, "The worker offers no keys for runs of the Pentaho Server.", null, null, null);
+      return new ServerRuns(NOT_OFFERED, "The worker offers no keys for runs of the Pentaho Server, or "
+          + "doesn't reach Tray over https.", null, null, null);
     }
     if (!w.can(SERVER_RUNS_ONLY)) {
       return new ServerRuns(NOT_OFFERED, "The worker isn't set to take runs of the Pentaho Server only.",

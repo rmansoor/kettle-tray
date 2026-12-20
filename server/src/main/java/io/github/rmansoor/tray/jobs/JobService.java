@@ -277,7 +277,7 @@ public class JobService {
     if (j.state() != JobState.QUEUED) {
       throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; only a QUEUED job has a placement to preview.");
     }
-    PlacementDecision d = placement.place(j, Set.of());
+    PlacementDecision d = placement.place(j, Set.of(), Map.of());
     return new PlacementPreview(jobId, d.workerId(), d.reason(), d.candidates());
   }
 

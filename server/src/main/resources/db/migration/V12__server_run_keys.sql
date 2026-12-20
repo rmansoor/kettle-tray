@@ -18,3 +18,6 @@ ALTER TABLE tray_job ADD COLUMN dispatches INTEGER DEFAULT 0 NOT NULL;
 ALTER TABLE tray_job_attempt ADD COLUMN dispatch INTEGER;
 -- The worker's key fingerprint when the job was sent to it. Other keys later: the server gets none for this dispatch.
 ALTER TABLE tray_job ADD COLUMN run_keys_fingerprint VARCHAR(64);
+-- Workers that couldn't reach the server for this job, as JSON {"worker":{"until","times"}}, and since when none could.
+ALTER TABLE tray_job ADD COLUMN paused_workers TEXT;
+ALTER TABLE tray_job ADD COLUMN server_unreachable_since TIMESTAMP WITH TIME ZONE;

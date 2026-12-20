@@ -213,7 +213,8 @@ A worker gets runs of the Pentaho Server only when all of this holds:
   key for both uses, and stores nothing.
 - **It takes server runs only.** It announces `server-runs-only`: the worker itself refuses jobs from a file or its
   own repository.
-- **Its address is https**, or loopback.
+- **Its address is https**, or loopback, and it registers with Tray over https, or from the same machine. Behind a
+  proxy on another machine that ends https, set `server.forward-headers-strategy=native`.
 - **An administrator approved it.** `GET /workers/{id}` shows `serverRuns`: its state and the keys' `fingerprint`.
   The worker writes the same fingerprint in its log. After comparing the two, an administrator approves with
   `PUT /workers/{id}/server-runs` and `{"fingerprint": "…"}`; a different fingerprint is refused.
@@ -224,6 +225,25 @@ registers with other keys, another address or other labels, or no longer takes s
 resets its secret, the approval ends and the worker's events say why. Registering again with the same ones, e.g. after
 lost contact, keeps it. Approving, ending and refused approvals are audit lines.
 
+## Runs of the Pentaho Server
+
+The server submits a job with `source.type: server`, its own `runId`, `source.kettle` (its Kettle line, e.g. `11.1`)
+and `requestedBy`, over https and with a submit token of its own:
+
+```properties
+tray.submitters.studio-pipelines=<token>
+tray.server-runs.servers.studio-pipelines=https://pentaho.internal:8443/pentaho
+```
+
+- **No values.** Such a job has no parameters or variables in Tray; the worker gets them from the server. The server's
+  address is always the one set here, never one from a job.
+- **Once per run id.** The same submit again answers 200 with the first job; other contents answer 409 `run_id_used`.
+- **Who has it.** `GET /jobs/by-run/{runId}` shows the submitter the worker, the dispatch number and the worker's public
+  keys (`assignment`) while a worker has the run. Every dispatch has a higher number, refusals included.
+- **Codes only.** Tray stores an `errorCode` for such a run, never Kettle's text. The text is in the run's log.
+- **When a worker can't reach the server**, it is asked again after a pause of 30 seconds, then longer. After
+  `tray.server-runs.give-up-after` (15 minutes) the job fails with `server_unreachable`.
+
 ## Run logs (CWDI-230)
 
 `GET /api/v1/runs/{workerId}/{carteId}/log` returns the end of a run's log. Send the answer's `nextLine` as `fromLine`
@@ -232,7 +252,8 @@ to continue. Tray asks the worker each time with a signed call to `/kettle/trayL
 
 Logs can hold SQL, host names and passwords, so:
 
-- **Only the admin token** can read them, as with the run history. Submit tokens can't, not even for their own jobs.
+- **Only the admin token** can read them here, as with the run history. A submit token reads the logs of its own jobs
+  with `GET /api/v1/jobs/{jobId}/log`.
 - **https only**, unless both Tray (`tray.runs.log-allow-http`) and the worker (`log_allow_http`) allow http.
 - **Nothing of these answers is kept.** They are `no-store`, and the text is never written to Tray's log. (Logs of ended
   runs are kept only as described below.) The audit log

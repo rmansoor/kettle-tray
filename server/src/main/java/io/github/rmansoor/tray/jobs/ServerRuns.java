@@ -15,6 +15,8 @@ public class ServerRuns {
   public static final String SOURCE = "server";
   /** The worker can take the job once an administrator approves it, so the job waits. */
   static final String NEEDS_APPROVAL = "needs an administrator's approval for runs of the Pentaho Server";
+  /** The worker couldn't reach the server for this job; it is asked again after a pause. */
+  static final String PAUSED = "couldn't reach the Pentaho Server and is asked again soon";
   private static final Pattern LINE = Pattern.compile("^(\\d{1,3}\\.\\d{1,3})(\\D.*)?$");
 
   private final ServerRunApprovals approvals;

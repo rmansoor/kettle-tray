@@ -214,6 +214,89 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(b.bodies).hasSize(1);
   }
 
+  private static final String UNREACHABLE = "{\"error\":\"server_unreachable\",\"message\":\"" + SECRET + "\"}";
+
+  @Test
+  void aWorkerThatCantReachTheServerIsAskedAgainAfterAPause() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    a.status = 503;
+    a.answer = UNREACHABLE;
+    String id = queued("");
+    dispatcher.dispatchOnce();
+    dispatcher.dispatchOnce();
+    assertThat(a.bodies).as("not at once").hasSize(1);
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("errorCode").asText()).isEqualTo("server_unreachable");
+    assertThat(j.get("attempts").asInt()).isZero();
+    assertThat(j.get("placement").asText()).contains("asked again soon");
+
+    clock.advance(java.time.Duration.ofSeconds(31));
+    beatRuns("a", "");
+    a.status = 200;
+    a.answer = "{\"carteId\":\"a-1\",\"name\":\"load\"}";
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(a.bodies.get(1).get("attempt").asInt()).isEqualTo(2);
+    assertThat(jdbc.sql("SELECT COUNT(*) FROM tray_job WHERE server_unreachable_since IS NULL AND paused_workers IS NULL")
+        .query(Integer.class).single()).as("the next trouble gets its full time").isEqualTo(1);
+    assertThat(stored()).doesNotContain(SECRET);
+  }
+
+  @Test
+  void anotherWorkerIsTriedAtOnce() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    a.status = 503;
+    a.answer = UNREACHABLE;
+    queued("");
+    dispatcher.dispatchOnce();
+    StubCarte b = worker("b", "11.1.0.0-1", true);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(b.bodies).hasSize(1);
+  }
+
+  @Test
+  void aServerThatStaysAwayEndsTheRunWithACode() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    a.status = 503;
+    a.answer = UNREACHABLE;
+    String id = queued("");
+    dispatcher.dispatchOnce();
+    int minutes = 0;
+    while (job(id).get("state").asText().equals("QUEUED") && minutes < 60) {
+      clock.advance(java.time.Duration.ofMinutes(1));
+      minutes++;
+      beatRuns("a", "");
+      dispatcher.dispatchOnce();
+    }
+    assertThat(minutes).isEqualTo(15);
+    assertThat(job(id).get("state").asText()).isEqualTo("FAILED");
+    assertThat(job(id).get("errorCode").asText()).isEqualTo("server_unreachable");
+    assertThat(a.bodies.size()).as("pauses grow").isBetween(5, 8);
+    assertThat(attempts(id).findValuesAsText("counted")).containsOnly("false");
+  }
+
+  @Test
+  void overPlainHttpFromAnotherMachineThereAreNoServerRuns() throws Exception {
+    mvc.perform(post("/api/v1/jobs").header("Authorization", "Bearer " + PIPELINES).with(r -> {
+      r.setRemoteAddr("192.0.2.9");
+      return r;
+    }).contentType(MediaType.APPLICATION_JSON).content(run(UUID.randomUUID().toString(), "")))
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("link_not_secure"));
+    String keys = ServerRunApprovalTest.newKey().json("enc") + "," + ServerRunApprovalTest.newKey().json("sig");
+    for (boolean https : new boolean[] {false, true}) {
+      String id = https ? "far-https" : "far-http";
+      mvc.perform(post("/api/v1/workers").header("Authorization", "Bearer " + WORKER_TOKEN).secure(https).with(r -> {
+        r.setRemoteAddr("192.0.2.9");
+        return r;
+      }).contentType(MediaType.APPLICATION_JSON).content("""
+          {"workerId":"%s","name":"far","advertisedUrl":"http://127.0.0.1:1","pdiVersion":"11.1.0.0-1","cpuCores":8,"slots":4,
+           "labels":{},"startedAt":"2026-12-08T09:59:50Z","capabilities":["signed-dispatch","server-runs-only"],
+           "runKeys":[%s]}""".formatted(id, keys))).andExpect(status().isOk());
+      adminGet("/api/v1/workers/{id}", id).andExpect(jsonPath("$.serverRuns.state")
+          .value(https ? "needs_approval" : "not_offered"));
+    }
+  }
+
   /** Worker A asks the server for the run and then refuses: B must get a number of its own, or B couldn't ask. */
   @Test
   void everyDispatchHasAHigherNumberAndARefusalStillCostsNoAttempt() throws Exception {

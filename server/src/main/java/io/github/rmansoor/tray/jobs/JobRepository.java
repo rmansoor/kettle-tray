@@ -244,6 +244,21 @@ public class JobRepository {
         .update();
   }
 
+  /** Workers that couldn't reach the server for a job, and since when none of them could. */
+  public record Unreachable(String pausedWorkersJson, Instant since) {}
+
+  public Unreachable findUnreachable(String jobId) {
+    return jdbc.sql("SELECT paused_workers, server_unreachable_since FROM tray_job WHERE job_id = ?").param(jobId)
+        .query((rs, i) -> new Unreachable(rs.getString(1), instant(rs, "server_unreachable_since")))
+        .optional().orElse(new Unreachable(null, null));
+  }
+
+  /** Nulls once a worker reached the server. */
+  public void setUnreachable(String jobId, String pausedWorkersJson, Instant since) {
+    jdbc.sql("UPDATE tray_job SET paused_workers = ?, server_unreachable_since = ? WHERE job_id = ?")
+        .params(pausedWorkersJson, ts(since), jobId).update();
+  }
+
   public String findExcludedWorkers(String jobId) {
     return jdbc.sql("SELECT excluded_workers FROM tray_job WHERE job_id = ?").param(jobId).query(String.class)
         .optional().orElse(null);

@@ -6,11 +6,15 @@ import io.github.rmansoor.tray.api.Dtos.JobSubmission;
 import io.github.rmansoor.tray.api.Dtos.PlacementPreview;
 import io.github.rmansoor.tray.jobs.JobService;
 import io.github.rmansoor.tray.jobs.JobState;
+import io.github.rmansoor.tray.jobs.ServerRuns;
+import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.security.TrayRoles;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.List;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,7 +37,12 @@ class JobController {
   }
 
   @PostMapping
-  ResponseEntity<Job> submit(@Valid @RequestBody JobSubmission submission, Authentication auth) {
+  ResponseEntity<Job> submit(@Valid @RequestBody JobSubmission submission, Authentication auth,
+      HttpServletRequest request) {
+    if (ServerRuns.SOURCE.equals(submission.source().type()) && !PrivateLink.of(request)) {
+      throw new ApiException(HttpStatus.CONFLICT, "link_not_secure",
+          "The Pentaho Server must send its runs to Tray over https.");
+    }
     JobService.Submitted s = jobs.submit(submission, caller(auth));
     Job job = s.job();
     return !s.created() ? ResponseEntity.ok(job) : ResponseEntity.created(URI.create("/api/v1/jobs/" + job.jobId())).body(job);

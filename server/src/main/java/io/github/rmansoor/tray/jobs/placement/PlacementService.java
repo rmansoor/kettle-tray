@@ -46,10 +46,11 @@ public class PlacementService {
     this.json = json;
   }
 
+  /** @param paused workers that can't take this job for a while, with the reason */
   @Transactional(readOnly = true)
-  public PlacementDecision place(JobRow job, Set<String> excluded) {
+  public PlacementDecision place(JobRow job, Set<String> excluded, Map<String, String> paused) {
     Map<String, String> requiredLabels = labels(job.requiredLabelsJson());
-    Map<String, String> cannot = new HashMap<>();
+    Map<String, String> cannot = new HashMap<>(paused);
     for (WorkerRow w : workers.findAll()) {
       String why = problem(job, w);
       if (why != null) {
