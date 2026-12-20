@@ -198,6 +198,15 @@ public class JobService {
     return keys == null ? null : new Assignment(j.workerId(), j.dispatches(), keys.enc(), keys.sig());
   }
 
+  /** As {@link #requireOwn}, and only a run of the Pentaho Server: logs of every other job are for administrators. */
+  @Transactional(readOnly = true)
+  public void requireOwnServerRun(String requestedId, String submitter) {
+    JobRow j = repo.find(checkId(requestedId)).orElseThrow(() -> unknownJob(requestedId));
+    if (!j.submittedBy().equals(submitter) || j.server() == null) {
+      throw unknownJob(requestedId);
+    }
+  }
+
   @Transactional(readOnly = true)
   public Job get(String jobId) {
     return toJob(repo.find(checkId(jobId)).orElseThrow(() -> unknownJob(jobId)));

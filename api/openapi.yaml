@@ -1143,9 +1143,10 @@ paths:
     get:
       tags: [jobs]
       operationId: getJobLog
-      summary: The log of one's own job
+      summary: The log of a job, or of one's own run of the Pentaho Server
       description: |
-        From the worker while it has the run, then the one Tray keeps, if it keeps any. Never cached. Every call is written
+        For administrators any job; for a submitter only its own jobs with a `server` source, and only over https. From the
+        worker while it has the run, then the one Tray keeps, if it keeps any. Never cached. Every call is written
         to the audit log before anything is sent.
 
         Start without parameters. Then send the last answer's `source` and `next` (as `from`): at once while `more` is
@@ -1175,7 +1176,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
           description: |
-            `unknown_job`: there is no such job, or it is another submitter's. `log_gone`: there is no log of this job and
+            `unknown_job`: there is no such job, or the caller may not read its log. `log_gone`: there is no log of this job and
             there won't be one.
           content:
             application/json:
@@ -1183,7 +1184,8 @@ paths:
         '409':
           description: |
             `log_not_yet`: the run hasn't started, or Tray is still fetching its log; `Retry-After` says when to ask again.
-            `audit_off` and `kept_log_locked` as for a kept log; every other code as for
+            `link_not_secure`: a submitter asked over plain http from another machine. `audit_off` and `kept_log_locked` as
+            for a kept log; every other code as for
             `/runs/{workerId}/{carteId}/log`.
           headers:
             Retry-After: { schema: { type: integer }, description: Seconds; only with `log_not_yet`. }

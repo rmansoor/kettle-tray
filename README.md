@@ -212,9 +212,10 @@ A worker gets runs of the Pentaho Server only when all of this holds:
   halves never leave the worker. Tray refuses a key with a private part, on another curve, with a wrong `kid`, or one
   key for both uses, and stores nothing.
 - **It takes server runs only.** It announces `server-runs-only`: the worker itself refuses jobs from a file or its
-  own repository.
-- **Its address is https**, or loopback, and it registers with Tray over https, or from the same machine. Behind a
-  proxy on another machine that ends https, set `server.forward-headers-strategy=native`.
+  own repository, and Tray doesn't send it any.
+- **Its address is https**, or loopback, and it registers with Tray over https, or from the same machine. A proxy that
+  ends https must be named in `tray.server-runs.trusted-proxies` (addresses or ranges) and set `X-Forwarded-Proto`
+  itself; from anyone else the header is ignored. `server.forward-headers-strategy` must stay off.
 - **An administrator approved it.** `GET /workers/{id}` shows `serverRuns`: its state and the keys' `fingerprint`.
   The worker writes the same fingerprint in its log. After comparing the two, an administrator approves with
   `PUT /workers/{id}/server-runs` and `{"fingerprint": "…"}`; a different fingerprint is refused.
@@ -252,8 +253,8 @@ to continue. Tray asks the worker each time with a signed call to `/kettle/trayL
 
 Logs can hold SQL, host names and passwords, so:
 
-- **Only the admin token** can read them here, as with the run history. A submit token reads the logs of its own jobs
-  with `GET /api/v1/jobs/{jobId}/log`.
+- **Only the admin token** can read them here, as with the run history. A submit token reads only the logs of
+  its own runs of the Pentaho Server, over https, with `GET /api/v1/jobs/{jobId}/log`. Every reading is audited.
 - **https only**, unless both Tray (`tray.runs.log-allow-http`) and the worker (`log_allow_http`) allow http.
 - **Nothing of these answers is kept.** They are `no-store`, and the text is never written to Tray's log. (Logs of ended
   runs are kept only as described below.) The audit log

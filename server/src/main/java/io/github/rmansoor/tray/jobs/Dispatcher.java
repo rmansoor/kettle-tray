@@ -14,6 +14,7 @@ import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -101,7 +102,10 @@ public class Dispatcher {
           audit.info("job {} failed: every matching worker refused it", job.jobId());
         }
       } else {
-        jobs.setWaitingReason(job.jobId(), cap("waiting: " + d.reason()));
+        Instant since = paused.isEmpty() ? null : jobs.findUnreachable(job.jobId()).since();
+        jobs.setWaitingReason(job.jobId(), cap("waiting: " + (since == null ? "" : "workers can't reach the Pentaho Server "
+            + "since " + since.truncatedTo(ChronoUnit.SECONDS) + "; Tray gives up at "
+            + since.plus(servers.giveUpAfter()).truncatedTo(ChronoUnit.SECONDS) + ". ") + d.reason()));
       }
       return false;
     }

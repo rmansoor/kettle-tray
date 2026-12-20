@@ -41,8 +41,10 @@ class RegistryController {
 
   private final RegistryService registry;
   private final MetricService metrics;
+  private final PrivateLink link;
 
-  RegistryController(RegistryService registry, MetricService metrics) {
+  RegistryController(RegistryService registry, MetricService metrics, PrivateLink link) {
+    this.link = link;
     this.registry = registry;
     this.metrics = metrics;
   }
@@ -52,7 +54,7 @@ class RegistryController {
       @Valid @RequestBody Registration registration,
       @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret,
       HttpServletRequest request) {
-    return registry.register(registration, secret, PrivateLink.of(request));
+    return registry.register(registration, secret, link.of(request));
   }
 
   @PutMapping("/workers/{id}/heartbeat")

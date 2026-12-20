@@ -10,6 +10,7 @@ import io.github.rmansoor.tray.jobs.RunLogClient;
 import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.runs.KeptLogs;
 import io.github.rmansoor.tray.security.TrayRoles;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -26,7 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The log of a job's run, for whoever submitted the job: from the worker while it has the run, then the one Tray keeps,
+ * The log of a job's run, for administrators, and for a submitter of its own runs of the Pentaho Server: from the worker while it has the run, then the one Tray keeps,
  * if it keeps any. Never cached, and never sent without an audit line. A log that isn't there yet and one that is gone
  * for good have different codes, so the Pentaho Server knows whether to ask again.
  */
@@ -41,20 +42,23 @@ class JobLogController {
   private final JobService jobs;
   private final RunLogClient worker;
   private final KeptLogs kept;
+  private final PrivateLink link;
   private final int heartbeatSeconds;
   private final BooleanSupplier auditOn;
   private final Consumer<String> audit;
 
   @Autowired
-  JobLogController(JobService jobs, RunLogClient worker, KeptLogs kept, TrayProperties props) {
-    this(jobs, worker, kept, props.heartbeatSeconds(), AUDIT::isInfoEnabled, AUDIT::info);
+  JobLogController(JobService jobs, RunLogClient worker, KeptLogs kept, TrayProperties props, PrivateLink link) {
+    this(jobs, worker, kept, link, props.heartbeatSeconds(), AUDIT::isInfoEnabled, AUDIT::info);
   }
 
-  JobLogController(JobService jobs, RunLogClient worker, KeptLogs kept, int heartbeatSeconds, BooleanSupplier auditOn,
+  JobLogController(JobService jobs, RunLogClient worker, KeptLogs kept, PrivateLink link, int heartbeatSeconds,
+      BooleanSupplier auditOn,
       Consumer<String> audit) {
     this.jobs = jobs;
     this.worker = worker;
     this.kept = kept;
+    this.link = link;
     this.heartbeatSeconds = heartbeatSeconds;
     this.auditOn = auditOn;
     this.audit = audit;
@@ -66,9 +70,12 @@ class JobLogController {
    */
   @GetMapping("/api/v1/jobs/{jobId}/log")
   ResponseEntity<JobLog> log(@PathVariable String jobId, @RequestParam(defaultValue = "0") int from,
-      @RequestParam(required = false) String source, Authentication caller) {
+      @RequestParam(required = false) String source, Authentication caller, HttpServletRequest request) {
     if (!TrayRoles.isAdmin(caller)) {
-      jobs.requireOwn(jobId, caller.getName());
+      if (!link.of(request)) { // before anything is looked up
+        throw new ApiException(HttpStatus.CONFLICT, "link_not_secure", "Tray sends a log to a submitter only over https.");
+      }
+      jobs.requireOwnServerRun(jobId, caller.getName());
     }
     if (from < 0 || source != null && !source.equals(WORKER) && !source.equals(KEPT) || from > 0 && source == null) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",

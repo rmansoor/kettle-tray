@@ -7,6 +7,7 @@ import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.jobs.ServerRuns;
 import io.github.rmansoor.tray.jobs.ValueTransport;
 import io.github.rmansoor.tray.jobs.JobRepository.ActiveDispatch;
+import io.github.rmansoor.tray.registry.ServerRunApprovals;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Instant;
@@ -66,6 +67,9 @@ public class PlacementService {
   public String problem(JobRow job, WorkerRow w) {
     if (job.server() != null) {
       return serverRuns.problem(w, job.server().kettle());
+    }
+    if (w.can(ServerRunApprovals.SERVER_RUNS_ONLY)) {
+      return "takes runs of the Pentaho Server only"; // it would refuse this job
     }
     boolean hasValues = !labels(job.parametersJson()).isEmpty() || !labels(job.variablesJson()).isEmpty();
     return hasValues ? transport.problem(w.advertisedUrl()) : null;

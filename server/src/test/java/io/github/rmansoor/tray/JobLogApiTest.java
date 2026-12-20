@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -34,6 +35,7 @@ import org.springframework.test.web.servlet.ResultActions;
     "tray.runs.log-allow-http=true",
     "tray.runs.log-timeout=1s",
     "tray.workers.allowed-cidrs=127.0.0.0/8",
+    "tray.server-runs.servers.pipelines=https://pentaho.internal:8443/pentaho",
     "logging.level.org.springframework.web=TRACE"})
 @ExtendWith(OutputCaptureExtension.class)
 class JobLogApiTest extends ApiTestSupport {
@@ -72,9 +74,14 @@ class JobLogApiTest extends ApiTestSupport {
       carte.status = has ? 200 : 404;
       return has ? page(MARKER + "\n", 42) : "{\"error\":\"not_found\",\"message\":\"no such run\"}";
     };
-    register(registration("w1", "w1", carte.url(), "{}").replace("\"startedAt\":",
-        "\"capabilities\":[\"signed-dispatch\",\"run-log\"],\"startedAt\":")).andExpect(status().isOk());
+    register(registration("w1", "w1", carte.url(), "{}").replace("10.1.0.2-301", "11.1.0.0-1").replace("\"startedAt\":",
+        "\"capabilities\":[\"signed-dispatch\",\"run-log\",\"server-runs-only\"],\"runKeys\":["
+            + ServerRunApprovalTest.newKey().json("enc") + "," + ServerRunApprovalTest.newKey().json("sig")
+            + "],\"startedAt\":")).andExpect(status().isOk());
     report(null, null);
+    String fp = JSON.readTree(body(adminGet("/api/v1/workers/w1"))).at("/serverRuns/fingerprint").asText();
+    mvc.perform(put("/api/v1/workers/w1/server-runs").header("Authorization", "Bearer " + ADMIN_TOKEN)
+        .contentType(MediaType.APPLICATION_JSON).content("{\"fingerprint\":\"" + fp + "\"}")).andExpect(status().isOk());
   }
 
   @AfterEach
@@ -101,9 +108,15 @@ class JobLogApiTest extends ApiTestSupport {
   }
 
   private String submit() throws Exception {
+    return submit("""
+        {"kind":"trans","runId":"%s","requestedBy":"suzy","source":{"type":"server","path":"/a.ktr","kettle":"11.1"}}"""
+        .formatted(java.util.UUID.randomUUID()));
+  }
+
+  private String submit(String job) throws Exception {
     return JSON.readTree(body(mvc.perform(post("/api/v1/jobs").header("Authorization", "Bearer " + OWNER)
         .contentType(MediaType.APPLICATION_JSON)
-        .content("{\"kind\":\"trans\",\"source\":{\"type\":\"file\",\"path\":\"/a.ktr\"}}"))
+        .content(job))
         .andExpect(status().isCreated()))).get("jobId").asText();
   }
 
@@ -149,6 +162,31 @@ class JobLogApiTest extends ApiTestSupport {
     assertThat(body(log(OTHER, id, "").andExpect(status().isNotFound())).replace(id, unknown)).isEqualTo(none);
     log(WORKER_TOKEN, id, "").andExpect(status().isForbidden());
     assertThat(carte.calls).as("the worker isn't asked").hasSize(calls);
+  }
+
+  /** Logs are for administrators; a submitter's other jobs stay as closed as they were. */
+  @Test
+  void aSubmitterReadsNoLogOfItsOtherJobs() throws Exception {
+    String id = submit("{\"kind\":\"trans\",\"source\":{\"type\":\"file\",\"path\":\"/a.ktr\"}}");
+    String unknown = "6f1c2d7e-0001-4a1b-8c2d-000000000001";
+    assertThat(body(log(OWNER, id, "").andExpect(status().isNotFound())).replace(id, unknown))
+        .isEqualTo(body(log(OWNER, unknown, "").andExpect(status().isNotFound())));
+    log(ADMIN_TOKEN, id, "").andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("log_not_yet"));
+  }
+
+  @Test
+  void aSubmitterGetsNoLogOverPlainHttp(CapturedOutput out) throws Exception {
+    String id = running();
+    int calls = carte.calls.size();
+    for (String job : new String[] {id, "6f1c2d7e-0001-4a1b-8c2d-000000000001"}) {
+      mvc.perform(get("/api/v1/jobs/" + job + "/log").header("Authorization", "Bearer " + OWNER)
+          .header("X-Forwarded-Proto", "https").with(r -> {
+            r.setRemoteAddr("10.0.0.7");
+            return r;
+          })).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("link_not_secure"));
+    }
+    assertThat(carte.calls).hasSize(calls);
+    assertThat(out).doesNotContain("job log read job=" + id);
   }
 
   @Test

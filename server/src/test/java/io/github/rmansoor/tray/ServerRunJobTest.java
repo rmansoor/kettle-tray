@@ -32,6 +32,7 @@ import org.springframework.test.web.servlet.ResultActions;
     "tray.workers.allowed-cidrs=127.0.0.0/8",
     "tray.workers.connect-timeout=300ms",
     "tray.workers.read-timeout=5s",
+    "tray.server-runs.trusted-proxies=192.0.2.10,2001:db8::/64",
     "tray.server-runs.servers.pipelines=https://pentaho.internal:8443/pentaho/"})
 class ServerRunJobTest extends ApiTestSupport {
 
@@ -229,7 +230,8 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(j.get("state").asText()).isEqualTo("QUEUED");
     assertThat(j.get("errorCode").asText()).isEqualTo("server_unreachable");
     assertThat(j.get("attempts").asInt()).isZero();
-    assertThat(j.get("placement").asText()).contains("asked again soon");
+    assertThat(j.get("placement").asText()).contains("asked again soon")
+        .startsWith("waiting: workers can't reach the Pentaho Server since 2026-12-08T10:00:00Z; Tray gives up at 2026-12-08T10:15:00Z");
 
     clock.advance(java.time.Duration.ofSeconds(31));
     beatRuns("a", "");
@@ -464,6 +466,46 @@ class ServerRunJobTest extends ApiTestSupport {
 
     assertThat(stored()).contains("run_failed").contains("run_rejected").doesNotContain(SECRET);
     ContractValidator.assertMatches("Job", body(adminGet("/api/v1/jobs/{id}", failed)));
+  }
+
+  @Test
+  void otherJobsDontGoToAWorkerForServerRunsOnly() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    String id = JSON.readTree(body(submit(PIPELINES, "{\"kind\":\"trans\",\"source\":{\"type\":\"file\",\"path\":\"/a.ktr\"}}")
+        .andExpect(status().isCreated()))).get("jobId").asText();
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    assertThat(a.bodies).isEmpty();
+    assertThat(job(id).get("state").asText()).isEqualTo("QUEUED");
+    assertThat(job(id).get("placement").asText()).contains("takes runs of the Pentaho Server only");
+  }
+
+  private int submitFrom(String address, String... forwardedProto) throws Exception {
+    var request = post("/api/v1/jobs").header("Authorization", "Bearer " + PIPELINES).with(r -> {
+      r.setRemoteAddr(address);
+      return r;
+    }).contentType(MediaType.APPLICATION_JSON).content(run(UUID.randomUUID().toString(), ""));
+    for (String value : forwardedProto) {
+      request.header("X-Forwarded-Proto", value);
+    }
+    return mvc.perform(request).andReturn().getResponse().getStatus();
+  }
+
+  /** Anyone can send the header; only a proxy named in the settings is believed. */
+  @Test
+  void aCallerCantClaimHttpsItself() throws Exception {
+    for (String stranger : new String[] {"192.0.2.9", "10.0.0.7", "192.168.1.5", "172.16.0.3", "2001:db9::1"}) {
+      assertThat(submitFrom(stranger, "https")).as(stranger).isEqualTo(409);
+      assertThat(submitFrom(stranger)).as(stranger).isEqualTo(409);
+    }
+    assertThat(submitFrom("192.0.2.10", "https")).as("the proxy").isEqualTo(201);
+    assertThat(submitFrom("2001:db8::7", "https")).as("the proxy").isEqualTo(201);
+    assertThat(submitFrom("192.0.2.10", "http")).as("the proxy says http").isEqualTo(409);
+    assertThat(submitFrom("192.0.2.10")).as("the proxy says nothing").isEqualTo(409);
+    assertThat(submitFrom("192.0.2.10", "https", "http")).as("one value from the caller").isEqualTo(409);
+    assertThat(submitFrom("192.0.2.10", "https, http")).as("one value from the caller").isEqualTo(409);
+    assertThat(submitFrom("127.0.0.1")).as("this machine").isEqualTo(201);
+    assertThat(submitFrom("127.0.0.1", "http")).as("a proxy here that got it over http").isEqualTo(409);
+    assertThat(submitFrom("127.0.0.1", "https")).as("a proxy here that isn't named").isEqualTo(409);
   }
 
   @Test

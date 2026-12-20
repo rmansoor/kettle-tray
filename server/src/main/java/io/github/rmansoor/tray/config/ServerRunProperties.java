@@ -4,6 +4,7 @@ import io.github.rmansoor.tray.jobs.ValueTransport;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -16,9 +17,12 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *     {@code tray.server-runs.servers.studio-pipelines=https://pentaho.internal:8443/pentaho}. It is never taken from a
  *     job, so a job can't send a worker anywhere else. It must be https, or an address of this machine
  * @param giveUpAfter how long a run is tried while no worker can reach the Pentaho Server; then it fails
+ * @param trustedProxies addresses or ranges of proxies in front of Tray that end https and set X-Forwarded-Proto
+ *     themselves. Nobody else's header counts
  */
 @ConfigurationProperties("tray.server-runs")
-public record ServerRunProperties(Map<String, String> servers, @DefaultValue("15m") Duration giveUpAfter) {
+public record ServerRunProperties(Map<String, String> servers, @DefaultValue("15m") Duration giveUpAfter,
+    @DefaultValue List<String> trustedProxies) {
 
   public ServerRunProperties {
     Map<String, String> checked = new TreeMap<>();

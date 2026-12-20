@@ -31,15 +31,17 @@ import org.springframework.web.bind.annotation.RestController;
 class JobController {
 
   private final JobService jobs;
+  private final PrivateLink link;
 
-  JobController(JobService jobs) {
+  JobController(JobService jobs, PrivateLink link) {
+    this.link = link;
     this.jobs = jobs;
   }
 
   @PostMapping
   ResponseEntity<Job> submit(@Valid @RequestBody JobSubmission submission, Authentication auth,
       HttpServletRequest request) {
-    if (ServerRuns.SOURCE.equals(submission.source().type()) && !PrivateLink.of(request)) {
+    if (ServerRuns.SOURCE.equals(submission.source().type()) && !link.of(request)) {
       throw new ApiException(HttpStatus.CONFLICT, "link_not_secure",
           "The Pentaho Server must send its runs to Tray over https.");
     }

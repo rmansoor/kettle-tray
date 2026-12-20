@@ -1,22 +1,64 @@
 package io.github.rmansoor.tray.api;
 
+import io.github.rmansoor.tray.config.ServerRunProperties;
 import jakarta.servlet.http.HttpServletRequest;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
+import java.util.Collections;
+import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.cloud.CloudPlatform;
+import org.springframework.core.env.Environment;
+import org.springframework.security.web.util.matcher.IpAddressMatcher;
+import org.springframework.stereotype.Component;
 
-/** Whether nobody on the network can read or change a request: it came over https, or from this machine. */
-final class PrivateLink {
+/**
+ * Whether nobody on the network can read or change a request: it came over https, or from this machine. A proxy that ends
+ * https is believed only when {@code tray.server-runs.trusted-proxies} names it: anyone can send X-Forwarded-Proto.
+ *
+ * <p>Spring's own handling of forwarded headers believes every private address by default and hides who really called.
+ * When it is on, no link counts as private.
+ */
+@Component
+class PrivateLink {
 
-  private PrivateLink() {}
+  private static final Logger log = LoggerFactory.getLogger(PrivateLink.class);
+  static final String HEADER = "X-Forwarded-Proto";
+  private static final List<IpAddressMatcher> THIS_MACHINE =
+      List.of(new IpAddressMatcher("127.0.0.0/8"), new IpAddressMatcher("::1"));
 
-  static boolean of(HttpServletRequest request) {
+  private final List<IpAddressMatcher> proxies;
+  private final boolean rewritten;
+
+  PrivateLink(ServerRunProperties props, Environment env) {
+    this.proxies = props.trustedProxies().stream().map(IpAddressMatcher::new).toList();
+    String strategy = env.getProperty("server.forward-headers-strategy");
+    CloudPlatform platform = CloudPlatform.getActive(env);
+    this.rewritten = strategy == null ? platform != null && platform.isUsingForwardHeaders()
+        : !strategy.equalsIgnoreCase("none");
+    if (rewritten) {
+      log.warn("Spring handles forwarded headers here (server.forward-headers-strategy), so Tray can't tell which calls "
+          + "came over https, and there are no runs of the Pentaho Server. Set it to none, and name the proxy in "
+          + "tray.server-runs.trusted-proxies");
+    }
+  }
+
+  boolean of(HttpServletRequest request) {
+    if (rewritten) {
+      return false;
+    }
     if (request.isSecure()) {
       return true;
     }
-    try {
-      return InetAddress.getByName(request.getRemoteAddr()).isLoopbackAddress(); // an address, so nothing is looked up
-    } catch (UnknownHostException e) {
-      return false;
+    List<String> sent = Collections.list(request.getHeaders(HEADER));
+    String caller = request.getRemoteAddr();
+    if (sent.isEmpty()) {
+      return matches(THIS_MACHINE, caller);
     }
+    // A proxy passed it on: exactly one value, which the proxy set itself.
+    return sent.size() == 1 && sent.get(0).trim().equalsIgnoreCase("https") && matches(proxies, caller);
+  }
+
+  private static boolean matches(List<IpAddressMatcher> addresses, String caller) {
+    return addresses.stream().anyMatch(a -> a.matches(caller));
   }
 }
