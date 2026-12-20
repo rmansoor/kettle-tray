@@ -54,16 +54,20 @@ class ServerRunJobTest extends ApiTestSupport {
   private StubCarte worker(String id, String pdi, boolean approve) throws Exception {
     StubCarte c = new StubCarte();
     cartes.put(id, c);
-    register("""
-        {"workerId":"%s","name":"%s","advertisedUrl":"%s","pdiVersion":"%s","cpuCores":8,"slots":4,"labels":{},
-         "startedAt":"2026-12-08T09:59:50Z","capabilities":["signed-dispatch","server-runs-only"],"runKeys":[%s,%s]}"""
-        .formatted(id, id, c.url(), pdi, ServerRunApprovalTest.newKey().json("enc"), ServerRunApprovalTest.newKey().json("sig")))
-        .andExpect(status().isOk());
+    registerWithNewKeys(id, c, pdi);
     beatRuns(id, "");
     if (approve) {
       approve(id);
     }
     return c;
+  }
+
+  private void registerWithNewKeys(String id, StubCarte c, String pdi) throws Exception {
+    register("""
+        {"workerId":"%s","name":"%s","advertisedUrl":"%s","pdiVersion":"%s","cpuCores":8,"slots":4,"labels":{},
+         "startedAt":"2026-12-08T09:59:50Z","capabilities":["signed-dispatch","server-runs-only"],"runKeys":[%s,%s]}"""
+        .formatted(id, id, c.url(), pdi, ServerRunApprovalTest.newKey().json("enc"), ServerRunApprovalTest.newKey().json("sig")))
+        .andExpect(status().isOk());
   }
 
   private void approve(String id) throws Exception {
@@ -256,12 +260,92 @@ class ServerRunJobTest extends ApiTestSupport {
     StubCarte a = worker("a", "11.1.0.0-1", true);
     String id = queued("");
     JsonNode[] seen = new JsonNode[1];
-    a.whileAnswering = () -> seen[0] = JSON.readTree(body(mvc.perform(get("/api/v1/jobs/{id}", id)
-        .header("Authorization", "Bearer " + PIPELINES)).andExpect(status().isOk())));
+    String runId = job(id).get("runId").asText();
+    a.whileAnswering = () -> seen[0] = byRun(runId);
     dispatcher.dispatchOnce();
     assertThat(a.failure).isNull();
     assertThat(seen[0].get("state").asText()).isEqualTo("DISPATCHED");
     assertThat(seen[0].get("workerId").asText()).isEqualTo("a");
+    assertThat(seen[0].at("/assignment/workerId").asText()).isEqualTo("a");
+    assertThat(seen[0].at("/assignment/attempt").asInt()).isEqualTo(1);
+    assertThat(seen[0].at("/assignment/encryptionKey/use").asText()).isEqualTo("enc");
+    assertThat(seen[0].at("/assignment/signingKey/use").asText()).isEqualTo("sig");
+    ContractValidator.assertMatches("Job", seen[0].toString());
+    assertThat(job(id).has("assignment")).as("only for the submitter that asks by run id").isFalse();
+  }
+
+  @Test
+  void theServerSeesTheWorkerOnlyWhileItHasTheRun() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    a.status = 500;
+    String runId = job(queued("")).get("runId").asText();
+    assertThat(byRun(runId).has("assignment")).as("waiting").isFalse();
+    int[] first = new int[1];
+    a.whileAnswering = () -> first[0] = byRun(runId).at("/assignment/attempt").asInt();
+    dispatcher.dispatchOnce();
+    assertThat(first[0]).isEqualTo(1);
+    assertThat(byRun(runId).has("assignment")).as("refused").isFalse();
+
+    worker("b", "11.1.0.0-1", true);
+    dispatcher.dispatchOnce();
+    assertThat(byRun(runId).at("/assignment/workerId").asText()).isEqualTo("b");
+    assertThat(byRun(runId).at("/assignment/attempt").asInt()).isEqualTo(2);
+    cancel(byRun(runId).get("jobId").asText()).andExpect(status().isOk());
+    assertThat(byRun(runId).has("assignment")).as("cancelled").isFalse();
+  }
+
+  @Test
+  void otherKeysThanAtTheDispatchAreNotGiven() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    String runId = job(queued("")).get("runId").asText();
+    dispatcher.dispatchOnce();
+    assertThat(byRun(runId).has("assignment")).isTrue();
+    registerWithNewKeys("a", a, "11.1.0.0-1");
+    assertThat(byRun(runId).has("assignment")).as("not approved").isFalse();
+    approve("a");
+    assertThat(byRun(runId).has("assignment")).as("approved, but not the keys of this dispatch").isFalse();
+  }
+
+  @Test
+  void someoneElsesRunLooksLikeNone() throws Exception {
+    String runId = job(queued("")).get("runId").asText();
+    String unknown = body(asks(PIPELINES, UUID.randomUUID().toString()).andExpect(status().isNotFound()));
+    assertThat(body(asks(SCHEDULER, runId).andExpect(status().isNotFound()))).isEqualTo(unknown);
+    assertThat(body(asks(PIPELINES, "nonsense").andExpect(status().isNotFound()))).isEqualTo(unknown);
+    asks(ADMIN_TOKEN, runId).andExpect(status().isForbidden());
+    asks(WORKER_TOKEN, runId).andExpect(status().isForbidden());
+    asks(PIPELINES, runId).andExpect(status().isOk())
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+            .string("Cache-Control", "no-store"));
+  }
+
+  @Test
+  void cancellingTwiceIsFineAndAnEndedJobSaysSo() throws Exception {
+    String id = queued("");
+    cancel(id).andExpect(status().isOk());
+    String again = body(cancel(id).andExpect(status().isOk()));
+    assertThat(JSON.readTree(again).get("state").asText()).isEqualTo("CANCELLED");
+    assertThat(JSON.readTree(again).get("errorCode").asText()).isEqualTo("cancelled");
+
+    worker("a", "11.1.0.0-1", true);
+    String done = queued("");
+    dispatcher.dispatchOnce();
+    beatRuns("a", """
+        {"carteId":"carte-1","kind":"trans","name":"load","status":"Finished","startedAt":"2026-12-08T10:00:01Z",
+         "endedAt":"2026-12-08T10:00:09Z","trayJobId":"%s"}""".formatted(done));
+    cancel(done).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("invalid_state"));
+  }
+
+  private ResultActions cancel(String id) throws Exception {
+    return mvc.perform(post("/api/v1/jobs/{id}/cancel", id).header("Authorization", "Bearer " + PIPELINES));
+  }
+
+  private ResultActions asks(String token, String runId) throws Exception {
+    return mvc.perform(get("/api/v1/jobs/by-run/{runId}", runId).header("Authorization", "Bearer " + token));
+  }
+
+  private JsonNode byRun(String runId) throws Exception {
+    return JSON.readTree(body(asks(PIPELINES, runId).andExpect(status().isOk())));
   }
 
   @Test

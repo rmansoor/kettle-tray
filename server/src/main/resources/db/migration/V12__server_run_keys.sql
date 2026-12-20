@@ -16,3 +16,5 @@ CREATE UNIQUE INDEX ux_tray_job_run ON tray_job (submitted_by, run_id);
 -- Counts every dispatch and never goes down, unlike attempts, which a refusal gives back.
 ALTER TABLE tray_job ADD COLUMN dispatches INTEGER DEFAULT 0 NOT NULL;
 ALTER TABLE tray_job_attempt ADD COLUMN dispatch INTEGER;
+-- The worker's key fingerprint when the job was sent to it. Other keys later: the server gets none for this dispatch.
+ALTER TABLE tray_job ADD COLUMN run_keys_fingerprint VARCHAR(64);

@@ -1107,6 +1107,35 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/JobNotFound' }
 
+  /jobs/by-run/{runId}:
+    get:
+      tags: [jobs]
+      operationId: getJobByRunId
+      summary: One's own run of the Pentaho Server, by the id it was submitted with
+      description: |
+        For the submitter only. While a worker has the run, the answer says which one, with the dispatch number and the
+        public keys the server needs to answer that worker (`assignment`). It is there from before Tray calls the worker.
+      security:
+        - submitToken: []
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ServerRunId' }
+      responses:
+        '200':
+          description: The job. Never cached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`unknown_run`: there is no such run, or it is another submitter''s.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /jobs/{jobId}/cancel:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -1116,7 +1145,7 @@ paths:
       summary: Cancel a job that hasn't ended
       description: |
         A `QUEUED` job leaves the queue. A `DISPATCHED` or `RUNNING` one is marked `CANCELLED` and Tray asks its
-        worker's Carte to stop the run (`stopTrans` / `stopJob`, CWDI-190). A job that has ended answers 409.
+        worker's Carte to stop the run (`stopTrans` / `stopJob`, CWDI-190). Cancelling a cancelled job again answers 200 and changes nothing.
       security:
         - submitToken: []
         - adminToken: []
@@ -1128,7 +1157,16 @@ paths:
               schema: { $ref: '#/components/schemas/Job' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/JobNotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '409':
+          description: |
+            `invalid_state`: the job has already ended by itself. `try_again`: Tray can't ask the worker to stop the run
+            before the worker's next report, because Tray has just started or the worker's secret was reset; the
+            `Retry-After` header says when to try again.
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds; only with `try_again`. }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /kettle/registerSlave/:
     servers:
@@ -1827,6 +1865,22 @@ components:
         requestedBy: { $ref: '#/components/schemas/RequestedBy' }
         origin: { $ref: '#/components/schemas/RunOrigin' }
 
+    Assignment:
+      type: object
+      additionalProperties: false
+      required: [workerId, attempt, encryptionKey, signingKey]
+      description: |
+        Only in the answer for a run id, and only while a worker has the run and is still approved with the keys it had
+        when Tray sent it the run.
+      properties:
+        workerId: { type: string }
+        attempt:
+          type: integer
+          minimum: 1
+          description: Counts every time Tray sent the run to a worker, refusals included, so no two have the same number.
+        encryptionKey: { $ref: '#/components/schemas/RunKey' }
+        signingKey: { $ref: '#/components/schemas/RunKey' }
+
     ServerRunId:
       type: string
       format: uuid
@@ -1924,6 +1978,7 @@ components:
         needsAllSteps: { type: boolean, description: 'Only for a `server` source.' }
         requestedBy: { $ref: '#/components/schemas/RequestedBy' }
         origin: { $ref: '#/components/schemas/RunOrigin' }
+        assignment: { $ref: '#/components/schemas/Assignment' }
 
     Error:
       type: object

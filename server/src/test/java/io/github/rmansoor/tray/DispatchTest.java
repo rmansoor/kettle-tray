@@ -715,7 +715,8 @@ class DispatchTest extends ApiTestSupport {
     assertThat(job(queued).get("state").asText()).isEqualTo("QUEUED");
     assertThat(job(queued).get("placement").asText()).startsWith("waiting: w1: Tray can't sign calls");
     mvc.perform(post("/api/v1/jobs/{id}/cancel", running).header("Authorization", "Bearer " + SUBMIT_TOKEN))
-        .andExpect(status().isConflict());
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("try_again"))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Retry-After", "15"));
     assertThat(job(running).get("state").asText()).as("not cancelled while its run goes on").isEqualTo("RUNNING");
     clock.set(java.time.Instant.parse("2026-12-08T10:01:30Z"));
     supervisor.superviseOnce();

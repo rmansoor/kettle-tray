@@ -43,6 +43,7 @@ class SecurityConfig {
             // Jobs (CWDI-187): a submitter submits, reads one job and cancels it; listing the queue is admin-only.
             .requestMatchers(HttpMethod.POST, "/api/v1/jobs", "/api/v1/jobs/*/cancel")
                 .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
+            .requestMatchers(HttpMethod.GET, "/api/v1/jobs/by-run/*").hasRole(TrayRoles.SUBMITTER)
             .requestMatchers(HttpMethod.GET, "/api/v1/jobs/*", "/api/v1/jobs/*/attempts")
                 .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
             // Run events (CWDI-209): workers push; admins and the submitting principal read.

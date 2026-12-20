@@ -1,16 +1,20 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.api.Dtos.Assignment;
 import io.github.rmansoor.tray.api.Dtos.Job;
 import io.github.rmansoor.tray.api.Dtos.JobAttempt;
 import io.github.rmansoor.tray.api.Dtos.JobSource;
 import io.github.rmansoor.tray.api.Dtos.JobSubmission;
 import io.github.rmansoor.tray.api.Dtos.PlacementPreview;
 import io.github.rmansoor.tray.config.ServerRunProperties;
+import io.github.rmansoor.tray.config.TrayProperties;
 import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.jobs.placement.PlacementService;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.jobs.JobRepository.ServerPart;
 import io.github.rmansoor.tray.registry.ApiException;
+import io.github.rmansoor.tray.registry.RunKeys;
+import io.github.rmansoor.tray.registry.ServerRunApprovals;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import java.time.Clock;
 import java.time.Instant;
@@ -42,6 +46,7 @@ public class JobService {
 
   /** Parameter and variable names, as in the contract's NamedValues. */
   static final Pattern NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]{0,127}$");
+  private static final Pattern RUN_ID = Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
   static final int MAX_NAMED_VALUES = 100;
   static final int MAX_VALUE_LENGTH = 4096;
   static final int DEFAULT_PRIORITY = 5;
@@ -54,11 +59,16 @@ public class JobService {
   private final CarteClient carte;
   private final TransactionTemplate tx;
   private final ServerRunProperties servers;
+  private final ServerRunApprovals approvals;
+  private final TrayProperties props;
   private final io.github.rmansoor.tray.events.RunEventBuffer eventBuffer;
 
   public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
       WorkerRepository workers, CarteClient carte, TransactionTemplate tx,
-      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer, ServerRunProperties servers) {
+      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer, ServerRunProperties servers, ServerRunApprovals approvals,
+      TrayProperties props) {
+    this.approvals = approvals;
+    this.props = props;
     this.servers = servers;
     this.placement = placement;
     this.workers = workers;
@@ -165,6 +175,29 @@ public class JobService {
     }
   }
 
+  /**
+   * A submitter's own run, by the id it gave it. With the run's worker, dispatch number and keys while a worker has it:
+   * the server needs them to answer that worker, which may ask before the server has Tray's answer to the submit.
+   */
+  @Transactional(readOnly = true)
+  public Job getByRunId(String runId, String submitter) {
+    JobRow j = RUN_ID.matcher(runId).matches()
+        ? repo.findByRunId(submitter, runId.toLowerCase(Locale.ROOT)).orElse(null) : null;
+    if (j == null) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "unknown_run", "No such run.");
+    }
+    return toJob(j, assignment(j));
+  }
+
+  private Assignment assignment(JobRow j) {
+    if (j.state() != JobState.DISPATCHED && j.state() != JobState.RUNNING) {
+      return null;
+    }
+    RunKeys.Pair keys = workers.find(j.workerId())
+        .map(w -> approvals.approvedKeys(w, repo.findRunKeysFingerprint(j.jobId()))).orElse(null);
+    return keys == null ? null : new Assignment(j.workerId(), j.dispatches(), keys.enc(), keys.sig());
+  }
+
   @Transactional(readOnly = true)
   public Job get(String jobId) {
     return toJob(repo.find(checkId(jobId)).orElseThrow(() -> unknownJob(jobId)));
@@ -199,7 +232,8 @@ public class JobService {
       }
       case DISPATCHED, RUNNING -> {
         if (workers.find(j.workerId()).map(carte::mustWaitFor).orElse(false)) {
-          throw ApiException.invalidState(CarteClient.NOT_HEARD + ". Try again in a few seconds."); // or the run would go on
+          throw ApiException.tryAgain(CarteClient.NOT_HEARD + ". Try again in a few seconds.",
+              props.heartbeatSeconds()); // or the run would go on
         }
         Boolean ended = tx.execute(status -> {
           boolean ok = repo.endActive(jobId, j.state(), j.workerId(), JobState.CANCELLED, now, reason);
@@ -218,6 +252,7 @@ public class JobService {
         audit.info("job {} cancelled by {} on {}; {}", jobId, actor, j.workerId(),
             problem == null ? "Carte stopped the run" : problem);
       }
+      case CANCELLED -> { } // sent again: there is nothing left to do
       default -> throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; it has already ended.");
     }
     return toJob(repo.find(jobId).orElseThrow());
@@ -252,6 +287,10 @@ public class JobService {
   }
 
   Job toJob(JobRow j) {
+    return toJob(j, null);
+  }
+
+  private Job toJob(JobRow j, Assignment assignment) {
     ServerPart sp = j.server();
     return new Job(
         j.jobId(), j.state(), j.kind(), j.name(), new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository(),
@@ -260,7 +299,7 @@ public class JobService {
         readMap(j.requiredLabelsJson()), j.priority(), j.timeoutSeconds(), j.maxAttempts(), j.attempts(),
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
         j.placement(), j.error(), j.errorCode(), sp == null ? null : sp.runId(), sp == null ? null : sp.needsAllSteps(),
-        sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin());
+        sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin(), assignment);
   }
 
   Map<String, String> readMap(String text) {

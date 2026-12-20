@@ -96,7 +96,7 @@ class JobApiTest extends ApiTestSupport {
   }
 
   @Test
-  void onlyAQueuedJobCanBeCancelled() throws Exception {
+  void aQueuedJobIsCancelledOnce() throws Exception {
     String id = submittedId(job("/etl/a.kjb", 5));
     ResultActions r = as(SUBMIT_TOKEN, "POST", "/api/v1/jobs/{id}/cancel", id)
         .andExpect(status().isOk())
@@ -104,9 +104,10 @@ class JobApiTest extends ApiTestSupport {
         .andExpect(jsonPath("$.error").value("cancelled by submitter"))
         .andExpect(jsonPath("$.endedAt").value("2026-12-08T10:00:00Z"));
     assertMatchesResponse("/jobs/{jobId}/cancel", "post", 200, body(r));
+    // Again, by someone else: fine, and the job stays as it was.
     as(ADMIN_TOKEN, "POST", "/api/v1/jobs/{id}/cancel", id)
-        .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.error").value("invalid_state"));
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.error").value("cancelled by submitter"));
   }
 
   @Test

@@ -120,6 +120,12 @@ public class JobRepository {
         .optional();
   }
 
+  /** The fingerprint of the keys its worker had when the job was sent to it. */
+  public String findRunKeysFingerprint(String jobId) {
+    return jdbc.sql("SELECT run_keys_fingerprint FROM tray_job WHERE job_id = ?").param(jobId).query(String.class)
+        .optional().orElse(null);
+  }
+
   public Optional<JobRow> findForUpdate(String jobId) {
     return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE job_id = ? FOR UPDATE")
         .param(jobId)
@@ -171,9 +177,10 @@ public class JobRepository {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = NULL, dispatched_at = ?,
               started_at = NULL, ended_at = NULL, attempts = attempts + 1, dispatches = dispatches + 1,
+              run_keys_fingerprint = (SELECT w.run_keys_fingerprint FROM tray_worker w WHERE w.worker_id = ?),
               placement = ?, error = NULL, error_code = NULL
             WHERE job_id = ? AND state = 'QUEUED'""")
-        .params(workerId, ts(at), placement, jobId)
+        .params(workerId, ts(at), workerId, placement, jobId)
         .update() == 1;
   }
 

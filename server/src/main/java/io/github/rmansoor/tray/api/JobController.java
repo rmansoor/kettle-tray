@@ -10,6 +10,7 @@ import io.github.rmansoor.tray.security.TrayRoles;
 import jakarta.validation.Valid;
 import java.net.URI;
 import java.util.List;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -41,6 +42,12 @@ class JobController {
   @GetMapping
   JobList list(@RequestParam(required = false) List<JobState> state, @RequestParam(defaultValue = "100") int limit) {
     return new JobList(jobs.list(state, limit));
+  }
+
+  /** For submitters only: a run id is unique per submitter, so for an admin it could mean two jobs. */
+  @GetMapping("/by-run/{runId}")
+  ResponseEntity<Job> byRun(@PathVariable String runId, Authentication auth) {
+    return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(jobs.getByRunId(runId, auth.getName()));
   }
 
   @GetMapping("/{jobId}")

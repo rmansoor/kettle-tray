@@ -311,7 +311,11 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) String runId,
       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean needsAllSteps,
       @JsonInclude(JsonInclude.Include.NON_NULL) String requestedBy,
-      @JsonInclude(JsonInclude.Include.NON_NULL) String origin) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) String origin,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Assignment assignment) {}
+
+  /** Who has a server run now; only for its submitter. {@code attempt} is the job's dispatch number. */
+  public record Assignment(String workerId, int attempt, RunKey encryptionKey, RunKey signingKey) {}
 
   public record JobList(List<Job> jobs) {}
 

@@ -1,5 +1,6 @@
 package io.github.rmansoor.tray.registry;
 
+import io.github.rmansoor.tray.api.Dtos.RunKey;
 import io.github.rmansoor.tray.api.Dtos.ServerRuns;
 import io.github.rmansoor.tray.registry.WorkerRepository.ServerRunsRow;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
@@ -37,6 +38,7 @@ public class ServerRunApprovals {
   public static final String APPROVED = "approved";
 
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
+  private static final TypeReference<List<RunKey>> KEYS = new TypeReference<>() {};
   private static final TypeReference<Map<String, String>> LABELS = new TypeReference<>() {};
 
   /** What an approval was given for. */
@@ -54,7 +56,22 @@ public class ServerRunApprovals {
 
   /** The worker's state for server runs, for the worker list and detail. */
   public ServerRuns describe(WorkerRow w) {
+    return describe(w, repo.findServerRuns(w.workerId()));
+  }
+
+  /**
+   * The worker's keys, if they are approved now and still the ones with this fingerprint; otherwise null. State and
+   * keys come from one row, so a change in between can't mix old keys with a new approval.
+   */
+  public RunKeys.Pair approvedKeys(WorkerRow w, String fingerprint) {
     ServerRunsRow sr = repo.findServerRuns(w.workerId());
+    if (fingerprint == null || !fingerprint.equals(sr.fingerprint()) || !APPROVED.equals(describe(w, sr).state())) {
+      return null;
+    }
+    return RunKeys.check(json.readValue(sr.runKeysJson(), KEYS));
+  }
+
+  private ServerRuns describe(WorkerRow w, ServerRunsRow sr) {
     if (sr.fingerprint() == null) {
       return new ServerRuns(NOT_OFFERED, "The worker offers no keys for runs of the Pentaho Server.", null, null, null);
     }
