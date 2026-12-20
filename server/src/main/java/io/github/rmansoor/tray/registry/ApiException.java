@@ -13,7 +13,8 @@ public class ApiException extends RuntimeException {
     this(status, code, message, null);
   }
 
-  private ApiException(HttpStatus status, String code, String message, Integer retryAfterSeconds) {
+  /** @param retryAfterSeconds when the same request may work, for the Retry-After header; null when it won't */
+  public ApiException(HttpStatus status, String code, String message, Integer retryAfterSeconds) {
     super(message);
     this.status = status;
     this.code = code;

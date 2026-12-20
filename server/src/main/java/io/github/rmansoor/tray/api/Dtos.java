@@ -197,6 +197,15 @@ public final class Dtos {
     }
   }
 
+  /** GET /jobs/{jobId}/log (contract: JobLog). {@code toString} leaves the text out, as for {@link RunLog}. */
+  public record JobLog(String source, String text, int next, boolean truncated, boolean more, boolean running) {
+    @Override
+    public String toString() {
+      return "JobLog[source=" + source + ", text=<" + text.length() + " characters>, next=" + next + ", truncated="
+          + truncated + ", more=" + more + ", running=" + running + "]";
+    }
+  }
+
   /**
    * GET /runs/{workerId}/{carteId}/kept (contract: KeptLog): whether Tray keeps the log of an ended run, until when, and
    * if not, why.

@@ -1136,6 +1136,60 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /jobs/{jobId}/log:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [jobs]
+      operationId: getJobLog
+      summary: The log of one's own job
+      description: |
+        From the worker while it has the run, then the one Tray keeps, if it keeps any. Never cached. Every call is written
+        to the audit log before anything is sent.
+
+        Start without parameters. Then send the last answer's `source` and `next` (as `from`): at once while `more` is
+        true, later while `running` is true. When an answer has another `source` than you sent, it starts anew, so replace
+        the text you have.
+
+        The worker sends the end of its log first; `truncated` says that there was more before it. A worker with an
+        `http://` address sends none unless both sides allow it, as for `/runs/{workerId}/{carteId}/log`.
+      security:
+        - submitToken: []
+        - adminToken: []
+      parameters:
+        - name: source
+          in: query
+          schema: { type: string, enum: [worker, kept] }
+        - name: from
+          in: query
+          description: The previous answer's `next`; needs `source`.
+          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Part of the log.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobLog' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: |
+            `unknown_job`: there is no such job, or it is another submitter's. `log_gone`: there is no log of this job and
+            there won't be one.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            `log_not_yet`: the run hasn't started, or Tray is still fetching its log; `Retry-After` says when to ask again.
+            `audit_off` and `kept_log_locked` as for a kept log; every other code as for
+            `/runs/{workerId}/{carteId}/log`.
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds; only with `log_not_yet`. }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /jobs/{jobId}/cancel:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -1864,6 +1918,18 @@ components:
         needsAllSteps: { type: boolean, default: true, description: 'For a `server` source: the run needs a worker that allows every step.' }
         requestedBy: { $ref: '#/components/schemas/RequestedBy' }
         origin: { $ref: '#/components/schemas/RunOrigin' }
+
+    JobLog:
+      type: object
+      additionalProperties: false
+      required: [source, text, next, truncated, more, running]
+      properties:
+        source: { type: string, enum: [worker, kept], description: Where this part comes from. }
+        text: { type: string }
+        next: { type: integer, minimum: 0, description: 'Send it as `from`, with `source`, to continue.' }
+        truncated: { type: boolean, description: The log had more before this. }
+        more: { type: boolean, description: The next part is ready now. }
+        running: { type: boolean, description: 'The run goes on, so more may come later.' }
 
     Assignment:
       type: object
