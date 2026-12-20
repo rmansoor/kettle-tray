@@ -3,11 +3,14 @@ package io.github.rmansoor.tray.jobs.placement;
 import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.jobs.JobRepository;
+import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.jobs.ServerRuns;
 import io.github.rmansoor.tray.jobs.ValueTransport;
 import io.github.rmansoor.tray.jobs.JobRepository.ActiveDispatch;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,9 +34,11 @@ public class PlacementService {
   private final PlacementPolicy policy;
   private final JsonMapper json;
   private final ValueTransport transport;
+  private final ServerRuns serverRuns;
 
   public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json,
-      ValueTransport transport) {
+      ValueTransport transport, ServerRuns serverRuns) {
+    this.serverRuns = serverRuns;
     this.transport = transport;
     this.workers = workers;
     this.jobs = jobs;
@@ -42,10 +47,27 @@ public class PlacementService {
   }
 
   @Transactional(readOnly = true)
-  public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded, boolean hasValues) {
-    PlacementDecision d = policy.place(requiredLabels, loads(), excluded, hasValues);
+  public PlacementDecision place(JobRow job, Set<String> excluded) {
+    Map<String, String> requiredLabels = labels(job.requiredLabelsJson());
+    Map<String, String> cannot = new HashMap<>();
+    for (WorkerRow w : workers.findAll()) {
+      String why = problem(job, w);
+      if (why != null) {
+        cannot.put(w.workerId(), why);
+      }
+    }
+    PlacementDecision d = policy.place(requiredLabels, loads(), excluded, cannot);
     log.debug("placement {} -> {}", requiredLabels, d.reason());
     return d;
+  }
+
+  /** Why this worker can't get this job, beyond labels, state and slots; null when it can. */
+  public String problem(JobRow job, WorkerRow w) {
+    if (job.server() != null) {
+      return serverRuns.problem(w, job.server().kettle());
+    }
+    boolean hasValues = !labels(job.parametersJson()).isEmpty() || !labels(job.variablesJson()).isEmpty();
+    return hasValues ? transport.problem(w.advertisedUrl()) : null;
   }
 
   /** Every worker's load, with jobs dispatched since its last heartbeat counted as busy slots. */
@@ -70,7 +92,7 @@ public class PlacementService {
     return new WorkerLoad(
         w.workerId(), w.state(), labels(w.labelsJson()), w.slots(), m == null ? 0 : m.slotsInUse(), inFlight,
         w.cpuCores(), m == null ? null : m.loadAverage(), m == null ? null : m.heapUsedBytes(),
-        m == null ? w.maxHeap() : m.heapMaxBytes(), lastDispatchAt, transport.problem(w.advertisedUrl()));
+        m == null ? w.maxHeap() : m.heapMaxBytes(), lastDispatchAt);
   }
 
   private Map<String, String> labels(String text) {

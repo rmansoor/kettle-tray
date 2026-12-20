@@ -112,8 +112,15 @@ public class CarteClient {
     }
   }
 
+  /**
+   * What a worker needs to fetch a run from the Pentaho Server.
+   *
+   * @param attempt the job's dispatch number, which the worker signs: no two dispatches of a run have the same
+   */
+  public record ServerStart(String runId, int attempt, String serverUrl) {}
+
   public Outcome start(String workerId, String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
-      String repository, Map<String, String> parameters, Map<String, String> variables) {
+      String repository, Map<String, String> parameters, Map<String, String> variables, ServerStart server) {
     WorkerTarget target;
     try {
       target = dialer.target(advertisedUrl);
@@ -122,7 +129,9 @@ public class CarteClient {
     }
     Map<String, Object> source = new LinkedHashMap<>();
     source.put("type", sourceType);
-    source.put("path", path);
+    if (server == null) {
+      source.put("path", path); // a server run's path is only for lists
+    }
     if (repository != null) {
       source.put("repository", repository);
     }
@@ -130,8 +139,14 @@ public class CarteClient {
     body.put("trayJobId", trayJobId);
     body.put("kind", kind);
     body.put("source", source);
-    body.put("parameters", parameters);
-    body.put("variables", variables);
+    if (server == null) {
+      body.put("parameters", parameters);
+      body.put("variables", variables);
+    } else {
+      body.put("runId", server.runId());
+      body.put("attempt", server.attempt());
+      body.put("serverUrl", server.serverUrl());
+    }
 
     Access access = access(workerId, advertisedUrl);
     if (access.problem() != null) {

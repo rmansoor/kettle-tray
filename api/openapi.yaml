@@ -991,8 +991,20 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
+        '200':
+          description: This submitter queued this `runId` before, with the same contents. The job is that first one, as it is now.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: |
+            For a `server` source. `run_id_used`: the `runId` belongs to a job with other contents. `server_unknown`: Tray
+            has no server address for this submitter (`tray.server-runs.servers.<submitter>`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
     get:
       tags: [jobs, admin]
       operationId: listJobs
@@ -1729,7 +1741,17 @@ components:
         * `worker_restarted`: the worker came back as a new process, which doesn't have the run.
         * `worker_gone`: the worker went offline or deregistered.
         * `not_reported`: Tray sent the job, and its worker didn't report the run within `tray.dispatch.ack-timeout`.
-      examples: [worker_restarted, worker_gone, not_reported]
+
+        A run of the Pentaho Server has no sentence in Tray, only a code, so these come for it as well:
+
+        * `run_failed`: the run ended with errors; its log says which.
+        * `run_stopped`: it was stopped on the worker.
+        * `run_rejected`: the worker found the job invalid.
+        * `run_refused`: a worker didn't start it, and Tray tries another one.
+        * `no_worker_left`: every worker that could run it refused it.
+        * `timed_out`: it took longer than `timeoutSeconds`.
+        * `cancelled`: somebody cancelled the job.
+      examples: [worker_restarted, worker_gone, not_reported, run_failed]
 
     JobAttempt:
       type: object
@@ -1737,6 +1759,10 @@ components:
       required: [attempt, counted, workerId, carteId, dispatchedAt, startedAt, endedAt, outcome, error]
       properties:
         attempt: { type: integer, minimum: 0, description: The job's attempt number when this dispatch ended. }
+        dispatch:
+          type: integer
+          minimum: 1
+          description: Counts every time Tray sent the job to a worker, refusals included. Absent for older entries.
         counted: { type: boolean, description: "False for a refusal, which doesn't use up an attempt." }
         workerId: { type: [string, 'null'] }
         carteId: { type: [string, 'null'] }
@@ -1756,10 +1782,18 @@ components:
       properties:
         type:
           type: string
-          enum: [file, repository]
-          description: '`file`: a .ktr/.kjb path or URL the worker can read. `repository`: a path in the PDI repository.'
+          enum: [file, repository, server]
+          description: |
+            `file`: a .ktr/.kjb path or URL the worker can read. `repository`: a path in the PDI repository. `server`: the
+            worker fetches the run from the Pentaho Server that submits the job, at the address in
+            `tray.server-runs.servers.<submitter>`. `path` is then only for lists.
         path: { type: string, minLength: 1, maxLength: 1024, examples: [/etl/load_dw.kjb, /public/etl/load_dw] }
         repository: { type: string, maxLength: 255, description: 'Repository name, for `repository` sources.' }
+        kettle:
+          type: string
+          pattern: '^\d{1,3}\.\d{1,3}$'
+          examples: ['11.1']
+          description: Required for a `server` source, and only for that. Only workers with this Kettle line get the job.
 
     NamedValues:
       type: object
@@ -1788,6 +1822,26 @@ components:
           maximum: 5
           default: 1
           description: More than 1 lets Tray re-queue a run whose worker was lost or restarted. ETL isn't always safe to repeat.
+        runId: { $ref: '#/components/schemas/ServerRunId' }
+        needsAllSteps: { type: boolean, default: true, description: 'For a `server` source: the run needs a worker that allows every step.' }
+        requestedBy: { $ref: '#/components/schemas/RequestedBy' }
+        origin: { $ref: '#/components/schemas/RunOrigin' }
+
+    ServerRunId:
+      type: string
+      format: uuid
+      description: |
+        The id the Pentaho Server gave the run. Required for a `server` source, and only for that. It is unique per
+        submitter for as long as Tray keeps the job.
+    RequestedBy:
+      type: string
+      maxLength: 255
+      description: Who started the run on the Pentaho Server; required for a `server` source. For lists and audit only, never for rights.
+    RunOrigin:
+      type: string
+      pattern: '^[A-Z][A-Z_]{0,31}$'
+      examples: [DESIGNER]
+      description: What started the run on the Pentaho Server. For lists and audit only.
 
     PlacementPreview:
       type: object
@@ -1863,8 +1917,13 @@ components:
           type: [string, 'null']
           description: |
             Why the job failed, or, while it is queued again, why the last worker didn't start it (that worker is
-            then skipped for this job). A refusal doesn't count as an attempt.
+            then skipped for this job). A refusal doesn't count as an attempt. Always null for a `server` source, which
+            has only an `errorCode`.
         errorCode: { $ref: '#/components/schemas/ErrorCode' }
+        runId: { $ref: '#/components/schemas/ServerRunId' }
+        needsAllSteps: { type: boolean, description: 'Only for a `server` source.' }
+        requestedBy: { $ref: '#/components/schemas/RequestedBy' }
+        origin: { $ref: '#/components/schemas/RunOrigin' }
 
     Error:
       type: object

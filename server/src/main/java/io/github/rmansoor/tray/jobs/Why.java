@@ -1,0 +1,36 @@
+package io.github.rmansoor.tray.jobs;
+
+import io.github.rmansoor.tray.runs.LostReason;
+
+/**
+ * Why a job or an attempt ended as it did: a sentence and a code. Of a run of the Pentaho Server only the code is ever
+ * stored ({@link JobRepository}), because the sentence can quote Kettle, and Kettle can quote a value.
+ *
+ * @param code for a server run
+ * @param lost the code also counts for every other job
+ */
+public record Why(String text, String code, boolean lost) {
+
+  public static final String RUN_FAILED = "run_failed";
+  public static final String RUN_STOPPED = "run_stopped";
+  public static final String RUN_REJECTED = "run_rejected";
+  public static final String RUN_REFUSED = "run_refused";
+  public static final String NO_WORKER_LEFT = "no_worker_left";
+  public static final String TIMED_OUT = "timed_out";
+  public static final String CANCELLED = "cancelled";
+
+  /** Nothing went wrong. */
+  public static final Why NONE = new Why(null, null, false);
+
+  public static Why of(String code, String text) {
+    return new Why(text, code, false);
+  }
+
+  public static Why lost(LostReason reason, String text) {
+    return new Why(text, reason.wire(), true);
+  }
+
+  String codeOfOtherJobs() {
+    return lost ? code : null;
+  }
+}

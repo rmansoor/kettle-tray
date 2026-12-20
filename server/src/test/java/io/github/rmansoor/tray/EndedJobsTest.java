@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.rmansoor.tray.jobs.EndedJobs;
 import io.github.rmansoor.tray.jobs.JobRepository;
 import io.github.rmansoor.tray.jobs.JobState;
+import io.github.rmansoor.tray.jobs.Why;
 import io.github.rmansoor.tray.runs.LostReason;
 import java.time.Duration;
 import java.util.function.Consumer;
@@ -56,9 +57,9 @@ class EndedJobsTest extends ApiTestSupport {
       String id = submit();
       running.accept(id);
       if (to == JobState.FINISHED || to == JobState.FAILED) {
-        assertThat(jobs.markEnded(id, "w1", "c1", to, null, clock.instant(), null)).isTrue();
+        assertThat(jobs.markEnded(id, "w1", "c1", to, null, clock.instant(), Why.NONE)).isTrue();
       } else {
-        assertThat(jobs.endActive(id, JobState.RUNNING, "w1", to, clock.instant(), "why")).isTrue();
+        assertThat(jobs.endActive(id, JobState.RUNNING, "w1", to, clock.instant(), Why.of(Why.CANCELLED, "why"))).isTrue();
       }
       assertThat(stored(id)).isEqualTo("{\"A\":null,\"EMPTY\":null} {\"V\":null}");
       JsonNode job = JSON.readTree(body(adminGet("/api/v1/jobs/{id}", id).andExpect(status().isOk())));
@@ -66,7 +67,7 @@ class EndedJobsTest extends ApiTestSupport {
       assertThat(job.get("variableNames").toString()).isEqualTo("[\"V\"]");
     }
     String refused = submit();
-    assertThat(jobs.finish(refused, JobState.QUEUED, JobState.FAILED, clock.instant(), "refused")).isTrue();
+    assertThat(jobs.finish(refused, JobState.QUEUED, JobState.FAILED, clock.instant(), Why.of(Why.NO_WORKER_LEFT, "refused"))).isTrue();
     assertThat(stored(refused)).doesNotContain("s3cret");
     String cancelled = submit();
     mvc.perform(post("/api/v1/jobs/{id}/cancel", cancelled).header("Authorization", "Bearer " + SUBMIT_TOKEN)).andExpect(status().isOk());
@@ -77,7 +78,7 @@ class EndedJobsTest extends ApiTestSupport {
   void aLostJobWithAttemptsLeftKeepsItsValues() throws Exception {
     String id = submit();
     jobs.claim(id, "w1", clock.instant(), "w1");
-    assertThat(jobs.requeueLost(id, JobState.DISPATCHED, "w1", "lost", LostReason.WORKER_GONE)).isTrue();
+    assertThat(jobs.requeueLost(id, JobState.DISPATCHED, "w1", Why.lost(LostReason.WORKER_GONE, "lost"))).isTrue();
     ended.cleanUp();
     assertThat(stored(id)).contains("s3cret");
   }

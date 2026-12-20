@@ -5,3 +5,14 @@ ALTER TABLE tray_worker ADD COLUMN run_keys_fingerprint VARCHAR(64);
 -- An administrator's approval of server runs, as JSON: {"fingerprint","advertisedUrl","labels","by","at"}.
 -- It holds only while the worker has exactly these keys, this address and these labels.
 ALTER TABLE tray_worker ADD COLUMN server_runs_approval TEXT;
+
+-- A job whose pipeline comes from the Pentaho Server (source_type 'server'). The server chose its run id.
+ALTER TABLE tray_job ADD COLUMN run_id VARCHAR(36);
+ALTER TABLE tray_job ADD COLUMN source_kettle VARCHAR(16);
+ALTER TABLE tray_job ADD COLUMN needs_all_steps BOOLEAN;
+ALTER TABLE tray_job ADD COLUMN requested_by VARCHAR(255);
+ALTER TABLE tray_job ADD COLUMN origin VARCHAR(32);
+CREATE UNIQUE INDEX ux_tray_job_run ON tray_job (submitted_by, run_id);
+-- Counts every dispatch and never goes down, unlike attempts, which a refusal gives back.
+ALTER TABLE tray_job ADD COLUMN dispatches INTEGER DEFAULT 0 NOT NULL;
+ALTER TABLE tray_job_attempt ADD COLUMN dispatch INTEGER;

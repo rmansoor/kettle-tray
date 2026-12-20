@@ -189,7 +189,7 @@ public class RegistryService {
       repo.insertEvent(workerId, now, WorkerState.STALE, state, "heartbeat resumed", "worker");
     }
     boolean freed = slotsFreed(w, hb);
-    runs.record(workerId, hb.runs(), now);
+    runs.record(workerId, hb.runs(), w.can(ServerRunApprovals.SERVER_RUNS_ONLY), now);
     metrics.record(workerId, hb.metrics(), now);
     WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), runs.activeCount(workerId));
     repo.update(new WorkerRow(

@@ -33,6 +33,10 @@ public class JobTracker {
     this.eventBuffer = eventBuffer;
   }
 
+  public boolean isServerRun(String workerId, String carteId, String trayJobId) {
+    return jobs.isServerRun(workerId, carteId, trayJobId);
+  }
+
   public void onRun(String workerId, String trayJobId, String carteId, String carteName, RunState state,
       String error, Instant startedAt, Instant endedAt, Instant now) {
     if (trayJobId == null) {
@@ -51,9 +55,11 @@ public class JobTracker {
         String why = state == RunState.STOPPED
             ? "stopped on the worker"
             : state == RunState.FAILED ? (error == null ? "the run failed on the worker" : error) : null;
+        Why reason = why == null ? Why.NONE
+            : Why.of(state == RunState.STOPPED ? Why.RUN_STOPPED : Why.RUN_FAILED, why);
         Instant ended = endedAt != null ? endedAt : now;
-        if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, why)) {
-          jobs.recordAttempt(trayJobId, to.name(), true, ended, why);
+        if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, reason)) {
+          jobs.recordAttempt(trayJobId, to.name(), true, ended, reason);
           audit.info("job {} {} on {} ({})", trayJobId, to, workerId, carteId);
           // Ends the run's event stream if the worker's own end event hasn't (CWDI-209). Only for a report that
           // moved the job: a stale attempt's run must not end the current one's stream. Tray may hear the end in a
@@ -77,12 +83,12 @@ public class JobTracker {
     for (JobRow job : jobs.findRunningForUpdate(workerId)) {
       boolean retry = job.attempts() < job.maxAttempts();
       String error = "attempt " + job.attempts() + " of " + job.maxAttempts() + " lost: " + why;
-      jobs.recordAttempt(job.jobId(), "LOST", true, now, why, reason);
+      jobs.recordAttempt(job.jobId(), "LOST", true, now, Why.lost(reason, why));
       if (retry) {
-        jobs.requeueLost(job.jobId(), JobState.RUNNING, workerId, error, reason);
+        jobs.requeueLost(job.jobId(), JobState.RUNNING, workerId, Why.lost(reason, error));
         eventBuffer.requeued(job.jobId(), why, reason.wire());
       } else {
-        jobs.endActive(job.jobId(), JobState.RUNNING, workerId, JobState.LOST, now, error, reason);
+        jobs.endActive(job.jobId(), JobState.RUNNING, workerId, JobState.LOST, now, Why.lost(reason, error));
         eventBuffer.finalise(job.jobId(), "lost", why, reason.wire());
       }
       audit.info("job {} {}: worker {} restarted", job.jobId(), retry ? "re-queued" : "LOST", workerId);

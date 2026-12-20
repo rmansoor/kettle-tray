@@ -45,12 +45,13 @@ public class LeastUsedPlacement implements PlacementPolicy {
 
   @Override
   public PlacementDecision place(
-      Map<String, String> requiredLabels, Collection<WorkerLoad> workers, Set<String> excluded, boolean hasValues) {
+      Map<String, String> requiredLabels, Collection<WorkerLoad> workers, Set<String> excluded,
+      Map<String, String> cannot) {
     record Scored(WorkerLoad w, double score) {}
     List<Scored> eligible = new ArrayList<>();
     List<Candidate> refused = new ArrayList<>();
     for (WorkerLoad w : workers) {
-      String why = excludedBecause(w, requiredLabels, excluded, hasValues);
+      String why = excludedBecause(w, requiredLabels, excluded, cannot);
       if (why == null) {
         eligible.add(new Scored(w, score(w)));
       } else {
@@ -78,7 +79,7 @@ public class LeastUsedPlacement implements PlacementPolicy {
 
   /** Null when the worker can take the job. */
   static String excludedBecause(WorkerLoad w, Map<String, String> requiredLabels, Set<String> excluded,
-      boolean hasValues) {
+      Map<String, String> cannot) {
     if (excluded.contains(w.workerId())) {
       return "already refused this job";
     }
@@ -90,8 +91,8 @@ public class LeastUsedPlacement implements PlacementPolicy {
         return "lacks label " + label.getKey() + "=" + label.getValue();
       }
     }
-    if (hasValues && w.valuesProblem() != null) {
-      return w.valuesProblem();
+    if (cannot.containsKey(w.workerId())) {
+      return cannot.get(w.workerId());
     }
     if (w.freeSlots() == 0) {
       return w.inFlight() > 0 ? "no free slot (" + w.inFlight() + " just dispatched)" : "no free slot";

@@ -67,7 +67,7 @@ class CarteLoginTest {
 
   /** Starts and stops a run, and returns the requests that went out. */
   private List<ClassicHttpRequest> startAndStop(CarteClient client, String dialled) throws Exception {
-    client.start("w1", dialled, "job-1", "job", "file", "/etl/a.kjb", null, Map.of(), Map.of());
+    client.start("w1", dialled, "job-1", "job", "file", "/etl/a.kjb", null, Map.of(), Map.of(), null);
     client.stop("w1", dialled, "job", "a", "carte-1");
     ArgumentCaptor<ClassicHttpRequest> sent = ArgumentCaptor.forClass(ClassicHttpRequest.class);
     verify(dialer, atLeast(0)).execute(any(), sent.capture(), any());
@@ -76,7 +76,7 @@ class CarteLoginTest {
 
   private void assertNothingSent(CarteLogin login, WorkerRow row, String dialled, String why) throws Exception {
     CarteClient client = client(login, row, null);
-    var outcome = client.start("w1", dialled, "job-1", "job", "file", "/etl/a.kjb", null, Map.of(), Map.of());
+    var outcome = client.start("w1", dialled, "job-1", "job", "file", "/etl/a.kjb", null, Map.of(), Map.of(), null);
     assertThat(outcome).isInstanceOf(Refused.class);
     assertThat(((Refused) outcome).message()).contains(why);
     assertThat(client.stop("w1", dialled, "job", "a", "carte-1")).contains(why)

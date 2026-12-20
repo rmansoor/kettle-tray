@@ -5,22 +5,27 @@ import io.github.rmansoor.tray.api.Dtos.JobAttempt;
 import io.github.rmansoor.tray.api.Dtos.JobSource;
 import io.github.rmansoor.tray.api.Dtos.JobSubmission;
 import io.github.rmansoor.tray.api.Dtos.PlacementPreview;
+import io.github.rmansoor.tray.config.ServerRunProperties;
 import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.jobs.placement.PlacementService;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.jobs.JobRepository.ServerPart;
 import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -48,11 +53,13 @@ public class JobService {
   private final WorkerRepository workers;
   private final CarteClient carte;
   private final TransactionTemplate tx;
+  private final ServerRunProperties servers;
   private final io.github.rmansoor.tray.events.RunEventBuffer eventBuffer;
 
   public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
       WorkerRepository workers, CarteClient carte, TransactionTemplate tx,
-      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer) {
+      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer, ServerRunProperties servers) {
+    this.servers = servers;
     this.placement = placement;
     this.workers = workers;
     this.carte = carte;
@@ -63,8 +70,14 @@ public class JobService {
     this.eventBuffer = eventBuffer;
   }
 
-  @Transactional
-  public Job submit(JobSubmission s, String submittedBy) {
+  /** @param created false when the submitter had queued this run id before: the job is that first one */
+  public record Submitted(Job job, boolean created) {}
+
+  /**
+   * Queues a job. One with a run id only once: a submitter that got no answer can send the same again. Not one
+   * transaction on purpose: when two of them arrive together, the second insert fails, and the first job is the answer.
+   */
+  public Submitted submit(JobSubmission s, String submittedBy) {
     Map<String, String> parameters = checkNamedValues("parameters", s.parameters());
     Map<String, String> variables = checkNamedValues("variables", s.variables());
     Map<String, String> labels = s.requiredLabels() == null ? Map.of() : new TreeMap<>(s.requiredLabels());
@@ -74,16 +87,74 @@ public class JobService {
     if ("repository".equals(s.source().type()) && (s.source().repository() == null || s.source().repository().isBlank())) {
       throw invalid("source.repository is required for a repository source");
     }
+    ServerPart server = serverPart(s, submittedBy);
     String name = s.name() == null || s.name().isBlank() ? defaultName(s.source().path()) : s.name().trim();
     JobRow row = new JobRow(
         UUID.randomUUID().toString(), 0, JobState.QUEUED, s.kind(), name, s.source().type(), s.source().path(),
         blankToNull(s.source().repository()), json.writeValueAsString(parameters), json.writeValueAsString(variables),
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
-        null, null, null);
-    repo.insert(row);
-    audit.info("job {} queued: {} {} '{}' by {}", row.jobId(), row.kind(), row.sourcePath(), row.name(), submittedBy);
-    return toJob(repo.find(row.jobId()).orElseThrow());
+        null, null, null, 0, server);
+    JobRow first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
+    if (first == null) {
+      try {
+        repo.insert(row);
+      } catch (DuplicateKeyException race) {
+        first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
+        if (first == null) {
+          throw race;
+        }
+      }
+    }
+    if (first != null) {
+      if (!sameRun(first, row)) {
+        throw new ApiException(HttpStatus.CONFLICT, "run_id_used",
+            "The run id " + server.runId() + " already belongs to another run.");
+      }
+      return new Submitted(toJob(first), false);
+    }
+    audit.info("job {} queued: {} {} '{}' by {}{}", row.jobId(), row.kind(), oneLine(row.sourcePath()), oneLine(row.name()),
+        submittedBy, server == null ? "" : " run=" + server.runId() + " for=" + oneLine(server.requestedBy()));
+    return new Submitted(toJob(repo.find(row.jobId()).orElseThrow()), true);
+  }
+
+  /** The part only a run of the Pentaho Server has, checked; null for every other source, which can't have it. */
+  private ServerPart serverPart(JobSubmission s, String submittedBy) {
+    JobSource source = s.source();
+    if (!ServerRuns.SOURCE.equals(source.type())) {
+      if (s.runId() != null || source.kettle() != null || s.needsAllSteps() != null || s.requestedBy() != null
+          || s.origin() != null) {
+        throw invalid("runId, source.kettle, needsAllSteps, requestedBy and origin are only for a server source");
+      }
+      return null;
+    }
+    if (s.runId() == null || source.kettle() == null || s.requestedBy() == null || s.requestedBy().isBlank()) {
+      throw invalid("runId, source.kettle and requestedBy are required for a server source");
+    }
+    if (source.repository() != null) {
+      throw invalid("a server source has no source.repository");
+    }
+    if (s.parameters() != null && !s.parameters().isEmpty() || s.variables() != null && !s.variables().isEmpty()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "values_not_allowed", "A server source has no parameters or "
+          + "variables here: the worker gets them from the Pentaho Server.");
+    }
+    if (!servers.servers().containsKey(submittedBy)) {
+      throw new ApiException(HttpStatus.CONFLICT, "server_unknown", "Tray doesn't know where workers find the runs of "
+          + submittedBy + ": set tray.server-runs.servers." + submittedBy + ".");
+    }
+    return new ServerPart(s.runId().toLowerCase(Locale.ROOT), source.kettle(), !Boolean.FALSE.equals(s.needsAllSteps()),
+        s.requestedBy(), blankToNull(s.origin()));
+  }
+
+  private boolean sameRun(JobRow a, JobRow b) {
+    return a.kind().equals(b.kind()) && a.name().equals(b.name()) && a.sourcePath().equals(b.sourcePath())
+        && a.server().equals(b.server()) && a.priority() == b.priority() && a.maxAttempts() == b.maxAttempts()
+        && Objects.equals(a.timeoutSeconds(), b.timeoutSeconds())
+        && readMap(a.requiredLabelsJson()).equals(readMap(b.requiredLabelsJson()));
+  }
+
+  private static String oneLine(String s) {
+    return s.replaceAll("\\p{Cntrl}", "?");
   }
 
   /** A submitter only has its own jobs. Any other is answered like one that doesn't exist, so ids can't be probed. */
@@ -117,9 +188,10 @@ public class JobService {
     JobRow j = repo.find(jobId).orElseThrow(() -> unknownJob(jobId));
     Instant now = clock.instant();
     String why = "cancelled by " + actor;
+    Why reason = Why.of(Why.CANCELLED, why);
     switch (j.state()) {
       case QUEUED -> {
-        if (!repo.compareAndSetState(jobId, JobState.QUEUED, JobState.CANCELLED, now, why)) {
+        if (!repo.compareAndSetState(jobId, JobState.QUEUED, JobState.CANCELLED, now, reason)) {
           return cancel(requestedId, actor); // dispatched meanwhile: cancel it there
         }
         audit.info("job {} cancelled by {}", jobId, actor);
@@ -130,9 +202,9 @@ public class JobService {
           throw ApiException.invalidState(CarteClient.NOT_HEARD + ". Try again in a few seconds."); // or the run would go on
         }
         Boolean ended = tx.execute(status -> {
-          boolean ok = repo.endActive(jobId, j.state(), j.workerId(), JobState.CANCELLED, now, why);
+          boolean ok = repo.endActive(jobId, j.state(), j.workerId(), JobState.CANCELLED, now, reason);
           if (ok) {
-            repo.recordAttempt(jobId, "CANCELLED", true, now, why);
+            repo.recordAttempt(jobId, "CANCELLED", true, now, reason);
           }
           return ok;
         });
@@ -157,7 +229,7 @@ public class JobService {
     String jobId = checkId(requestedId);
     repo.find(jobId).orElseThrow(() -> unknownJob(jobId));
     return repo.findAttempts(jobId).stream()
-        .map(a -> new JobAttempt(a.attempt(), a.counted(), a.workerId(), a.carteId(), a.dispatchedAt(),
+        .map(a -> new JobAttempt(a.attempt(), a.dispatch(), a.counted(), a.workerId(), a.carteId(), a.dispatchedAt(),
             a.startedAt(), a.endedAt(), a.outcome(), a.error(), a.errorCode()))
         .toList();
   }
@@ -170,8 +242,7 @@ public class JobService {
     if (j.state() != JobState.QUEUED) {
       throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; only a QUEUED job has a placement to preview.");
     }
-    PlacementDecision d = placement.place(readMap(j.requiredLabelsJson()), Set.of(),
-        !readMap(j.parametersJson()).isEmpty() || !readMap(j.variablesJson()).isEmpty());
+    PlacementDecision d = placement.place(j, Set.of());
     return new PlacementPreview(jobId, d.workerId(), d.reason(), d.candidates());
   }
 
@@ -181,12 +252,15 @@ public class JobService {
   }
 
   Job toJob(JobRow j) {
+    ServerPart sp = j.server();
     return new Job(
-        j.jobId(), j.state(), j.kind(), j.name(), new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository()),
+        j.jobId(), j.state(), j.kind(), j.name(), new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository(),
+            sp == null ? null : sp.kettle()),
         List.copyOf(readMap(j.parametersJson()).keySet()), List.copyOf(readMap(j.variablesJson()).keySet()),
         readMap(j.requiredLabelsJson()), j.priority(), j.timeoutSeconds(), j.maxAttempts(), j.attempts(),
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
-        j.placement(), j.error(), j.errorCode());
+        j.placement(), j.error(), j.errorCode(), sp == null ? null : sp.runId(), sp == null ? null : sp.needsAllSteps(),
+        sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin());
   }
 
   Map<String, String> readMap(String text) {

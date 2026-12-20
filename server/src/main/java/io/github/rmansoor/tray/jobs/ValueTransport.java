@@ -37,7 +37,7 @@ public class ValueTransport {
   }
 
   /** https, or a loopback address. Of names only localhost counts; nothing is looked up. */
-  static boolean isPrivate(String url) {
+  public static boolean isPrivate(String url) {
     try {
       URI uri = URI.create(url);
       if ("https".equalsIgnoreCase(uri.getScheme())) {

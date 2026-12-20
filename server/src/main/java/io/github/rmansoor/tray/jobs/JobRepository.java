@@ -1,6 +1,5 @@
 package io.github.rmansoor.tray.jobs;
 
-import io.github.rmansoor.tray.runs.LostReason;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -51,12 +50,26 @@ public class JobRepository {
       Instant endedAt,
       String placement,
       String error,
-      String errorCode) {}
+      String errorCode,
+      int dispatches,
+      ServerPart server) {}
+
+  /** What only a job of the Pentaho Server has; null for every other. The last two are for lists and audit only. */
+  public record ServerPart(String runId, String kettle, boolean needsAllSteps, String requestedBy, String origin) {}
+
+  /**
+   * Sets error and error_code from a {@link Why}. The sentence of a server run is never stored, only its code; this is
+   * the one place that decides it, whoever calls.
+   */
+  private static final String SET_WHY = """
+      error = CASE WHEN source_type = 'server' THEN NULL ELSE CAST(? AS TEXT) END,
+      error_code = CASE WHEN source_type = 'server' THEN CAST(? AS VARCHAR(32)) ELSE CAST(? AS VARCHAR(32)) END""";
 
   private static final String COLUMNS = """
       job_id, queue_seq, state, kind, name, source_type, source_path, source_repository, parameters, variables,
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
-      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code""";
+      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code,
+      dispatches, run_id, source_kettle, needs_all_steps, requested_by, origin""";
 
   /** Dispatch order: higher priority first, then the order of submission. */
   static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
@@ -81,19 +94,30 @@ public class JobRepository {
   }
 
   public void insert(JobRow j) {
+    ServerPart sp = j.server();
     jdbc.sql("""
             INSERT INTO tray_job (job_id, state, kind, name, source_type, source_path, source_repository, parameters,
               variables, required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at,
-              submitted_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+              submitted_by, run_id, source_kettle, needs_all_steps, requested_by, origin)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
         .params(j.jobId(), j.state().name(), j.kind(), j.name(), j.sourceType(), j.sourcePath(), j.sourceRepository(),
             j.parametersJson(), j.variablesJson(), j.requiredLabelsJson(), j.priority(), j.timeoutSeconds(),
-            j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy())
+            j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy(), sp == null ? null : sp.runId(),
+            sp == null ? null : sp.kettle(), sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(),
+            sp == null ? null : sp.origin())
         .update();
   }
 
   public Optional<JobRow> find(String jobId) {
     return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE job_id = ?").param(jobId).query(JobRepository::map).optional();
+  }
+
+  /** A run id is unique per submitter only. */
+  public Optional<JobRow> findByRunId(String submittedBy, String runId) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE submitted_by = ? AND run_id = ?")
+        .params(submittedBy, runId)
+        .query(JobRepository::map)
+        .optional();
   }
 
   public Optional<JobRow> findForUpdate(String jobId) {
@@ -132,11 +156,10 @@ public class JobRepository {
   }
 
   /** Moves a job between states only if it is still in {@code from}; false when someone else moved it first. */
-  public boolean compareAndSetState(String jobId, JobState from, JobState to, Instant endedAt, String error) {
-    boolean moved = jdbc.sql("""
-            UPDATE tray_job SET state = ?, ended_at = COALESCE(?, ended_at), error = COALESCE(?, error), error_code = NULL
-            WHERE job_id = ? AND state = ?""")
-        .params(to.name(), ts(endedAt), error, jobId, from.name())
+  public boolean compareAndSetState(String jobId, JobState from, JobState to, Instant endedAt, Why why) {
+    boolean moved = jdbc.sql("UPDATE tray_job SET state = ?, ended_at = COALESCE(?, ended_at), " + SET_WHY
+            + " WHERE job_id = ? AND state = ?")
+        .params(to.name(), ts(endedAt), why.text(), why.code(), why.codeOfOtherJobs(), jobId, from.name())
         .update() == 1;
     return dropValuesIfEnded(moved, jobId, to);
   }
@@ -147,7 +170,8 @@ public class JobRepository {
   public boolean claim(String jobId, String workerId, Instant at, String placement) {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = NULL, dispatched_at = ?,
-              started_at = NULL, ended_at = NULL, attempts = attempts + 1, placement = ?, error = NULL, error_code = NULL
+              started_at = NULL, ended_at = NULL, attempts = attempts + 1, dispatches = dispatches + 1,
+              placement = ?, error = NULL, error_code = NULL
             WHERE job_id = ? AND state = 'QUEUED'""")
         .params(workerId, ts(at), placement, jobId)
         .update() == 1;
@@ -164,19 +188,19 @@ public class JobRepository {
    * The worker didn't start the job: back to the queue, never to that worker again. The refusal doesn't count as an
    * attempt.
    */
-  public boolean requeue(String jobId, String workerId, String excludedJson, String error) {
+  public boolean requeue(String jobId, String workerId, String excludedJson, Why why) {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'QUEUED', worker_id = NULL, carte_id = NULL, dispatched_at = NULL,
-              attempts = attempts - 1, excluded_workers = ?, error = ?, error_code = NULL
+              attempts = attempts - 1, excluded_workers = ?, """ + " " + SET_WHY + " " + """
             WHERE job_id = ? AND state = 'DISPATCHED' AND worker_id = ? AND carte_id IS NULL""")
-        .params(excludedJson, error, jobId, workerId)
+        .params(excludedJson, why.text(), why.code(), why.codeOfOtherJobs(), jobId, workerId)
         .update() == 1;
   }
 
   /** Ends a job that is still {@code from}. */
-  public boolean finish(String jobId, JobState from, JobState to, Instant endedAt, String error) {
-    boolean moved = jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ?, error = ?, error_code = NULL WHERE job_id = ? AND state = ?")
-        .params(to.name(), ts(endedAt), error, jobId, from.name())
+  public boolean finish(String jobId, JobState from, JobState to, Instant endedAt, Why why) {
+    boolean moved = jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ?, " + SET_WHY + " WHERE job_id = ? AND state = ?")
+        .params(to.name(), ts(endedAt), why.text(), why.code(), why.codeOfOtherJobs(), jobId, from.name())
         .update() == 1;
     return dropValuesIfEnded(moved, jobId, to);
   }
@@ -192,13 +216,14 @@ public class JobRepository {
 
   /** A dispatched or running job the worker reports ended. */
   public boolean markEnded(String jobId, String workerId, String carteId, JobState to, Instant startedAt,
-      Instant endedAt, String error) {
+      Instant endedAt, Why why) {
     boolean moved = jdbc.sql("""
-            UPDATE tray_job SET state = ?, carte_id = ?, started_at = COALESCE(started_at, ?), ended_at = ?, error = ?,
-              error_code = NULL
+            UPDATE tray_job SET state = ?, carte_id = ?, started_at = COALESCE(started_at, ?), ended_at = ?,
+            """ + SET_WHY + " " + """
             WHERE job_id = ? AND state IN ('DISPATCHED', 'RUNNING') AND worker_id = ?
               AND (carte_id IS NULL OR carte_id = ?)""")
-        .params(to.name(), carteId, ts(startedAt), ts(endedAt), error, jobId, workerId, carteId)
+        .params(to.name(), carteId, ts(startedAt), ts(endedAt), why.text(), why.code(), why.codeOfOtherJobs(), jobId, workerId,
+            carteId)
         .update() == 1;
     return dropValuesIfEnded(moved, jobId, to);
   }
@@ -220,35 +245,31 @@ public class JobRepository {
   // ---- Failures and retries (CWDI-190).
 
   /** How one dispatch of a job ended. */
-  public record AttemptRow(int attempt, boolean counted, String workerId, String carteId, Instant dispatchedAt,
+  public record AttemptRow(int attempt, Integer dispatch, boolean counted, String workerId, String carteId, Instant dispatchedAt,
       Instant startedAt, Instant endedAt, String outcome, String error, String errorCode) {}
 
   /**
    * Records the job's current dispatch (its worker, Carte id and times as the row holds them now) as one attempt.
    * Call it while the row still names the worker: after a final state, before a requeue.
    */
-  public void recordAttempt(String jobId, String outcome, boolean counted, Instant endedAt, String error) {
-    recordAttempt(jobId, outcome, counted, endedAt, error, null);
-  }
-
-  /** @param why set when Tray gave the attempt up; null for every other outcome */
-  public void recordAttempt(String jobId, String outcome, boolean counted, Instant endedAt, String error,
-      LostReason why) {
+  public void recordAttempt(String jobId, String outcome, boolean counted, Instant endedAt, Why why) {
     jdbc.sql("""
-            INSERT INTO tray_job_attempt (job_id, attempt, counted, worker_id, carte_id, dispatched_at, started_at,
-              ended_at, outcome, error, error_code)
-            SELECT job_id, attempts, ?, worker_id, carte_id, dispatched_at, started_at, ?, ?, ?, CAST(? AS VARCHAR(32))
+            INSERT INTO tray_job_attempt (job_id, attempt, dispatch, counted, worker_id, carte_id, dispatched_at,
+              started_at, ended_at, outcome, error, error_code)
+            SELECT job_id, attempts, dispatches, ?, worker_id, carte_id, dispatched_at, started_at, ?, ?,
+              CASE WHEN source_type = 'server' THEN NULL ELSE CAST(? AS TEXT) END,
+              CASE WHEN source_type = 'server' THEN CAST(? AS VARCHAR(32)) ELSE CAST(? AS VARCHAR(32)) END
             FROM tray_job WHERE job_id = ? AND worker_id IS NOT NULL""")
-        .params(counted, ts(endedAt), outcome, error, code(why), jobId)
+        .params(counted, ts(endedAt), outcome, why.text(), why.code(), why.codeOfOtherJobs(), jobId)
         .update();
   }
 
   public List<AttemptRow> findAttempts(String jobId) {
     return jdbc.sql("""
-            SELECT attempt, counted, worker_id, carte_id, dispatched_at, started_at, ended_at, outcome, error, error_code
+            SELECT attempt, dispatch, counted, worker_id, carte_id, dispatched_at, started_at, ended_at, outcome, error, error_code
             FROM tray_job_attempt WHERE job_id = ? ORDER BY id""")
         .param(jobId)
-        .query((rs, i) -> new AttemptRow(rs.getInt("attempt"), rs.getBoolean("counted"), rs.getString("worker_id"),
+        .query((rs, i) -> new AttemptRow(rs.getInt("attempt"), rs.getObject("dispatch", Integer.class), rs.getBoolean("counted"), rs.getString("worker_id"),
             rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"),
             instant(rs, "ended_at"), rs.getString("outcome"), rs.getString("error"),
             rs.getString("error_code")))
@@ -281,26 +302,21 @@ public class JobRepository {
   }
 
   /** A lost job with attempts left: back in the queue, keeping its attempt count. */
-  public boolean requeueLost(String jobId, JobState from, String workerId, String error, LostReason why) {
+  public boolean requeueLost(String jobId, JobState from, String workerId, Why why) {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'QUEUED', worker_id = NULL, carte_id = NULL, carte_name = NULL,
-              dispatched_at = NULL, started_at = NULL, ended_at = NULL, error = ?, error_code = ?
+              dispatched_at = NULL, started_at = NULL, ended_at = NULL,
+            """ + SET_WHY + " " + """
             WHERE job_id = ? AND state = ? AND worker_id = ?""")
-        .params(error, code(why), jobId, from.name(), workerId)
+        .params(why.text(), why.code(), why.codeOfOtherJobs(), jobId, from.name(), workerId)
         .update() == 1;
   }
 
   /** Ends a job its worker holds (lost, timed out, cancelled), if it is still {@code from} on that worker. */
-  public boolean endActive(String jobId, JobState from, String workerId, JobState to, Instant endedAt, String error) {
-    return endActive(jobId, from, workerId, to, endedAt, error, null);
-  }
-
-  public boolean endActive(String jobId, JobState from, String workerId, JobState to, Instant endedAt, String error,
-      LostReason why) {
-    boolean moved = jdbc.sql("""
-            UPDATE tray_job SET state = ?, ended_at = ?, error = ?, error_code = ?
-            WHERE job_id = ? AND state = ? AND worker_id = ?""")
-        .params(to.name(), ts(endedAt), error, code(why), jobId, from.name(), workerId)
+  public boolean endActive(String jobId, JobState from, String workerId, JobState to, Instant endedAt, Why why) {
+    boolean moved = jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ?, " + SET_WHY
+            + " WHERE job_id = ? AND state = ? AND worker_id = ?")
+        .params(to.name(), ts(endedAt), why.text(), why.code(), why.codeOfOtherJobs(), jobId, from.name(), workerId)
         .update() == 1;
     return dropValuesIfEnded(moved, jobId, to);
   }
@@ -367,6 +383,19 @@ public class JobRepository {
     return ids.size();
   }
 
+  /**
+   * Whether a reported run belongs to the Pentaho Server: by the job it names, or the one it named before (a report can
+   * leave it out).
+   */
+  public boolean isServerRun(String workerId, String carteId, String trayJobId) {
+    return jdbc.sql("""
+            SELECT COUNT(*) FROM tray_job WHERE source_type = 'server' AND (job_id = CAST(? AS VARCHAR(36))
+              OR job_id = (SELECT tray_job_id FROM tray_run WHERE worker_id = ? AND carte_id = ?)
+              OR (worker_id = ? AND carte_id = ?))""")
+        .params(trayJobId, workerId, carteId, workerId, carteId)
+        .query(Integer.class).single() > 0;
+  }
+
   /** A job Tray handed to a worker that hasn't ended yet; {@code reported} once the worker has reported its run. */
   public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported) {}
 
@@ -399,11 +428,9 @@ public class JobRepository {
         rs.getString("required_labels"), rs.getInt("priority"), timeoutSeconds, rs.getInt("max_attempts"),
         rs.getInt("attempts"), instant(rs, "submitted_at"), rs.getString("submitted_by"), rs.getString("worker_id"),
         rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"), instant(rs, "ended_at"),
-        rs.getString("placement"), rs.getString("error"), rs.getString("error_code"));
-  }
-
-  private static String code(LostReason why) {
-    return why == null ? null : why.wire();
+        rs.getString("placement"), rs.getString("error"), rs.getString("error_code"), rs.getInt("dispatches"),
+        rs.getString("run_id") == null ? null : new ServerPart(rs.getString("run_id"), rs.getString("source_kettle"),
+            rs.getBoolean("needs_all_steps"), rs.getString("requested_by"), rs.getString("origin")));
   }
 
   private static Instant instant(ResultSet rs, String column) throws SQLException {

@@ -84,10 +84,10 @@ public class JobSupervisor {
     boolean retry = job.attempts() < job.maxAttempts();
     Boolean done = tx.execute(status -> {
       String error = "attempt " + job.attempts() + " of " + job.maxAttempts() + " lost: " + why;
-      jobs.recordAttempt(job.jobId(), "LOST", true, now, why, reason);
+      jobs.recordAttempt(job.jobId(), "LOST", true, now, Why.lost(reason, why));
       boolean ok = retry
-          ? jobs.requeueLost(job.jobId(), job.state(), job.workerId(), error, reason)
-          : jobs.endActive(job.jobId(), job.state(), job.workerId(), JobState.LOST, now, error, reason);
+          ? jobs.requeueLost(job.jobId(), job.state(), job.workerId(), Why.lost(reason, error))
+          : jobs.endActive(job.jobId(), job.state(), job.workerId(), JobState.LOST, now, Why.lost(reason, error));
       if (!ok) {
         status.setRollbackOnly(); // the worker reported the run meanwhile: nothing was lost
       }
@@ -113,9 +113,9 @@ public class JobSupervisor {
         : carte.stop(worker.workerId(), worker.advertisedUrl(), job.kind(), jobs.findCarteName(job.jobId()), job.carteId());
     String error = stopProblem == null ? why + "; Carte stopped the run" : why + "; " + stopProblem;
     Boolean done = tx.execute(status -> {
-      boolean ok = jobs.endActive(job.jobId(), job.state(), job.workerId(), JobState.FAILED, now, error);
+      boolean ok = jobs.endActive(job.jobId(), job.state(), job.workerId(), JobState.FAILED, now, Why.of(Why.TIMED_OUT, error));
       if (ok) {
-        jobs.recordAttempt(job.jobId(), "TIMED_OUT", true, now, error);
+        jobs.recordAttempt(job.jobId(), "TIMED_OUT", true, now, Why.of(Why.TIMED_OUT, error));
       }
       return ok;
     });

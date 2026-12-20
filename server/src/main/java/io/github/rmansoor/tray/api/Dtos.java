@@ -263,9 +263,10 @@ public final class Dtos {
   /** Where a job's .ktr / .kjb comes from: a file or URL the worker can read, or a PDI repository path. */
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record JobSource(
-      @NotBlank @Pattern(regexp = "file|repository") String type,
+      @NotBlank @Pattern(regexp = "file|repository|server") String type,
       @NotBlank @Size(max = 1024) String path,
-      @Size(max = 255) String repository) {}
+      @Size(max = 255) String repository,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Pattern(regexp = "\\d{1,3}\\.\\d{1,3}") String kettle) {}
 
   /** POST /jobs. Parameter and variable names are checked in JobService (pattern, count, value length). */
   public record JobSubmission(
@@ -277,7 +278,11 @@ public final class Dtos {
       Map<String, String> requiredLabels,
       @Min(0) @Max(9) Integer priority,
       @Min(1) @Max(604_800) Integer timeoutSeconds,
-      @Min(1) @Max(5) Integer maxAttempts) {}
+      @Min(1) @Max(5) Integer maxAttempts,
+      @Pattern(regexp = "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}") String runId,
+      Boolean needsAllSteps,
+      @Size(max = 255) String requestedBy,
+      @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin) {}
 
   /** A job as the API shows it: parameter and variable values are never returned, only their names. */
   public record Job(
@@ -302,13 +307,18 @@ public final class Dtos {
       Instant endedAt,
       String placement,
       String error,
-      @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String runId,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean needsAllSteps,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String requestedBy,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String origin) {}
 
   public record JobList(List<Job> jobs) {}
 
   /** One time Tray sent the job to a worker (CWDI-190). {@code counted} is false for a refusal. */
   public record JobAttempt(
       int attempt,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Integer dispatch,
       boolean counted,
       String workerId,
       String carteId,

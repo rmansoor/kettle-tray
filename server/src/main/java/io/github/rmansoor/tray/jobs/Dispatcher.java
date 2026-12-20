@@ -1,5 +1,6 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.config.ServerRunProperties;
 import io.github.rmansoor.tray.jobs.CarteClient.Outcome;
 import io.github.rmansoor.tray.jobs.CarteClient.Refused;
 import io.github.rmansoor.tray.jobs.CarteClient.Rejected;
@@ -48,11 +49,11 @@ public class Dispatcher {
   private final RegistryService registry;
   private final Clock clock;
   private final JsonMapper json;
-  private final ValueTransport transport;
+  private final ServerRunProperties servers;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
-      RegistryService registry, Clock clock, JsonMapper json, ValueTransport transport) {
-    this.transport = transport;
+      RegistryService registry, Clock clock, JsonMapper json, ServerRunProperties servers) {
+    this.servers = servers;
     this.registry = registry;
     this.jobs = jobs;
     this.workers = workers;
@@ -82,13 +83,13 @@ public class Dispatcher {
     Set<String> excluded = excluded(job.jobId());
     Map<String, String> parameters = map(job.parametersJson());
     Map<String, String> variables = map(job.variablesJson());
-    boolean hasValues = !parameters.isEmpty() || !variables.isEmpty();
-    PlacementDecision d = placement.place(map(job.requiredLabelsJson()), excluded, hasValues);
+    boolean server = job.server() != null;
+    PlacementDecision d = placement.place(job, excluded);
     if (!d.placed()) {
       if (!excluded.isEmpty() && onlyRefusalsLeft(d)) {
         String last = job.error() == null ? "" : " Last: " + job.error();
         if (jobs.finish(job.jobId(), JobState.QUEUED, JobState.FAILED, clock.instant(),
-            cap("Every worker that could run it refused it." + last))) {
+            Why.of(Why.NO_WORKER_LEFT, cap("Every worker that could run it refused it." + last)))) {
           audit.info("job {} failed: every matching worker refused it", job.jobId());
         }
       } else {
@@ -100,8 +101,8 @@ public class Dispatcher {
     if (worker == null) {
       return false; // deregistered between placement and now; the next pass places it again
     }
-    if (hasValues && transport.problem(worker.advertisedUrl()) != null) {
-      return false; // it has another address since a moment ago; the next pass places the job again
+    if (placement.problem(job, worker) != null) {
+      return false; // it registered again since a moment ago; the next pass places the job again
     }
     if (carte.mustWaitFor(worker)) { // not a refusal
       jobs.setWaitingReason(job.jobId(), cap("waiting: " + worker.workerId() + ": " + CarteClient.NOT_HEARD));
@@ -114,7 +115,8 @@ public class Dispatcher {
     audit.info("job {} dispatched to {} ({})", job.jobId(), worker.workerId(), d.reason());
 
     Outcome outcome = carte.start(worker.workerId(), worker.advertisedUrl(), job.jobId(), job.kind(), job.sourceType(), job.sourcePath(),
-        job.sourceRepository(), parameters, variables);
+        job.sourceRepository(), parameters, variables, server ? new CarteClient.ServerStart(job.server().runId(),
+            jobs.find(job.jobId()).orElseThrow().dispatches(), servers.servers().get(job.submittedBy())) : null);
     return switch (outcome) {
       case Started s -> {
         jobs.setCarteId(job.jobId(), worker.workerId(), s.carteId());
@@ -129,10 +131,11 @@ public class Dispatcher {
         yield true;
       }
       case Rejected r -> {
-        if (jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, clock.instant(), cap(r.message()))) {
-          jobs.recordAttempt(job.jobId(), "REJECTED", true, clock.instant(), cap(r.message()));
+        Why why = Why.of(Why.RUN_REJECTED, cap(r.message()));
+        if (jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, clock.instant(), why)) {
+          jobs.recordAttempt(job.jobId(), "REJECTED", true, clock.instant(), why);
         }
-        audit.info("job {} failed: {} rejected it: {}", job.jobId(), worker.workerId(), r.message());
+        audit.info("job {} failed: {} rejected it: {}", job.jobId(), worker.workerId(), server ? why.code() : r.message());
         yield false;
       }
       case Refused r -> {
@@ -156,21 +159,22 @@ public class Dispatcher {
   /** The worker didn't start the job: the try doesn't count, and no {@code excluded} worker is asked again. */
   private void backInTheQueue(JobRow job, String workerId, Set<String> excluded, String message) {
     String why = cap(workerId + ": " + message);
-    jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), cap(message));
-    if (jobs.requeue(job.jobId(), workerId, json.writeValueAsString(List.copyOf(excluded)), why)) {
-      audit.info("job {} back in the queue: {}", job.jobId(), why);
+    jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), Why.of(Why.RUN_REFUSED, cap(message)));
+    if (jobs.requeue(job.jobId(), workerId, json.writeValueAsString(List.copyOf(excluded)), Why.of(Why.RUN_REFUSED, why))) {
+      audit.info("job {} back in the queue: {}", job.jobId(), job.server() != null ? workerId + ": " + Why.RUN_REFUSED : why);
     }
   }
 
   /**
    * No worker can take the job, and none ever will without a change: every worker with its labels refused it, and
-   * no other is merely busy, draining, stale, pending or not safe for the job's values.
+   * no other is merely busy, draining, stale, pending, waiting for approval or not safe for the job's values.
    */
   static boolean onlyRefusalsLeft(PlacementDecision d) {
     return d.candidates().stream()
         .map(PlacementDecision.Candidate::excludedBecause)
         .noneMatch(why -> why != null && (why.startsWith("no free slot") || why.equals("draining")
-            || why.equals("stale") || why.equals("pending") || why.equals(ValueTransport.PROBLEM)));
+            || why.equals("stale") || why.equals("pending") || why.equals(ValueTransport.PROBLEM)
+            || why.equals(ServerRuns.NEEDS_APPROVAL)));
   }
 
   private Set<String> excluded(String jobId) {

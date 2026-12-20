@@ -33,8 +33,9 @@ class JobController {
 
   @PostMapping
   ResponseEntity<Job> submit(@Valid @RequestBody JobSubmission submission, Authentication auth) {
-    Job job = jobs.submit(submission, caller(auth));
-    return ResponseEntity.created(URI.create("/api/v1/jobs/" + job.jobId())).body(job);
+    JobService.Submitted s = jobs.submit(submission, caller(auth));
+    Job job = s.job();
+    return !s.created() ? ResponseEntity.ok(job) : ResponseEntity.created(URI.create("/api/v1/jobs/" + job.jobId())).body(job);
   }
 
   @GetMapping
