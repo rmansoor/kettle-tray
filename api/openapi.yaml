@@ -1300,8 +1300,8 @@ components:
       properties:
         kty: { type: string, const: EC }
         crv: { type: string, const: P-256 }
-        x: { type: string, description: Unpadded base64url, 32 bytes. }
-        y: { type: string, description: Unpadded base64url, 32 bytes. }
+        x: { type: string, description: "Unpadded base64url, 32 bytes." }
+        y: { type: string, description: "Unpadded base64url, 32 bytes." }
         use: { type: string, enum: [enc, sig] }
         kid: { type: string, description: The key's thumbprint (RFC 7638). }
 
@@ -1320,7 +1320,7 @@ components:
             `not_offered`: the worker sent no keys, or doesn't have `server-runs-only`. `not_secure`: its address isn't
             https (loopback excepted). `needs_approval`: an administrator compares `fingerprint` with the worker's log
             and approves. `approved`.
-        reason: { type: string, description: Why it isn't approved, in a sentence. }
+        reason: { type: string, description: "Why it isn't approved, in a sentence." }
         fingerprint: { type: string, examples: ['3f2a 9c01 77de 0b4e 5a6c 1d2e 8f90 ab12'] }
         approvedBy: { type: string }
         approvedAt: { type: string, format: date-time }
@@ -1410,7 +1410,8 @@ components:
         (CWDI-247): the same for its runs' steps, entries and layout (`/kettle/trayDetails/`). `run-control` (CWDI-247):
         it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`).
         `server-runs-only`: the worker is set to refuse jobs from a file or its own repository, so it takes only runs
-        of the Pentaho Server; without it the worker gets none (see `serverRuns`). Unknown values are ignored.
+        of the Pentaho Server; it needs `signed-dispatch` too, and without it the worker gets none (see `serverRuns`).
+        Unknown values are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:

@@ -196,6 +196,13 @@ class ServerRunApprovalTest extends ApiTestSupport {
   }
 
   @Test
+  void aWorkerThatCantCheckTraysSignatureGetsNoServerRuns() throws Exception {
+    register(worker(URL, LABELS, "\"server-runs-only\"", keys(newKey(), newKey()))).andExpect(status().isOk());
+    assertThat(serverRuns().path("state").asText()).isEqualTo("not_offered");
+    approve(serverRuns().path("fingerprint").asText()).andExpect(status().isConflict());
+  }
+
+  @Test
   void aWorkerOnPlainHttpGetsNoServerRuns() throws Exception {
     register(worker("http://w1.internal:8081", LABELS, CAPS, keys(newKey(), newKey()))).andExpect(status().isOk());
     assertThat(serverRuns().path("state").asText()).isEqualTo("not_secure");
