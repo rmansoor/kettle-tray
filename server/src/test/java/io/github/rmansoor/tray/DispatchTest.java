@@ -497,8 +497,11 @@ class DispatchTest extends ApiTestSupport {
 
     beatRuns("w1", 0, run("carte-9", id, "Stopped", "2026-12-08T10:00:20Z"));
     assertThat(job(id).get("state").asText()).isEqualTo("CANCELLED");
+    // Cancelling again is fine: the job stays cancelled, and Carte isn't asked a second time.
     mvc.perform(post("/api/v1/jobs/{id}/cancel", id).header("Authorization", "Bearer " + SUBMIT_TOKEN))
-        .andExpect(status().isConflict());
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("CANCELLED"));
+    assertThat(w.stops).hasSize(1);
   }
 
   @Test
