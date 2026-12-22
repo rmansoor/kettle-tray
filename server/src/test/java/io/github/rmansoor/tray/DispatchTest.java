@@ -262,7 +262,7 @@ class DispatchTest extends ApiTestSupport {
   }
 
   @Test
-  void whenEveryMatchingWorkerRefusesTheJobFails() throws Exception {
+  void whenEveryMatchingWorkerRefusesTheJobWaitsAndTheWorkerIsAskedAgainAfterAPause() throws Exception {
     StubCarte old = worker("old-plugin", 0);
     old.status = 404;
     old.answer = "<html>Not found</html>";
@@ -270,9 +270,46 @@ class DispatchTest extends ApiTestSupport {
     dispatcher.dispatchOnce();
     dispatcher.dispatchOnce();
     JsonNode j = job(id);
-    assertThat(j.get("state").asText()).isEqualTo("FAILED");
-    assertThat(j.get("error").asText()).contains("Every worker that could run it refused it")
-        .contains("older than CWDI-189");
+    assertThat(j.get("state").asText()).as("CWDI-328: never failed for want of a worker").isEqualTo("QUEUED");
+    assertThat(j.get("waitingCode").asText()).isEqualTo("workers_refused");
+    assertThat(j.get("placement").asText()).contains("older than CWDI-189").contains("asked again 2 minutes after it");
+    assertThat(old.bodies).as("not asked again before the pause").hasSize(1);
+
+    // the worker is updated meanwhile
+    old.status = 200;
+    old.answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
+    clock.advance(Duration.ofMinutes(1));
+    dispatcher.dispatchOnce();
+    assertThat(old.bodies).hasSize(1);
+    clock.advance(Duration.ofMinutes(1));
+    beatRuns("old-plugin", 0, "");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(old.bodies).hasSize(2);
+    j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(j.has("waitingCode")).as("only while queued").isFalse();
+  }
+
+  @Test
+  void withNoWorkerTheJobWaitsForOne() throws Exception {
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("waitingCode").asText()).isEqualTo("no_worker");
+
+    worker("late", 0);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+  }
+
+  @Test
+  void aJobNoConnectedWorkerHasTheLabelsForWaits() throws Exception {
+    worker("w1", 0);
+    String id = submit("\"requiredLabels\":{\"region\":\"us\"}");
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(id);
+    assertThat(j.get("waitingCode").asText()).isEqualTo("no_matching_worker");
+    assertThat(j.get("placement").asText()).contains("lacks label region=us");
   }
 
   @Test
@@ -333,6 +370,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("QUEUED");
     assertThat(j.get("placement").asText()).isEqualTo("waiting: no eligible worker: w1 no free slot");
+    assertThat(j.get("waitingCode").asText()).isEqualTo("all_busy");
   }
 
   @Test

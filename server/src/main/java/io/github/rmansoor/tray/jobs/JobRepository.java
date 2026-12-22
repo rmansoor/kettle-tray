@@ -50,7 +50,8 @@ public class JobRepository {
       String pipelineKey,
       String preferredLabelsJson,
       String owner,
-      String project) {
+      String project,
+      String waitingCode) {
 
     /** Whom the job counts for (CWDI-334): its owner, else its submitter. */
     public String ownerOrSubmitter() {
@@ -62,7 +63,7 @@ public class JobRepository {
       job_id, queue_seq, state, kind, name, source_type, source_path, source_repository, parameters, variables,
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
       carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key,
-      preferred_labels, owner_name, project_name""";
+      preferred_labels, owner_name, project_name, waiting_code""";
 
   /** Dispatch order without fair sharing: higher priority first, then the order of submission. */
   static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
@@ -192,7 +193,7 @@ public class JobRepository {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = NULL, dispatched_at = ?,
               started_at = NULL, ended_at = NULL, attempts = attempts + 1, placement = ?, error = NULL, error_code = NULL,
-              expected_heap_bytes = ?
+              expected_heap_bytes = ?, waiting_code = NULL
             WHERE job_id = ? AND state = 'QUEUED'""")
         .params(workerId, ts(at), placement, expectedHeapBytes, jobId)
         .update() == 1;
@@ -246,13 +247,32 @@ public class JobRepository {
         .update() == 1;
   }
 
-  /** Why a queued job is still waiting, written only when it changes. */
-  public void setWaitingReason(String jobId, String reason) {
+  /**
+   * Why a queued job is still waiting (CWDI-328): the code anyone may see, and the words with details for
+   * administrators. Written only when either changes.
+   */
+  public void setWaitingReason(String jobId, WaitReason code, String reason) {
+    String wire = code == null ? null : code.wire();
     jdbc.sql("""
-            UPDATE tray_job SET placement = ?
-            WHERE job_id = ? AND state = 'QUEUED' AND (placement IS NULL OR placement <> ?)""")
-        .params(reason, jobId, reason)
+            UPDATE tray_job SET placement = ?, waiting_code = ?
+            WHERE job_id = ? AND state = 'QUEUED'
+              AND (placement IS DISTINCT FROM ? OR waiting_code IS DISTINCT FROM ?)""")
+        .params(reason, wire, jobId, reason, wire)
         .update();
+  }
+
+  /** When a worker last refused the job, or null. */
+  public Instant findLastRefusal(String jobId) {
+    return jdbc.sql("""
+            SELECT MAX(ended_at) AS last_at FROM tray_job_attempt WHERE job_id = ? AND outcome = 'REFUSED'""")
+        .param(jobId)
+        .query((rs, i) -> instant(rs, "last_at"))
+        .optional().orElse(null);
+  }
+
+  /** Every worker may be asked again (CWDI-328): after a pause, a refusal no longer keeps a worker from the job. */
+  public void clearExcludedWorkers(String jobId) {
+    jdbc.sql("UPDATE tray_job SET excluded_workers = NULL WHERE job_id = ? AND state = 'QUEUED'").param(jobId).update();
   }
 
   public String findExcludedWorkers(String jobId) {
@@ -390,7 +410,7 @@ public class JobRepository {
         rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"), instant(rs, "ended_at"),
         rs.getString("placement"), rs.getString("error"), rs.getString("error_code"), rs.getString("source_id"),
         rs.getString("pipeline_key"), rs.getString("preferred_labels"), rs.getString("owner_name"),
-        rs.getString("project_name"));
+        rs.getString("project_name"), rs.getString("waiting_code"));
   }
 
   private static String code(LostReason why) {
