@@ -113,14 +113,15 @@ public class JobService {
       audit.info("{} named owner '{}' and project '{}' without the right to submit on behalf of others; ignored, "
           + "the job counts as {}'s", submittedBy, cutForLog(s.owner()), cutForLog(s.project()), submittedBy);
     }
+    boolean preview = Boolean.TRUE.equals(s.preview());
+    Integer timeout = preview ? previewTimeout(s.timeoutSeconds()) : s.timeoutSeconds();
     JobRow row = new JobRow(
         UUID.randomUUID().toString(), 0, JobState.QUEUED, s.kind(), name, s.source().type(), s.source().path(),
         blankToNull(s.source().repository()), json.writeValueAsString(parameters), json.writeValueAsString(variables),
-        json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
+        json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), timeout,
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
         null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred),
-        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null, 0, server,
-        Boolean.TRUE.equals(s.preview()));
+        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null, 0, server, preview);
     JobRow first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
     if (first == null) {
       try {
@@ -144,6 +145,21 @@ public class JobService {
     audit.info("job {} queued: {} {} '{}' by {}{}", row.jobId(), row.kind(), oneLine(row.sourcePath()), oneLine(row.name()),
         submittedBy, server == null ? "" : " run=" + server.runId() + " for=" + oneLine(server.requestedBy()));
     return new Submitted(toJob(repo.find(row.jobId()).orElseThrow()), true);
+  }
+
+  /**
+   * A preview's timeout (CWDI-329): previews go first and aren't held back by fair sharing, so they are kept short.
+   * Without one it gets {@code tray.dispatch.preview-max-seconds}; asking for more is refused, not quietly cut.
+   */
+  private Integer previewTimeout(Integer asked) {
+    int max = props.dispatch().previewMaxSeconds();
+    if (asked == null) {
+      return max;
+    }
+    if (asked > max) {
+      throw invalid("a preview may run at most " + max + " seconds here (tray.dispatch.preview-max-seconds)");
+    }
+    return asked;
   }
 
   /** The part only a run of the Pentaho Server has, checked; null for every other source, which can't have it. */

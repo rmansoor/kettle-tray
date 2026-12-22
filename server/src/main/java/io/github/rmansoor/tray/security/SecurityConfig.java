@@ -45,8 +45,9 @@ class SecurityConfig {
             .requestMatchers(HttpMethod.POST, "/api/v1/jobs", "/api/v1/jobs/*/cancel", "/api/v1/rows")
                 .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
             .requestMatchers(HttpMethod.GET, "/api/v1/jobs/by-run/*").hasRole(TrayRoles.SUBMITTER)
+            // A preview's rows (CWDI-329): its submitter and admins, as for a log.
             .requestMatchers(HttpMethod.GET, "/api/v1/jobs/*", "/api/v1/jobs/*/attempts",
-                "/api/v1/jobs/*/log")
+                "/api/v1/jobs/*/log", "/api/v1/jobs/*/rows")
                 .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
             // Run events (CWDI-209): workers push; admins and the submitting principal read.
             .requestMatchers(HttpMethod.POST, "/api/v1/runs/*/events").hasRole(TrayRoles.WORKER)

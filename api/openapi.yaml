@@ -1255,6 +1255,64 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /jobs/{jobId}/rows:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [jobs]
+      operationId: getPreviewRows
+      summary: The rows of one's own preview of the Pentaho Server
+      description: |
+        For a job submitted with `preview: true` (CWDI-329). The worker collects the preview step's rows from the run
+        itself, masked and up to the preview's row count, and keeps them for Tray. Tray asks the worker the job went to,
+        with the same signed call as for `/rows`. The worker answers once the step is done, or the run ended, or
+        `tray.rows.max-seconds` passed.
+
+        Reading the rows frees them on the worker, so a second read gets `410`. For administrators any preview; for a
+        submitter only its own, and only over https. Every other job, and anyone else's, is `404`. The answer is the
+        same as for `/rows`: the fields line, one JSON array per row, and the end line (`RowsEnd`).
+      security:
+        - submitToken: []
+        - adminToken: []
+      responses:
+        '200':
+          description: The fields, the rows and the end line, one JSON value per line, as for `/rows`.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: Always `no-store`.
+          content:
+            application/x-ndjson:
+              schema:
+                description: Each line is the fields object, a row (an array) or the end line.
+                oneOf:
+                  - type: object
+                    required: [fields]
+                  - type: array
+                  - $ref: '#/components/schemas/RowsEnd'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: No such preview for this caller (`unknown_job`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            The preview hasn't started yet (`not_started`), the link isn't https (`link_not_secure`), or the worker
+            can't be asked (`worker_unreachable`, `rows_unavailable`, `rows_http_refused`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: The rows are gone (`no_rows`). They were read already, the run ended and they were freed, or it never ran.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: The worker is shutting down (`no_worker`), or Tray is relaying `tray.rows.max-concurrent` reads already (`too_many_reads`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /jobs/{jobId}/log:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -2183,7 +2241,9 @@ components:
           description: |
             Only for a `server` source (CWDI-329): a preview of the designer, short and watched. Previews are
             dispatched first, aren't held back by fair sharing, and may use the slots each worker for server runs keeps
-            for them (`tray.dispatch.preview-slots`, 1 by default); other runs leave those slots free.
+            for them (`tray.dispatch.preview-slots`, 1 by default); other runs leave those slots free. A preview runs
+            at most `tray.dispatch.preview-max-seconds` (120 by default): without `timeoutSeconds` it gets that, and
+            asking for more is a `400`.
 
     JobLog:
       type: object
