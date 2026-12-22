@@ -1,0 +1,102 @@
+package io.github.rmansoor.tray;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.rmansoor.tray.api.Dtos.Job;
+import io.github.rmansoor.tray.api.Dtos.JobSource;
+import io.github.rmansoor.tray.api.Dtos.JobSubmission;
+import io.github.rmansoor.tray.jobs.Dispatcher;
+import io.github.rmansoor.tray.jobs.JobRepository;
+import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.jobs.JobService;
+import io.github.rmansoor.tray.jobs.JobState;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.context.TestPropertySource;
+
+/** Fair sharing (CWDI-334), against the real schema: queue order between owners, and per-owner and per-project limits. */
+@TestPropertySource(properties = {
+    "tray.fairness.max-running-per-owner=2",
+    "tray.fairness.max-running-per-project=0",
+    "tray.fairness.projects.finance=1"})
+class FairSharingTest extends ApiTestSupport {
+
+  @Autowired JobService jobs;
+  @Autowired JobRepository repo;
+  @Autowired Dispatcher dispatcher;
+
+  private String submit(String name, String owner, String project, Integer priority) {
+    return jobs.submit(new JobSubmission("trans", new JobSource("file", "/etl/" + name + ".ktr", null), name, null, null,
+        null, priority, null, null, null, owner, project), "pentaho").jobId();
+  }
+
+  private void running(String jobId) {
+    jdbc.sql("UPDATE tray_job SET state = 'RUNNING', worker_id = 'w1' WHERE job_id = ?").param(jobId).update();
+  }
+
+  private List<String> queueOrder() {
+    return repo.findQueued(100).stream().map(JobRow::name).toList();
+  }
+
+  @Test
+  void ownersTakeTurnsWithinOnePriority() {
+    for (int i = 1; i <= 4; i++) {
+      submit("alice-" + i, "alice", null, null);
+    }
+    submit("bob-1", "bob", null, null);
+    submit("bob-2", "bob", null, null);
+    submit("carol-1", "carol", null, null);
+    assertThat(queueOrder()).containsExactly("alice-1", "bob-1", "carol-1", "alice-2", "bob-2", "alice-3", "alice-4");
+    // The job list shows the same order, and whom each job counts for.
+    List<Job> listed = jobs.list(List.of(JobState.QUEUED), 100).stream().toList();
+    assertThat(listed).extracting(Job::name).startsWith("alice-1", "bob-1", "carol-1");
+    assertThat(listed.get(0).owner()).isEqualTo("alice");
+  }
+
+  @Test
+  void anOwnerAlreadyRunningJobsWaitsBehindOthers() {
+    running(submit("alice-running-1", "alice", null, null));
+    submit("alice-1", "alice", null, null);
+    submit("bob-1", "bob", null, null);
+    assertThat(queueOrder()).containsExactly("bob-1", "alice-1");
+  }
+
+  @Test
+  void priorityStillComesFirst() {
+    submit("bob-1", "bob", null, null);
+    submit("alice-urgent", "alice", null, 9);
+    submit("alice-2", "alice", null, 9);
+    assertThat(queueOrder()).containsExactly("alice-urgent", "alice-2", "bob-1");
+  }
+
+  @Test
+  void withoutAnOwnerAJobCountsAsItsSubmitters() {
+    String id = submit("plain", null, null, null);
+    assertThat(jobs.get(id).owner()).isEqualTo("pentaho");
+    assertThat(jobs.get(id).project()).isNull();
+  }
+
+  @Test
+  void anOwnerAtTheLimitWaitsAndSaysWhy() {
+    running(submit("alice-a", "alice", null, null));
+    running(submit("alice-b", "alice", null, null));
+    String third = submit("alice-c", "alice", null, null);
+    String bobs = submit("bob-1", "bob", null, null);
+    dispatcher.dispatchOnce(); // no workers: nothing starts, but each job says what it waits for
+    assertThat(jobs.get(third).state()).isEqualTo(JobState.QUEUED);
+    assertThat(jobs.get(third).placement()).contains("alice has 2 jobs running").contains("(2)");
+    assertThat(jobs.get(bobs).placement()).doesNotContain("jobs running");
+  }
+
+  @Test
+  void aProjectAtItsOwnLimitWaitsAndOthersDont() {
+    running(submit("fin-a", "alice", "finance", null));
+    String fin = submit("fin-b", "bob", "finance", null);
+    String ops = submit("ops-a", "bob", "ops", null);
+    dispatcher.dispatchOnce();
+    assertThat(jobs.get(fin).placement()).contains("project finance has 1 jobs running");
+    assertThat(jobs.get(ops).placement()).doesNotContain("jobs running");
+    assertThat(jobs.get(fin).project()).isEqualTo("finance");
+  }
+}

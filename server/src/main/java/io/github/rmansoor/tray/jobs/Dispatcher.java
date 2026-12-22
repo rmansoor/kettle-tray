@@ -53,9 +53,12 @@ public class Dispatcher {
   private final JsonMapper json;
   private final PipelineHistory history;
   private final WorkerRest rest;
+  private final FairnessProperties fairness;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
-      RegistryService registry, Clock clock, JsonMapper json, PipelineHistory history, WorkerRest rest) {
+      RegistryService registry, Clock clock, JsonMapper json, PipelineHistory history, WorkerRest rest,
+      FairnessProperties fairness) {
+    this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
     this.rest = rest;
     this.history = history;
     this.registry = registry;
@@ -84,6 +87,11 @@ public class Dispatcher {
 
   /** True when a worker started the job (or may have: see {@link Unknown}). */
   boolean dispatch(JobRow job) {
+    String held = overLimit(job);
+    if (held != null) {
+      jobs.setWaitingReason(job.jobId(), cap("waiting: " + held));
+      return false;
+    }
     Set<String> excluded = excluded(job.jobId());
     Expected expected = job.pipelineKey() == null ? null : history.expected(List.of(job.pipelineKey())).get(job.pipelineKey());
     Long expectedHeap = expected == null ? null : expected.heapBytes();
@@ -152,6 +160,30 @@ public class Dispatcher {
         yield false;
       }
     };
+  }
+
+  /**
+   * Why fair sharing holds the job back now (CWDI-334), or null. Counted fresh for every job, so a job claimed earlier
+   * in the same pass counts already.
+   */
+  String overLimit(JobRow job) {
+    int ownerLimit = fairness.maxRunningPerOwner();
+    if (ownerLimit > 0) {
+      int running = jobs.countActiveOfOwner(job.ownerOrSubmitter());
+      if (running >= ownerLimit) {
+        return job.ownerOrSubmitter() + " has " + running + " jobs running, the most one owner may have at once ("
+            + ownerLimit + ")";
+      }
+    }
+    int projectLimit = fairness.projectLimit(job.project());
+    if (projectLimit > 0) {
+      int running = jobs.countActiveOfProject(job.project());
+      if (running >= projectLimit) {
+        return "project " + job.project() + " has " + running + " jobs running, the most it may have at once ("
+            + projectLimit + ")";
+      }
+    }
+    return null;
   }
 
   /** The worker didn't start the job: the try doesn't count, and no {@code excluded} worker is asked again. */
