@@ -60,4 +60,19 @@ class EstimatorTest {
     assertThat(PipelineKey.of("trans", "file", null, "/a/load.ktr", " "))
         .isEqualTo(PipelineKey.of("trans", "file", null, "/a/load.ktr", null));
   }
+
+  @Test
+  void aMeasuredProcessorFigureWeighsFullyEvenOnABusyWorker() {
+    // CWDI-368: estimated figures from a busy worker weigh 1/4; the measured ones are the runs' own and weigh 1.
+    List<PastRun> runs = List.of(
+        new PastRun("FINISHED", 10L, 100L, 10L, 4.0),
+        new PastRun("FINISHED", 10L, 100L, 10L, 4.0),
+        new PastRun("FINISHED", 10L, 900L, 10L, 4.0, true, 5L),
+        new PastRun("FINISHED", 10L, 900L, 10L, 4.0, true, 5L));
+    Expected e = Estimator.expect(runs);
+    assertThat(e.cpuMs()).isEqualTo(900L);
+    assertThat(e.cpuBasis()).isEqualTo("mixed");
+    assertThat(e.heapBytes()).isEqualTo(10L);
+    assertThat(e.allocatedBytes()).isNull();
+  }
 }

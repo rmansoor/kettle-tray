@@ -1,5 +1,6 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.api.Dtos.RunUsage;
 import io.github.rmansoor.tray.events.RunEventBuffer;
 import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
@@ -42,6 +43,12 @@ public class JobTracker {
 
   public void onRun(String workerId, String trayJobId, String carteId, String carteName, RunState state,
       String error, Instant startedAt, Instant endedAt, Instant now) {
+    onRun(workerId, trayJobId, carteId, carteName, state, error, startedAt, endedAt, now, null);
+  }
+
+  /** As above, with what the run used when the worker measured it (CWDI-368). */
+  public void onRun(String workerId, String trayJobId, String carteId, String carteName, RunState state,
+      String error, Instant startedAt, Instant endedAt, Instant now, RunUsage usage) {
     if (trayJobId == null) {
       return;
     }
@@ -61,7 +68,7 @@ public class JobTracker {
         Instant ended = endedAt != null ? endedAt : now;
         if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, why)) {
           jobs.recordAttempt(trayJobId, to.name(), true, ended, why);
-          history.ended(trayJobId, to.name()); // what the next run of this pipeline can expect (CWDI-333)
+          history.ended(trayJobId, to.name(), usage); // what the next run of this pipeline can expect (CWDI-333)
           if (to == JobState.FINISHED) {
             rest.succeeded(workerId); // a run that ends well ends the worker's failure count (CWDI-335)
           }

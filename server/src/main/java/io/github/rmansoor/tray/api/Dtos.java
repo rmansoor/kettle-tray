@@ -67,7 +67,26 @@ public final class Dtos {
       String error,
       Instant startedAt,
       Instant endedAt,
-      String trayJobId) {}
+      String trayJobId,
+      RunUsage usage) {
+
+    public RunDelta(String carteId, String kind, String name, String status, String error, Instant startedAt,
+        Instant endedAt, String trayJobId) {
+      this(carteId, kind, name, status, error, startedAt, endedAt, trayJobId, null);
+    }
+  }
+
+  /**
+   * What an ended run used, measured by the worker from the run's own threads (CWDI-368): processor time, and the memory
+   * those threads allocated (not the memory the run held at once, which a shared JVM can't tell per run).
+   */
+  public record RunUsage(Long cpuMs, Long allocatedBytes) {
+
+    /** Not checked when the heartbeat is: a worker must not lose its lease over a figure. Null when unusable. */
+    public RunUsage plausible() {
+      return cpuMs == null || allocatedBytes == null || cpuMs < 0 || allocatedBytes < 0 ? null : this;
+    }
+  }
 
   /** PUT /workers/{id}/heartbeat. */
   /** One step of a worker's metric series (CWDI-176). Load fields are absent when the OS gave no load average. */
@@ -245,8 +264,10 @@ public final class Dtos {
 
   /**
    * What Tray expects of a job, from its pipeline's last runs (CWDI-333). Time is measured: the median and the 90th
-   * percentile of the runs that finished. Memory and processor time are estimates ({@code basis} "estimate") from the
-   * worker's figures while the runs ran, shared among the runs it held; null until {@code usageBasedOnRuns} reaches 3.
+   * percentile of the runs that finished. Memory is an estimate ({@code basis} "estimate") from the worker's figures
+   * while the runs ran, shared among the runs it held; null until {@code usageBasedOnRuns} reaches 3. Processor time
+   * comes from the worker when it reports each run's own (CWDI-368), else it is estimated the same way;
+   * {@code cpuBasis} says which. {@code allocatedBytes} is only ever measured.
    */
   public record Expected(
       long durationMs,
@@ -255,7 +276,11 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) Long heapBytes,
       @JsonInclude(JsonInclude.Include.NON_NULL) Long cpuMs,
       int usageBasedOnRuns,
-      String basis) {}
+      String basis,
+      int cpuBasedOnRuns,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String cpuBasis,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long allocatedBytes,
+      int allocatedBasedOnRuns) {}
 
   /** POST /jobs. Parameter and variable names are checked in JobService (pattern, count, value length). */
   public record JobSubmission(

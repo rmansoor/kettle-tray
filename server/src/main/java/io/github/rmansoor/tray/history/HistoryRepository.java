@@ -95,11 +95,17 @@ public class HistoryRepository {
 
   public void insertRun(String pipelineKey, String jobId, String workerId, String outcome, Instant endedAt,
       Long durationMs, Long cpuMs, Long heapBytes, Double concurrency) {
+    insertRun(pipelineKey, jobId, workerId, outcome, endedAt, durationMs, cpuMs, heapBytes, concurrency, false, null);
+  }
+
+  public void insertRun(String pipelineKey, String jobId, String workerId, String outcome, Instant endedAt,
+      Long durationMs, Long cpuMs, Long heapBytes, Double concurrency, boolean cpuMeasured, Long allocatedBytes) {
     jdbc.sql("""
             INSERT INTO tray_pipeline_run (pipeline_key, job_id, worker_id, outcome, ended_at, duration_ms, cpu_ms,
-              heap_bytes, concurrency)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""")
-        .params(pipelineKey, jobId, workerId, outcome, ts(endedAt), durationMs, cpuMs, heapBytes, concurrency)
+              heap_bytes, concurrency, cpu_measured, allocated_bytes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+        .params(pipelineKey, jobId, workerId, outcome, ts(endedAt), durationMs, cpuMs, heapBytes, concurrency,
+            cpuMeasured, allocatedBytes)
         .update();
   }
 
@@ -145,12 +151,14 @@ public class HistoryRepository {
       return out;
     }
     String marks = String.join(",", keys.stream().map(k -> "?").toList());
-    jdbc.sql("SELECT pipeline_key, outcome, duration_ms, cpu_ms, heap_bytes, concurrency FROM tray_pipeline_run"
+    jdbc.sql("SELECT pipeline_key, outcome, duration_ms, cpu_ms, heap_bytes, concurrency, cpu_measured,"
+            + " allocated_bytes FROM tray_pipeline_run"
             + " WHERE pipeline_key IN (" + marks + ") ORDER BY id DESC")
         .params(new ArrayList<>(keys))
         .query((RowCallbackHandler) rs -> out.computeIfAbsent(rs.getString("pipeline_key"), k -> new ArrayList<>())
             .add(new PastRun(rs.getString("outcome"), longOrNull(rs, "duration_ms"), longOrNull(rs, "cpu_ms"),
-                longOrNull(rs, "heap_bytes"), doubleOrNull(rs, "concurrency"))));
+                longOrNull(rs, "heap_bytes"), doubleOrNull(rs, "concurrency"), rs.getBoolean("cpu_measured"),
+                longOrNull(rs, "allocated_bytes"))));
     return out;
   }
 

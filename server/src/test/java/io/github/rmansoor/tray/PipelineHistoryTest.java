@@ -6,6 +6,7 @@ import io.github.rmansoor.tray.api.Dtos.Expected;
 import io.github.rmansoor.tray.api.Dtos.JobSource;
 import io.github.rmansoor.tray.api.Dtos.JobSubmission;
 import io.github.rmansoor.tray.api.Dtos.Metrics;
+import io.github.rmansoor.tray.api.Dtos.RunUsage;
 import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.jobs.JobService;
 import java.time.Duration;
@@ -32,6 +33,11 @@ class PipelineHistoryTest extends ApiTestSupport {
 
   /** One run on w1: dispatched, sampled by heartbeats with these heap figures, then ended. */
   private void run(String jobId, String outcome, long seconds, long cpuStep, long... heapMiB) {
+    run(jobId, outcome, null, seconds, cpuStep, heapMiB);
+  }
+
+  /** The same, with what the worker measured for the run (CWDI-368). */
+  private void run(String jobId, String outcome, RunUsage measured, long seconds, long cpuStep, long... heapMiB) {
     Instant start = clock.instant();
     jdbc.sql("UPDATE tray_job SET state = 'RUNNING', worker_id = 'w1', dispatched_at = ?, started_at = ? WHERE job_id = ?")
         .params(start.atOffset(ZoneOffset.UTC), start.atOffset(ZoneOffset.UTC), jobId)
@@ -45,7 +51,7 @@ class PipelineHistoryTest extends ApiTestSupport {
     jdbc.sql("UPDATE tray_job SET state = ?, ended_at = ? WHERE job_id = ?")
         .params(outcome, clock.instant().atOffset(ZoneOffset.UTC), jobId)
         .update();
-    history.ended(jobId, outcome);
+    history.ended(jobId, outcome, measured);
   }
 
   private Expected expected(String jobId) {
@@ -69,9 +75,50 @@ class PipelineHistoryTest extends ApiTestSupport {
     assertThat(e.heapBytes()).isEqualTo(300 * MiB);
     assertThat(e.cpuMs()).isEqualTo(500);
     assertThat(e.basis()).isEqualTo("estimate");
+    assertThat(e.cpuBasis()).isEqualTo("estimate");
+    assertThat(e.allocatedBytes()).isNull();
     assertThat(expected(submit("/etl/other.ktr", null))).isNull();
     // the usage rows are gone once the runs ended
     assertThat(jdbc.sql("SELECT COUNT(*) FROM tray_job_usage").query(Integer.class).single()).isZero();
+  }
+
+  @Test
+  void whenTheWorkerMeasuresARunTrayUsesItsFiguresInsteadOfTheEstimate() {
+    // CWDI-368: the worker's heartbeats would make the processor estimate 500 ms; the runs' own figures say otherwise.
+    run(submit("/etl/load.ktr", null), "FINISHED", new RunUsage(1_200L, 80 * MiB), 60, 500, 100, 400);
+    run(submit("/etl/load.ktr", null), "FINISHED", new RunUsage(1_400L, 90 * MiB), 60, 500, 100, 400);
+    run(submit("/etl/load.ktr", null), "FINISHED", new RunUsage(1_300L, 70 * MiB), 60, 500, 100, 400);
+    Expected e = expected(submit("/etl/load.ktr", null));
+    assertThat(e.cpuMs()).isEqualTo(1_300);
+    assertThat(e.cpuBasis()).isEqualTo("measured");
+    assertThat(e.cpuBasedOnRuns()).isEqualTo(3);
+    assertThat(e.allocatedBytes()).isEqualTo(80 * MiB);
+    assertThat(e.allocatedBasedOnRuns()).isEqualTo(3);
+    assertThat(e.heapBytes()).isEqualTo(300 * MiB); // memory held stays an estimate
+    assertThat(e.basis()).isEqualTo("estimate");
+  }
+
+  @Test
+  void aShortRunWithoutHeartbeatSamplesStillGetsItsMeasuredProcessorTime() {
+    for (long cpu : new long[] {40, 50, 60}) {
+      run(submit("/etl/quick.ktr", null), "FINISHED", new RunUsage(cpu, MiB), 1, 0, 100); // one sample: no estimate
+    }
+    Expected e = expected(submit("/etl/quick.ktr", null));
+    assertThat(e.cpuMs()).isEqualTo(50);
+    assertThat(e.cpuBasis()).isEqualTo("measured");
+    assertThat(e.heapBytes()).isNull();
+    assertThat(e.usageBasedOnRuns()).isZero();
+  }
+
+  @Test
+  void runsFromWorkersThatMeasureAndThatDontMakeAMixedBasis() {
+    run(submit("/etl/load.ktr", null), "FINISHED", 60, 500, 100, 400);
+    run(submit("/etl/load.ktr", null), "FINISHED", new RunUsage(700L, MiB), 60, 500, 100, 400);
+    run(submit("/etl/load.ktr", null), "FINISHED", 60, 500, 100, 400);
+    Expected e = expected(submit("/etl/load.ktr", null));
+    assertThat(e.cpuBasis()).isEqualTo("mixed");
+    assertThat(e.allocatedBytes()).isNull(); // only one run measured it
+    assertThat(e.allocatedBasedOnRuns()).isEqualTo(1);
   }
 
   @Test
