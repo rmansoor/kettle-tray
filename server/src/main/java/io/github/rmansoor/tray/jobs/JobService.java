@@ -119,7 +119,8 @@ public class JobService {
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
         null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred),
-        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null, 0, server);
+        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null, 0, server,
+        Boolean.TRUE.equals(s.preview()));
     JobRow first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
     if (first == null) {
       try {
@@ -150,8 +151,8 @@ public class JobService {
     JobSource source = s.source();
     if (!ServerRuns.SOURCE.equals(source.type())) {
       if (s.runId() != null || source.kettle() != null || s.needsAllSteps() != null || s.requestedBy() != null
-          || s.origin() != null) {
-        throw invalid("runId, source.kettle, needsAllSteps, requestedBy and origin are only for a server source");
+          || s.origin() != null || s.preview() != null) {
+        throw invalid("runId, source.kettle, needsAllSteps, requestedBy, origin and preview are only for a server source");
       }
       return null;
     }
@@ -176,7 +177,7 @@ public class JobService {
   private boolean sameRun(JobRow a, JobRow b) {
     return a.kind().equals(b.kind()) && a.name().equals(b.name()) && a.sourcePath().equals(b.sourcePath())
         && a.server().equals(b.server()) && a.priority() == b.priority() && a.maxAttempts() == b.maxAttempts()
-        && Objects.equals(a.timeoutSeconds(), b.timeoutSeconds())
+        && Objects.equals(a.timeoutSeconds(), b.timeoutSeconds()) && a.preview() == b.preview()
         && readMap(a.requiredLabelsJson()).equals(readMap(b.requiredLabelsJson()));
   }
 
@@ -380,7 +381,7 @@ public class JobService {
         readMap(j.preferredLabelsJson()), j.ownerOrSubmitter(), j.project(),
         j.state() == JobState.QUEUED ? j.waitingCode() : null, sp == null ? null : sp.runId(),
         sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin(),
-        assignment);
+        assignment, j.preview() ? Boolean.TRUE : null);
   }
 
   Map<String, String> readMap(String text) {

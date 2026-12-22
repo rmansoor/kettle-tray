@@ -39,8 +39,21 @@ public class PlacementService {
   private final ServerRuns serverRuns;
   private final WorkerRest rest;
 
+  /** Why a worker's last free slots don't take a job that isn't a preview (CWDI-329); {@code Dispatcher.why} reads it as busy. */
+  public static final String KEPT_FOR_PREVIEWS = "no free slot (%d kept for previews)";
+
+  private final int previewSlots;
+
+  @org.springframework.beans.factory.annotation.Autowired
   public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json,
-      ValueTransport transport, ServerRuns serverRuns, WorkerRest rest) {
+      ValueTransport transport, ServerRuns serverRuns, WorkerRest rest,
+      io.github.rmansoor.tray.config.TrayProperties props) {
+    this(workers, jobs, policy, json, transport, serverRuns, rest, props == null ? 1 : props.dispatch().previewSlots());
+  }
+
+  PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json,
+      ValueTransport transport, ServerRuns serverRuns, WorkerRest rest, int previewSlots) {
+    this.previewSlots = previewSlots;
     this.serverRuns = serverRuns;
     this.transport = transport;
     this.rest = rest;
@@ -59,14 +72,46 @@ public class PlacementService {
   @Transactional(readOnly = true)
   public PlacementDecision place(JobRow job, Set<String> excluded, Map<String, String> paused, Long expectedHeapBytes) {
     Map<String, String> cannot = new HashMap<>(paused);
+    Set<String> forServerRuns = new java.util.HashSet<>();
     for (WorkerRow w : workers.findAll()) {
       String why = problem(job, w);
       if (why != null) {
         cannot.put(w.workerId(), why);
       }
+      if (w.can(ServerRunApprovals.SERVER_RUNS_ONLY)) {
+        forServerRuns.add(w.workerId());
+      }
     }
-    return place(labels(job.requiredLabelsJson()), labels(job.preferredLabelsJson()), excluded, expectedHeapBytes,
-        cannot);
+    List<WorkerLoad> loads = loads();
+    if (!job.preview() && !forServerRuns.isEmpty()) {
+      keptForPreviews(loads.stream().filter(l -> forServerRuns.contains(l.workerId())).toList(),
+          jobs.findActiveDispatches()).forEach(cannot::putIfAbsent);
+    }
+    PlacementDecision d = policy.place(labels(job.requiredLabelsJson()), labels(job.preferredLabelsJson()), loads,
+        excluded, expectedHeapBytes, cannot);
+    log.debug("placement of {} -> {}", job.jobId(), d.reason());
+    return d;
+  }
+
+  /**
+   * Workers whose free slots are all kept for previews (CWDI-329), with the reason: {@code tray.dispatch.preview-slots}
+   * of each worker, less the previews it runs now, and never its last slot for other jobs. Only workers for runs of
+   * the Pentaho Server are given: previews come only from there, so other workers keep every slot for their jobs.
+   */
+  Map<String, String> keptForPreviews(List<WorkerLoad> loads, List<ActiveDispatch> active) {
+    Map<String, String> out = new HashMap<>();
+    if (previewSlots <= 0) {
+      return out;
+    }
+    Map<String, Long> previews = active.stream().filter(ActiveDispatch::preview)
+        .collect(java.util.stream.Collectors.groupingBy(ActiveDispatch::workerId, java.util.stream.Collectors.counting()));
+    for (WorkerLoad w : loads) {
+      int kept = (int) Math.max(0, Math.min(previewSlots, w.slots() - 1) - previews.getOrDefault(w.workerId(), 0L));
+      if (kept > 0 && w.freeSlots() > 0 && w.freeSlots() <= kept) {
+        out.put(w.workerId(), KEPT_FOR_PREVIEWS.formatted(kept));
+      }
+    }
+    return out;
   }
 
   public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded) {

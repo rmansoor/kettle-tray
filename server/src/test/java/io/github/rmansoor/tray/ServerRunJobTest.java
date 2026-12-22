@@ -137,10 +137,23 @@ class ServerRunJobTest extends ApiTestSupport {
         run(runId, ",\"priority\":7"), run(runId, ",\"maxAttempts\":2"), run(runId, ",\"timeoutSeconds\":60"),
         run(runId, ",\"requiredLabels\":{\"a\":\"b\"}"), run(runId, "").replace("suzy\",\"origin", "pat\",\"origin"),
         run(runId, "").replace("DESIGNER", "SCHEDULE"), run(runId, "").replace("load.ktr", "other.ktr"),
-        run(runId, "").replace("11.1", "10.1"), run(runId, "").replace("\"needsAllSteps\":false,", "")}) {
+        run(runId, "").replace("11.1", "10.1"), run(runId, "").replace("\"needsAllSteps\":false,", ""),
+        run(runId, ",\"preview\":true")}) {
       submit(PIPELINES, other).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("run_id_used"));
     }
     assertThat(jdbc.sql("SELECT COUNT(*) FROM tray_job").query(Integer.class).single()).isEqualTo(1);
+  }
+
+  @Test
+  void aPreviewIsMarkedAndOnlyAServerSourceMayAskForOne() throws Exception {
+    String id = queued(",\"preview\":true");
+    String shown = body(adminGet("/api/v1/jobs/{id}", id).andExpect(status().isOk()));
+    ContractValidator.assertMatches("Job", shown);
+    assertThat(JSON.readTree(shown).get("preview").asBoolean()).isTrue();
+    assertThat(job(queued("")).has("preview")).as("absent for every other job").isFalse();
+    submit(PIPELINES, """
+        {"kind":"trans","source":{"type":"file","path":"/etl/load.ktr"},"preview":true}""")
+        .andExpect(status().isBadRequest());
   }
 
   @Test

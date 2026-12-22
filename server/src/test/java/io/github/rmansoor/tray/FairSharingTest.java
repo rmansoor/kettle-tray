@@ -106,6 +106,33 @@ class FairSharingTest extends ApiTestSupport {
     assertThat(jobs.get(fin).project()).isEqualTo("finance");
   }
 
+  /** A preview of the Pentaho Server's designer (CWDI-329); set here directly, as only a server source may ask for it. */
+  private void preview(String jobId) {
+    jdbc.sql("UPDATE tray_job SET preview = TRUE WHERE job_id = ?").param(jobId).update();
+  }
+
+  @Test
+  void previewsGoFirstWhateverTheirPriorityOrOwner() {
+    submit("bob-urgent", "bob", null, 9);
+    submit("alice-1", "alice", null, null);
+    preview(submit("alice-preview", "alice", null, null));
+    assertThat(queueOrder()).containsExactly("alice-preview", "bob-urgent", "alice-1");
+  }
+
+  @Test
+  void fairSharingDoesntHoldBackAPreview() {
+    running(submit("alice-a", "alice", null, null));
+    running(submit("alice-b", "alice", null, null));
+    String load = submit("alice-load", "alice", null, null);
+    String look = submit("alice-look", "alice", null, null);
+    preview(look);
+    dispatcher.dispatchOnce();
+    assertThat(jobs.get(load).waitingCode()).isEqualTo("held_fair_share");
+    assertThat(jobs.get(look).waitingCode()).as("no worker here, but not held back").isEqualTo("no_worker");
+    assertThat(jobs.get(look).preview()).isTrue();
+    assertThat(jobs.get(load).preview()).isNull();
+  }
+
   @Test
   void onlyACallerWithTheRightMayNameWhomAJobIsFor() {
     // "etl-tool" holds a named submit token without submit-on-behalf: what it names is ignored.

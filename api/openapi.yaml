@@ -2178,6 +2178,12 @@ components:
         needsAllSteps: { type: boolean, default: true, description: 'For a `server` source: the run needs a worker that allows every step.' }
         requestedBy: { $ref: '#/components/schemas/RequestedBy' }
         origin: { $ref: '#/components/schemas/RunOrigin' }
+        preview:
+          type: boolean
+          description: |
+            Only for a `server` source (CWDI-329): a preview of the designer, short and watched. Previews are
+            dispatched first, aren't held back by fair sharing, and may use the slots each worker for server runs keeps
+            for them (`tray.dispatch.preview-slots`, 1 by default); other runs leave those slots free.
 
     JobLog:
       type: object
@@ -2313,6 +2319,7 @@ components:
         requestedBy: { $ref: '#/components/schemas/RequestedBy' }
         origin: { $ref: '#/components/schemas/RunOrigin' }
         assignment: { $ref: '#/components/schemas/Assignment' }
+        preview: { type: boolean, description: 'A preview (CWDI-329); absent for every other job.' }
 
     WaitingCode:
       type: string
