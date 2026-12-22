@@ -1402,7 +1402,7 @@ components:
       properties:
         until: { type: string, format: date-time }
         failures: { type: integer, minimum: 1, description: Failures in a row that started this rest. }
-        lastFailure: { type: [string, 'null'], description: The last of them, in Tray's words. }
+        lastFailure: { type: [string, 'null'], description: "The last of them, in Tray's words." }
 
     WorkerEvent:
       type: object
