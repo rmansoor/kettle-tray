@@ -54,9 +54,13 @@ public class JobService {
   private final io.github.rmansoor.tray.events.RunEventBuffer eventBuffer;
   private final PipelineHistory history;
 
+  private final FairnessProperties fairness;
+
   public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
       WorkerRepository workers, CarteClient carte, TransactionTemplate tx,
-      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer, PipelineHistory history) {
+      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer, PipelineHistory history,
+      FairnessProperties fairness) {
+    this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
     this.history = history;
     this.placement = placement;
     this.workers = workers;
@@ -84,12 +88,20 @@ public class JobService {
       throw invalid("source.repository is required for a repository source");
     }
     String name = s.name() == null || s.name().isBlank() ? defaultName(s.source().path()) : s.name().trim();
+    // CWDI-334: only a caller with the submit-on-behalf right may say whom a job is for; anyone else's job is theirs.
+    boolean named = trimmed(s.owner()) != null || trimmed(s.project()) != null;
+    boolean onBehalf = named && fairness.mayActFor(submittedBy);
+    if (named && !onBehalf) {
+      audit.info("{} named owner '{}' and project '{}' without the right to submit on behalf of others; ignored, "
+          + "the job counts as {}'s", submittedBy, cutForLog(s.owner()), cutForLog(s.project()), submittedBy);
+    }
     JobRow row = new JobRow(
         UUID.randomUUID().toString(), 0, JobState.QUEUED, s.kind(), name, s.source().type(), s.source().path(),
         blankToNull(s.source().repository()), json.writeValueAsString(parameters), json.writeValueAsString(variables),
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
-        null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred));
+        null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred),
+        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null);
     repo.insert(row);
     history.assign(row.jobId(), row.kind(), row.sourceType(), row.sourceRepository(), row.sourcePath(),
         blankToNull(s.source().id()));
@@ -239,7 +251,7 @@ public class JobService {
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
         j.placement(), j.error(), j.errorCode(), j.pipelineKey() == null ? null : expected.get(j.pipelineKey()),
         w == null ? null : new ExpectedWait(w.lowMs(), w.highMs(), w.unknownAhead(), "estimate"),
-        readMap(j.preferredLabelsJson()));
+        readMap(j.preferredLabelsJson()), j.ownerOrSubmitter(), j.project());
   }
 
   Map<String, String> readMap(String text) {
@@ -287,6 +299,18 @@ public class JobService {
       throw unknownJob(jobId); // UUID.fromString accepts short forms like 1-1-1-1-1
     }
     return canonical;
+  }
+
+  private static String cutForLog(String s) {
+    if (s == null) {
+      return "";
+    }
+    String t = s.replaceAll("[\\r\\n\\t]", " ").trim();
+    return t.length() <= 128 ? t : t.substring(0, 127) + "…";
+  }
+
+  private static String trimmed(String s) {
+    return s == null || s.isBlank() ? null : s.trim();
   }
 
   private static String blankToNull(String s) {

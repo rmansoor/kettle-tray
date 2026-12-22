@@ -48,32 +48,59 @@ public class JobRepository {
       String errorCode,
       String sourceId,
       String pipelineKey,
-      String preferredLabelsJson) {}
+      String preferredLabelsJson,
+      String owner,
+      String project) {
+
+    /** Whom the job counts for (CWDI-334): its owner, else its submitter. */
+    public String ownerOrSubmitter() {
+      return owner != null ? owner : submittedBy;
+    }
+  }
 
   private static final String COLUMNS = """
       job_id, queue_seq, state, kind, name, source_type, source_path, source_repository, parameters, variables,
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
       carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key,
-      preferred_labels""";
+      preferred_labels, owner_name, project_name""";
 
-  /** Dispatch order: higher priority first, then the order of submission. */
+  /** Dispatch order without fair sharing: higher priority first, then the order of submission. */
   static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
 
-  private final JdbcClient jdbc;
+  /**
+   * Dispatch order with fair sharing (CWDI-334): higher priority first; within it, owners take turns. A job's turn is
+   * the number of its owner's jobs running now plus those of its owner queued ahead of it at the same priority, so an
+   * owner with 500 queued jobs doesn't hold up one with a single job, and an owner already running many waits.
+   */
+  static final String FAIR_QUEUE = """
+      SELECT %s FROM (
+        SELECT q.*, ROW_NUMBER() OVER (PARTITION BY q.priority, COALESCE(q.owner_name, q.submitted_by)
+          ORDER BY q.queue_seq) - 1 + COALESCE(a.active, 0) AS fair_turn
+        FROM tray_job q
+        LEFT JOIN (SELECT COALESCE(owner_name, submitted_by) AS who, COUNT(*) AS active FROM tray_job
+                   WHERE state IN ('DISPATCHED', 'RUNNING') GROUP BY COALESCE(owner_name, submitted_by)) a
+          ON a.who = COALESCE(q.owner_name, q.submitted_by)
+        WHERE q.state = 'QUEUED') f
+      ORDER BY priority DESC, fair_turn ASC, queue_seq ASC LIMIT ?""";
 
-  public JobRepository(JdbcClient jdbc) {
+  private final JdbcClient jdbc;
+  private final FairnessProperties fairness;
+
+  public JobRepository(JdbcClient jdbc, FairnessProperties fairness) {
     this.jdbc = jdbc;
+    this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
   }
 
   public void insert(JobRow j) {
     jdbc.sql("""
             INSERT INTO tray_job (job_id, state, kind, name, source_type, source_path, source_repository, parameters,
               variables, required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at,
-              submitted_by, preferred_labels)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+              submitted_by, preferred_labels, owner_name, project_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
         .params(j.jobId(), j.state().name(), j.kind(), j.name(), j.sourceType(), j.sourcePath(), j.sourceRepository(),
             j.parametersJson(), j.variablesJson(), j.requiredLabelsJson(), j.priority(), j.timeoutSeconds(),
-            j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy(), j.preferredLabelsJson())
+            j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy(), j.preferredLabelsJson(), j.owner(),
+            j.project())
         .update();
   }
 
@@ -89,11 +116,26 @@ public class JobRepository {
   }
 
   /** Queued jobs in dispatch order. */
+  /** Queued jobs in dispatch order: fair between owners unless tray.fairness.fair-order is off (CWDI-334). */
   public List<JobRow> findQueued(int limit) {
-    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'QUEUED' ORDER BY " + QUEUE_ORDER + " LIMIT ?")
-        .param(limit)
-        .query(JobRepository::map)
-        .list();
+    String sql = fairness.fairOrder()
+        ? FAIR_QUEUE.formatted(COLUMNS)
+        : "SELECT " + COLUMNS + " FROM tray_job WHERE state = 'QUEUED' ORDER BY " + QUEUE_ORDER + " LIMIT ?";
+    return jdbc.sql(sql).param(limit).query(JobRepository::map).list();
+  }
+
+  /** Jobs of this owner (or, without one, submitter) that are dispatched or running (CWDI-334). */
+  public int countActiveOfOwner(String ownerOrSubmitter) {
+    return jdbc.sql("""
+            SELECT COUNT(*) FROM tray_job WHERE state IN ('DISPATCHED', 'RUNNING')
+              AND COALESCE(owner_name, submitted_by) = ?""")
+        .param(ownerOrSubmitter).query(Integer.class).single();
+  }
+
+  /** Jobs of this project that are dispatched or running (CWDI-334). */
+  public int countActiveOfProject(String project) {
+    return jdbc.sql("SELECT COUNT(*) FROM tray_job WHERE state IN ('DISPATCHED', 'RUNNING') AND project_name = ?")
+        .param(project).query(Integer.class).single();
   }
 
   /**
@@ -101,6 +143,19 @@ public class JobRepository {
    * submission first.
    */
   public List<JobRow> list(Collection<JobState> states, int limit) {
+    if (fairness.fairOrder() && (states.isEmpty() || states.contains(JobState.QUEUED))) {
+      // Queued jobs in the order they will go (CWDI-334), then the others as below.
+      List<JobRow> out = new java.util.ArrayList<>(findQueued(limit));
+      List<JobState> others = (states.isEmpty() ? List.of(JobState.values()) : List.copyOf(states)).stream()
+          .filter(s -> s != JobState.QUEUED).toList();
+      if (out.size() < limit && !others.isEmpty()) {
+        out.addAll(jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state IN ("
+                + String.join(",", others.stream().map(s -> "'" + s.name() + "'").toList())
+                + ") ORDER BY queue_seq DESC LIMIT ?")
+            .param(limit - out.size()).query(JobRepository::map).list());
+      }
+      return out;
+    }
     String where = states.isEmpty() ? "" : " WHERE state IN (" + String.join(",", states.stream().map(s -> "'" + s.name() + "'").toList()) + ")";
     return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job" + where + " " + """
              ORDER BY CASE WHEN state = 'QUEUED' THEN 0 ELSE 1 END,
@@ -334,7 +389,8 @@ public class JobRepository {
         rs.getInt("attempts"), instant(rs, "submitted_at"), rs.getString("submitted_by"), rs.getString("worker_id"),
         rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"), instant(rs, "ended_at"),
         rs.getString("placement"), rs.getString("error"), rs.getString("error_code"), rs.getString("source_id"),
-        rs.getString("pipeline_key"), rs.getString("preferred_labels"));
+        rs.getString("pipeline_key"), rs.getString("preferred_labels"), rs.getString("owner_name"),
+        rs.getString("project_name"));
   }
 
   private static String code(LostReason why) {

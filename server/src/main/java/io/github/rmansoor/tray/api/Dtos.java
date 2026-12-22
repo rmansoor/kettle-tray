@@ -293,7 +293,17 @@ public final class Dtos {
       @Min(0) @Max(9) Integer priority,
       @Min(1) @Max(604_800) Integer timeoutSeconds,
       @Min(1) @Max(5) Integer maxAttempts,
-      Map<String, String> preferredLabels) {
+      Map<String, String> preferredLabels,
+      @Size(max = 128) String owner,
+      @Size(max = 255) String project) {
+
+    /** Without owner and project (CWDI-334). */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts, Map<String, String> preferredLabels) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
+          preferredLabels, null, null);
+    }
 
     /** Without preferred labels (CWDI-335). */
     public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
@@ -329,7 +339,9 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode,
       @JsonInclude(JsonInclude.Include.NON_NULL) Expected expected,
       @JsonInclude(JsonInclude.Include.NON_NULL) ExpectedWait expectedWait,
-      @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> preferredLabels) {}
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> preferredLabels,
+      String owner,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String project) {}
 
   /**
    * How long a queued job will probably wait for a worker (CWDI-336): a range, never a promise. {@code maxMs} is null

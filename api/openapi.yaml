@@ -950,6 +950,11 @@ paths:
       description: |
         Tray queues the run and dispatches it to the least-used eligible worker (CWDI-188). The answer
         never echoes parameter or variable values, only their names: they can hold credentials.
+
+        Queue order (CWDI-334): higher priority first. Within one priority, owners take turns: next is the job
+        whose owner has the fewest jobs running plus queued ahead of it, then the oldest. A job held back by a
+        per-owner or per-project limit stays queued and says why in `placement`. The probable wait (`expectedWait`)
+        doesn't yet count those limits.
       security:
         - submitToken: []
         - adminToken: []
@@ -1763,6 +1768,22 @@ components:
           description: |
             Labels the job would like its worker to have, for instance the zone its data is in (CWDI-335). Never
             required: among the workers that may run it, those with more of them win before load and memory room.
+        owner:
+          type: string
+          maxLength: 128
+          description: |
+            The person the job is for (CWDI-334); without it the job counts as the submitter's. Fair sharing works
+            per owner: within one priority, owners take turns in the queue, and `tray.fairness.max-running-per-owner`
+            limits how many of one owner's jobs run at once. Only callers with the submit-on-behalf right
+            (`tray.fairness.submit-on-behalf`, by default the admin token the Pentaho Server holds) may set it, and
+            `project`; from anyone else both are ignored, and the job is the caller's. Tray logs that.
+        project:
+          type: string
+          maxLength: 255
+          description: |
+            The project the job belongs to (CWDI-334). `tray.fairness.max-running-per-project`, or a project's own
+            `tray.fairness.projects.<name>`, limits how many of its jobs run at once. Jobs without a project have no
+            project limit.
 
     PlacementPreview:
       type: object
@@ -1832,7 +1853,7 @@ components:
         endedAt: { type: [string, 'null'], format: date-time }
         placement:
           type: [string, 'null']
-          description: 'Why Tray chose this worker (CWDI-188); while queued, `waiting: ...` and why no worker can take it.'
+          description: 'Why Tray chose this worker (CWDI-188); while queued, `waiting: ...` and why it can''t go yet: no worker can take it, or a fair-sharing limit holds it back (CWDI-334).'
         error:
           type: [string, 'null']
           description: |
@@ -1844,6 +1865,8 @@ components:
         preferredLabels:
           $ref: '#/components/schemas/Labels'
           description: The job's preferred labels (CWDI-335); absent when it has none.
+        owner: { type: string, description: 'Whom the job counts for in fair sharing (CWDI-334): its owner, else its submitter.' }
+        project: { type: string, description: The job's project (CWDI-334); absent when it has none. }
 
     ExpectedWait:
       type: object
