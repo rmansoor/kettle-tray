@@ -290,6 +290,8 @@ class DispatchTest extends ApiTestSupport {
 
   @Test
   void anUnreachableWorkerIsSkipped() throws Exception {
+    // The stub first: started after the port is closed, it could be given that same port (seen on CI).
+    StubCarte up = worker("up", 2);
     int closed;
     try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       closed = s.getLocalPort();
@@ -297,7 +299,6 @@ class DispatchTest extends ApiTestSupport {
     register(registration("gone", "gone", "http://127.0.0.1:" + closed, "{}")).andExpect(status().isOk());
     seqs.put("gone", 0L);
     beatRuns("gone", 0, "");
-    StubCarte up = worker("up", 2);
     String id = submit(null);
     dispatcher.dispatchOnce();
     assertThat(job(id).get("error").asText()).startsWith("gone: the worker can't be reached");
