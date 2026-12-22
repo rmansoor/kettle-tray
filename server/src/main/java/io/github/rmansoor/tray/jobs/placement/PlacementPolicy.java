@@ -13,4 +13,13 @@ public interface PlacementPolicy {
    * @param excluded workers this job must not go to (for instance, ones that already refused it)
    */
   PlacementDecision place(Map<String, String> requiredLabels, Collection<WorkerLoad> workers, Set<String> excluded);
+
+  /**
+   * @param expectedHeapBytes the memory the job is expected to need, from its pipeline's past runs (CWDI-333); null
+   *     when unknown. A policy may prefer workers with room for it, but must not refuse a job over it.
+   */
+  default PlacementDecision place(Map<String, String> requiredLabels, Collection<WorkerLoad> workers,
+      Set<String> excluded, Long expectedHeapBytes) {
+    return place(requiredLabels, workers, excluded);
+  }
 }

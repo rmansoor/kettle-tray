@@ -153,4 +153,46 @@ class LeastUsedPlacementTest {
     org.assertj.core.api.Assertions.assertThatThrownBy(() -> new TrayProperties.Placement(0, 0, 0))
         .hasMessageContaining("above 0");
   }
+
+  // ---- CWDI-333: the memory a job is expected to need
+
+  @Test
+  void aWorkerWithRoomForTheExpectedMemoryIsPreferred() {
+    WorkerLoad idleButFull = w("idle", 0, 0.1, 7); // best score, 1 GiB left
+    WorkerLoad roomy = w("roomy", 2, 0.5, 2);      // 6 GiB left
+    PlacementDecision d = policy.place(Map.of(), List.of(idleButFull, roomy), Set.of(), 3 * GiB);
+    assertThat(d.workerId()).isEqualTo("roomy");
+    assertThat(d.reason()).contains("room for the expected about 3072 MB of memory (estimate)", "which idle lacks");
+  }
+
+  @Test
+  void withoutRoomAnywhereTheScoreDecidesAndTheJobIsStillPlaced() {
+    PlacementDecision d = policy.place(Map.of(), List.of(w("a", 0, 0.1, 7), w("b", 2, 0.5, 7)), Set.of(), 3 * GiB);
+    assertThat(d.workerId()).isEqualTo("a");
+    assertThat(d.reason()).contains("no worker has room for the expected", "placed by load");
+  }
+
+  @Test
+  void memoryReservedForJobsJustSentCounts() {
+    WorkerLoad a = new WorkerLoad("a", WorkerState.ONLINE, Map.of(), 4, 0, 1, 8, 0.1, 2 * GiB, 8 * GiB, null, 5 * GiB);
+    WorkerLoad b = w("b", 2, 0.5, 4);
+    assertThat(a.heapRoomBytes()).isEqualTo(GiB);
+    assertThat(policy.place(Map.of(), List.of(a, b), Set.of(), 2 * GiB).workerId()).isEqualTo("b");
+  }
+
+  @Test
+  void withoutAnExpectationPlacementIsAsBefore() {
+    WorkerLoad[] ws = {w("idle", 0, 0.1, 7), w("roomy", 2, 0.5, 2)};
+    PlacementDecision before = place(ws);
+    PlacementDecision now = policy.place(Map.of(), List.of(ws), Set.of(), null);
+    assertThat(now.workerId()).isEqualTo(before.workerId()).isEqualTo("idle");
+    assertThat(now.reason()).isEqualTo(before.reason());
+  }
+
+  @Test
+  void aWorkerThatCantReportItsHeapIsNotHeldBack() {
+    var fresh = new WorkerLoad("fresh", WorkerState.ONLINE, Map.of(), 4, 0, 0, 8, null, null, null, null);
+    assertThat(policy.place(Map.of(), List.of(fresh, w("full", 0, 0.9, 7)), Set.of(), 3 * GiB).workerId())
+        .isEqualTo("fresh");
+  }
 }

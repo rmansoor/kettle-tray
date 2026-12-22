@@ -39,7 +39,13 @@ public class PlacementService {
 
   @Transactional(readOnly = true)
   public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded) {
-    PlacementDecision d = policy.place(requiredLabels, loads(), excluded);
+    return place(requiredLabels, excluded, null);
+  }
+
+  /** @param expectedHeapBytes what the job is expected to need (CWDI-333), null when unknown */
+  @Transactional(readOnly = true)
+  public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded, Long expectedHeapBytes) {
+    PlacementDecision d = policy.place(requiredLabels, loads(), excluded, expectedHeapBytes);
     log.debug("placement {} -> {}", requiredLabels, d.reason());
     return d;
   }
@@ -58,15 +64,17 @@ public class PlacementService {
     // A job the worker hasn't reported yet isn't in any heartbeat's slotsInUse, even one that arrived after it was
     // sent: the worker may have taken its figures before the job came (CWDI-341). Once reported, it is in them; the
     // worker counts a run it is still starting as busy. A reported job sent after the last heartbeat counts too.
-    int inFlight = (int) active.stream()
+    List<ActiveDispatch> unseen = active.stream()
         .filter(a -> a.workerId().equals(w.workerId()))
         .filter(a -> !a.reported() || seenAt == null || a.dispatchedAt() == null || a.dispatchedAt().isAfter(seenAt))
-        .count();
+        .toList();
+    int inFlight = unseen.size();
+    long reserved = unseen.stream().mapToLong(a -> a.expectedHeapBytes() == null ? 0 : a.expectedHeapBytes()).sum();
     Metrics m = snap == null ? null : snap.metrics();
     return new WorkerLoad(
         w.workerId(), w.state(), labels(w.labelsJson()), w.slots(), m == null ? 0 : m.slotsInUse(), inFlight,
         w.cpuCores(), m == null ? null : m.loadAverage(), m == null ? null : m.heapUsedBytes(),
-        m == null ? w.maxHeap() : m.heapMaxBytes(), lastDispatchAt);
+        m == null ? w.maxHeap() : m.heapMaxBytes(), lastDispatchAt, reserved);
   }
 
   private Map<String, String> labels(String text) {

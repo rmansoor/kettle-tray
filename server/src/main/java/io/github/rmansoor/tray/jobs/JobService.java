@@ -1,6 +1,8 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.api.Dtos.Expected;
 import io.github.rmansoor.tray.api.Dtos.Job;
+import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.api.Dtos.JobAttempt;
 import io.github.rmansoor.tray.api.Dtos.JobSource;
 import io.github.rmansoor.tray.api.Dtos.JobSubmission;
@@ -49,10 +51,12 @@ public class JobService {
   private final CarteClient carte;
   private final TransactionTemplate tx;
   private final io.github.rmansoor.tray.events.RunEventBuffer eventBuffer;
+  private final PipelineHistory history;
 
   public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
       WorkerRepository workers, CarteClient carte, TransactionTemplate tx,
-      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer) {
+      io.github.rmansoor.tray.events.RunEventBuffer eventBuffer, PipelineHistory history) {
+    this.history = history;
     this.placement = placement;
     this.workers = workers;
     this.carte = carte;
@@ -80,15 +84,18 @@ public class JobService {
         blankToNull(s.source().repository()), json.writeValueAsString(parameters), json.writeValueAsString(variables),
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
-        null, null, null);
+        null, null, null, null, null);
     repo.insert(row);
+    history.assign(row.jobId(), row.kind(), row.sourceType(), row.sourceRepository(), row.sourcePath(),
+        blankToNull(s.source().id()));
     audit.info("job {} queued: {} {} '{}' by {}", row.jobId(), row.kind(), row.sourcePath(), row.name(), submittedBy);
     return toJob(repo.find(row.jobId()).orElseThrow());
   }
 
   @Transactional(readOnly = true)
   public Job get(String jobId) {
-    return toJob(repo.find(checkId(jobId)).orElseThrow(() -> unknownJob(jobId)));
+    JobRow j = repo.find(checkId(jobId)).orElseThrow(() -> unknownJob(jobId));
+    return toJob(j, expected(List.of(j)));
   }
 
   @Transactional(readOnly = true)
@@ -96,7 +103,9 @@ public class JobService {
     if (limit < 1 || limit > 500) {
       throw invalid("limit must be 1-500");
     }
-    return repo.list(states == null ? List.of() : states, limit).stream().map(this::toJob).toList();
+    List<JobRow> rows = repo.list(states == null ? List.of() : states, limit);
+    Map<String, Expected> expected = expected(rows);
+    return rows.stream().map(j -> toJob(j, expected)).toList();
   }
 
   /**
@@ -159,7 +168,8 @@ public class JobService {
     if (j.state() != JobState.QUEUED) {
       throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; only a QUEUED job has a placement to preview.");
     }
-    PlacementDecision d = placement.place(readMap(j.requiredLabelsJson()), Set.of());
+    Expected e = expected(List.of(j)).get(j.pipelineKey());
+    PlacementDecision d = placement.place(readMap(j.requiredLabelsJson()), Set.of(), e == null ? null : e.heapBytes());
     return new PlacementPreview(jobId, d.workerId(), d.reason(), d.candidates());
   }
 
@@ -169,12 +179,22 @@ public class JobService {
   }
 
   Job toJob(JobRow j) {
+    return toJob(j, expected(List.of(j)));
+  }
+
+  /** What each job's pipeline is expected to take, from its past runs (CWDI-333). */
+  private Map<String, Expected> expected(List<JobRow> rows) {
+    return history.expected(rows.stream().map(JobRow::pipelineKey).filter(k -> k != null).toList());
+  }
+
+  Job toJob(JobRow j, Map<String, Expected> expected) {
     return new Job(
-        j.jobId(), j.state(), j.kind(), j.name(), new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository()),
+        j.jobId(), j.state(), j.kind(), j.name(),
+        new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository(), j.sourceId()),
         List.copyOf(readMap(j.parametersJson()).keySet()), List.copyOf(readMap(j.variablesJson()).keySet()),
         readMap(j.requiredLabelsJson()), j.priority(), j.timeoutSeconds(), j.maxAttempts(), j.attempts(),
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
-        j.placement(), j.error(), j.errorCode());
+        j.placement(), j.error(), j.errorCode(), j.pipelineKey() == null ? null : expected.get(j.pipelineKey()));
   }
 
   Map<String, String> readMap(String text) {

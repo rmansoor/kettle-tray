@@ -221,10 +221,34 @@ public final class Dtos {
 
   /** Where a job's .ktr / .kjb comes from: a file or URL the worker can read, or a PDI repository path. */
   @JsonInclude(JsonInclude.Include.NON_NULL)
+  /**
+   * @param id the repository's stable id for the file, when it has one (CWDI-333): Tray keys the pipeline's run history
+   *     by it, so a rename or a move keeps the history. Tray doesn't send it to the worker.
+   */
   public record JobSource(
       @NotBlank @Pattern(regexp = "file|repository") String type,
       @NotBlank @Size(max = 1024) String path,
-      @Size(max = 255) String repository) {}
+      @Size(max = 255) String repository,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String id) {
+
+    public JobSource(String type, String path, String repository) {
+      this(type, path, repository, null);
+    }
+  }
+
+  /**
+   * What Tray expects of a job, from its pipeline's last runs (CWDI-333). Time is measured: the median and the 90th
+   * percentile of the runs that finished. Memory and processor time are estimates ({@code basis} "estimate") from the
+   * worker's figures while the runs ran, shared among the runs it held; null until {@code usageBasedOnRuns} reaches 3.
+   */
+  public record Expected(
+      long durationMs,
+      long p90DurationMs,
+      int basedOnRuns,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long heapBytes,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long cpuMs,
+      int usageBasedOnRuns,
+      String basis) {}
 
   /** POST /jobs. Parameter and variable names are checked in JobService (pattern, count, value length). */
   public record JobSubmission(
@@ -261,7 +285,8 @@ public final class Dtos {
       Instant endedAt,
       String placement,
       String error,
-      @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Expected expected) {}
 
   public record JobList(List<Job> jobs) {}
 

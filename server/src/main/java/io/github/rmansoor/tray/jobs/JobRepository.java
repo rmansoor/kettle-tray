@@ -45,12 +45,14 @@ public class JobRepository {
       Instant endedAt,
       String placement,
       String error,
-      String errorCode) {}
+      String errorCode,
+      String sourceId,
+      String pipelineKey) {}
 
   private static final String COLUMNS = """
       job_id, queue_seq, state, kind, name, source_type, source_path, source_repository, parameters, variables,
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
-      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code""";
+      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key""";
 
   /** Dispatch order: higher priority first, then the order of submission. */
   static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
@@ -125,11 +127,17 @@ public class JobRepository {
 
   /** Takes a queued job for a worker; false if it is no longer queued (cancelled, or taken by another Tray). */
   public boolean claim(String jobId, String workerId, Instant at, String placement) {
+    return claim(jobId, workerId, at, placement, null);
+  }
+
+  /** @param expectedHeapBytes the memory the job is expected to need (CWDI-333), null when unknown */
+  public boolean claim(String jobId, String workerId, Instant at, String placement, Long expectedHeapBytes) {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = NULL, dispatched_at = ?,
-              started_at = NULL, ended_at = NULL, attempts = attempts + 1, placement = ?, error = NULL, error_code = NULL
+              started_at = NULL, ended_at = NULL, attempts = attempts + 1, placement = ?, error = NULL, error_code = NULL,
+              expected_heap_bytes = ?
             WHERE job_id = ? AND state = 'QUEUED'""")
-        .params(workerId, ts(at), placement, jobId)
+        .params(workerId, ts(at), placement, expectedHeapBytes, jobId)
         .update() == 1;
   }
 
@@ -283,14 +291,23 @@ public class JobRepository {
   }
 
   /** A job Tray handed to a worker that hasn't ended yet; {@code reported} once the worker has reported its run. */
-  public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported) {}
+  public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported, Long expectedHeapBytes) {
+
+    public ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported) {
+      this(workerId, dispatchedAt, reported, null);
+    }
+  }
 
   public List<ActiveDispatch> findActiveDispatches() {
     return jdbc.sql("""
-            SELECT worker_id, dispatched_at, state FROM tray_job
+            SELECT worker_id, dispatched_at, state, expected_heap_bytes FROM tray_job
             WHERE state IN ('DISPATCHED', 'RUNNING') AND worker_id IS NOT NULL""")
-        .query((rs, i) -> new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at"),
-            !"DISPATCHED".equals(rs.getString("state"))))
+        .query((rs, i) -> {
+          long heap = rs.getLong("expected_heap_bytes");
+          Long expected = rs.wasNull() ? null : heap;
+          return new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at"),
+              !"DISPATCHED".equals(rs.getString("state")), expected);
+        })
         .list();
   }
 
@@ -314,7 +331,8 @@ public class JobRepository {
         rs.getString("required_labels"), rs.getInt("priority"), timeoutSeconds, rs.getInt("max_attempts"),
         rs.getInt("attempts"), instant(rs, "submitted_at"), rs.getString("submitted_by"), rs.getString("worker_id"),
         rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"), instant(rs, "ended_at"),
-        rs.getString("placement"), rs.getString("error"), rs.getString("error_code"));
+        rs.getString("placement"), rs.getString("error"), rs.getString("error_code"), rs.getString("source_id"),
+        rs.getString("pipeline_key"));
   }
 
   private static String code(LostReason why) {

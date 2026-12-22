@@ -1,5 +1,7 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.api.Dtos.Expected;
+import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.jobs.CarteClient.Outcome;
 import io.github.rmansoor.tray.jobs.CarteClient.Refused;
 import io.github.rmansoor.tray.jobs.CarteClient.Rejected;
@@ -48,9 +50,11 @@ public class Dispatcher {
   private final RegistryService registry;
   private final Clock clock;
   private final JsonMapper json;
+  private final PipelineHistory history;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
-      RegistryService registry, Clock clock, JsonMapper json) {
+      RegistryService registry, Clock clock, JsonMapper json, PipelineHistory history) {
+    this.history = history;
     this.registry = registry;
     this.jobs = jobs;
     this.workers = workers;
@@ -78,7 +82,9 @@ public class Dispatcher {
   /** True when a worker started the job (or may have: see {@link Unknown}). */
   boolean dispatch(JobRow job) {
     Set<String> excluded = excluded(job.jobId());
-    PlacementDecision d = placement.place(map(job.requiredLabelsJson()), excluded);
+    Expected expected = job.pipelineKey() == null ? null : history.expected(List.of(job.pipelineKey())).get(job.pipelineKey());
+    Long expectedHeap = expected == null ? null : expected.heapBytes();
+    PlacementDecision d = placement.place(map(job.requiredLabelsJson()), excluded, expectedHeap);
     if (!d.placed()) {
       if (!excluded.isEmpty() && onlyRefusalsLeft(d)) {
         String last = job.error() == null ? "" : " Last: " + job.error();
@@ -96,7 +102,7 @@ public class Dispatcher {
       return false; // deregistered between placement and now; the next pass places it again
     }
     Instant now = clock.instant();
-    if (!jobs.claim(job.jobId(), worker.workerId(), now, d.reason())) {
+    if (!jobs.claim(job.jobId(), worker.workerId(), now, d.reason(), expectedHeap)) {
       return false; // cancelled meanwhile, or another Tray took it
     }
     audit.info("job {} dispatched to {} ({})", job.jobId(), worker.workerId(), d.reason());

@@ -23,6 +23,10 @@ import org.springframework.stereotype.Component;
  * (idle), a weighted mean of the share of slots free, 1 - load per core and the share of heap free; a part the
  * worker can't report is left out of its mean. Highest score wins; on a tie, the worker that has waited longest
  * since its last dispatch, then the lowest id, so the choice is stable.
+ *
+ * <p>With the memory a job is expected to need (CWDI-333, an estimate from its pipeline's past runs), eligible workers
+ * with room for it come first: heap not used and not reserved for jobs just sent to them. When none has room, the
+ * score alone decides; a job is never refused over an estimate.
  */
 @Component
 public class LeastUsedPlacement implements PlacementPolicy {
@@ -46,6 +50,12 @@ public class LeastUsedPlacement implements PlacementPolicy {
   @Override
   public PlacementDecision place(
       Map<String, String> requiredLabels, Collection<WorkerLoad> workers, Set<String> excluded) {
+    return place(requiredLabels, workers, excluded, null);
+  }
+
+  @Override
+  public PlacementDecision place(Map<String, String> requiredLabels, Collection<WorkerLoad> workers,
+      Set<String> excluded, Long expectedHeapBytes) {
     record Scored(WorkerLoad w, double score) {}
     List<Scored> eligible = new ArrayList<>();
     List<Candidate> refused = new ArrayList<>();
@@ -72,8 +82,31 @@ public class LeastUsedPlacement implements PlacementPolicy {
       return new PlacementDecision(null, cap(noWorkerReason(workers, refused)), candidates);
     }
     WorkerLoad best = eligible.get(0).w();
-    String reason = best.workerId() + ": " + describe(best) + "; best of " + eligible.size() + " eligible";
+    String memory = "";
+    if (expectedHeapBytes != null && expectedHeapBytes > 0) {
+      String need = mb(expectedHeapBytes) + " (estimate)";
+      WorkerLoad roomy = eligible.stream().map(Scored::w).filter(w -> hasRoom(w, expectedHeapBytes)).findFirst()
+          .orElse(null);
+      if (roomy == null) {
+        memory = "; no worker has room for the expected " + need + ", so placed by load";
+      } else {
+        memory = roomy == best ? "; room for the expected " + need
+            : "; room for the expected " + need + ", which " + best.workerId() + " lacks";
+        best = roomy;
+      }
+    }
+    String reason = best.workerId() + ": " + describe(best) + "; best of " + eligible.size() + " eligible" + memory;
     return new PlacementDecision(best.workerId(), cap(reason), candidates);
+  }
+
+  /** A worker that can't report its heap counts as having room: there is nothing to hold against it. */
+  static boolean hasRoom(WorkerLoad w, long expectedHeapBytes) {
+    Long room = w.heapRoomBytes();
+    return room == null || room >= expectedHeapBytes;
+  }
+
+  static String mb(long bytes) {
+    return "about " + Math.max(1, Math.round(bytes / (1024.0 * 1024.0))) + " MB of memory";
   }
 
   /** Null when the worker can take the job. */

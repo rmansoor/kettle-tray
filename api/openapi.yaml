@@ -1672,6 +1672,13 @@ components:
           description: '`file`: a .ktr/.kjb path or URL the worker can read. `repository`: a path in the PDI repository.'
         path: { type: string, minLength: 1, maxLength: 1024, examples: [/etl/load_dw.kjb, /public/etl/load_dw] }
         repository: { type: string, maxLength: 255, description: 'Repository name, for `repository` sources.' }
+        id:
+          type: string
+          maxLength: 255
+          description: |
+            The repository's stable id for the file, when it has one (CWDI-333). Tray keys the pipeline's run history
+            by it, so renaming or moving the file keeps what Tray learned; without it, history follows kind, source
+            type, repository and path. Not sent to the worker.
 
     NamedValues:
       type: object
@@ -1776,6 +1783,25 @@ components:
             Why the job failed, or, while it is queued again, why the last worker didn't start it (that worker is
             then skipped for this job). A refusal doesn't count as an attempt.
         errorCode: { $ref: '#/components/schemas/ErrorCode' }
+        expected: { $ref: '#/components/schemas/Expected' }
+
+    Expected:
+      type: object
+      description: |
+        What Tray expects of the job, from the last 20 runs of its pipeline (CWDI-333). Absent until 3 runs of the
+        pipeline have finished. Time is measured by Tray. Memory and processor time are estimates: a heartbeat reports
+        the whole worker, so each run's figure is the worker's rise during the run divided by the runs it held, and runs
+        that had the worker to themselves weigh more. Placement prefers workers with room for `heapBytes`, and never
+        refuses a job over it.
+      required: [durationMs, p90DurationMs, basedOnRuns, usageBasedOnRuns, basis]
+      properties:
+        durationMs: { type: integer, minimum: 0, description: Median time of the runs that finished. }
+        p90DurationMs: { type: integer, minimum: 0, description: 90th percentile of the same runs. }
+        basedOnRuns: { type: integer, minimum: 3, description: Finished runs the times come from. }
+        heapBytes: { type: integer, minimum: 0, description: Estimated memory the run takes; absent with fewer than 3 measured runs. }
+        cpuMs: { type: integer, minimum: 0, description: Estimated processor time; absent with fewer than 3 measured runs. }
+        usageBasedOnRuns: { type: integer, minimum: 0, description: Finished runs with memory and processor samples. }
+        basis: { type: string, enum: [estimate], description: Says that memory and processor figures are estimates. }
 
     Error:
       type: object
