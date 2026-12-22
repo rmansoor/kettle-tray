@@ -76,6 +76,10 @@ public class JobService {
     if (labels.size() > MAX_NAMED_VALUES) {
       throw invalid("requiredLabels has more than " + MAX_NAMED_VALUES + " entries");
     }
+    Map<String, String> preferred = s.preferredLabels() == null ? Map.of() : new TreeMap<>(s.preferredLabels());
+    if (preferred.size() > MAX_NAMED_VALUES) {
+      throw invalid("preferredLabels has more than " + MAX_NAMED_VALUES + " entries");
+    }
     if ("repository".equals(s.source().type()) && (s.source().repository() == null || s.source().repository().isBlank())) {
       throw invalid("source.repository is required for a repository source");
     }
@@ -85,7 +89,7 @@ public class JobService {
         blankToNull(s.source().repository()), json.writeValueAsString(parameters), json.writeValueAsString(variables),
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
-        null, null, null, null, null);
+        null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred));
     repo.insert(row);
     history.assign(row.jobId(), row.kind(), row.sourceType(), row.sourceRepository(), row.sourcePath(),
         blankToNull(s.source().id()));
@@ -172,7 +176,8 @@ public class JobService {
       throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; only a QUEUED job has a placement to preview.");
     }
     Expected e = expected(List.of(j)).get(j.pipelineKey());
-    PlacementDecision d = placement.place(readMap(j.requiredLabelsJson()), Set.of(), e == null ? null : e.heapBytes());
+    PlacementDecision d = placement.place(readMap(j.requiredLabelsJson()), readMap(j.preferredLabelsJson()), Set.of(),
+        e == null ? null : e.heapBytes());
     return new PlacementPreview(jobId, d.workerId(), d.reason(), d.candidates());
   }
 
@@ -233,7 +238,8 @@ public class JobService {
         readMap(j.requiredLabelsJson()), j.priority(), j.timeoutSeconds(), j.maxAttempts(), j.attempts(),
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
         j.placement(), j.error(), j.errorCode(), j.pipelineKey() == null ? null : expected.get(j.pipelineKey()),
-        w == null ? null : new ExpectedWait(w.lowMs(), w.highMs(), w.unknownAhead(), "estimate"));
+        w == null ? null : new ExpectedWait(w.lowMs(), w.highMs(), w.unknownAhead(), "estimate"),
+        readMap(j.preferredLabelsJson()));
   }
 
   Map<String, String> readMap(String text) {

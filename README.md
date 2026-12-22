@@ -91,6 +91,8 @@ Outside dev, Tray won't start without both tokens:
 | `tray.runs.log-allow-http` | `TRAY_RUNS_LOG_ALLOW_HTTP` | false: Tray fetches run logs only from `https://` workers. `true` allows `http://`, where logs travel unencrypted, with a warning at start-up; the worker must allow it too (`log_allow_http`) |
 | `tray.runs.log-timeout` | `TRAY_RUNS_LOG_TIMEOUT` | 4s: the most time a worker may take over one log request, up to its last byte. Keep it below `tray.timeoutMs` (5000) in Pentaho Server's `tray.properties`, or its proxy gives up before Tray can say why |
 | `tray.placement.slots-weight`, `load-weight`, `heap-weight` | `TRAY_PLACEMENT_SLOTSWEIGHT`, ... | 1, 0.5, 0.25 |
+| `tray.placement.rest-after` | `TRAY_PLACEMENT_RESTAFTER` | 3: failures in a row, caused by the worker, after which it rests (CWDI-335) |
+| `tray.placement.rest-min`, `rest-max` | `TRAY_PLACEMENT_RESTMIN`, `TRAY_PLACEMENT_RESTMAX` | 5m, 1h: the first rest, and the longest; each rest in a row is twice as long |
 
 ### Jobs (CWDI-186)
 
@@ -132,6 +134,20 @@ now, or when the run it holds is expected to end; the queued jobs, in dispatch o
 frees on a worker whose labels they match. So it is the work ahead divided over the free slots, not a plain sum. The
 low end uses each pipeline's usual time, the high end its "usually at most" time; a run or job ahead without history
 leaves the high end open (`maxMs` null, `unknownAhead` counts them). Only the first 500 queued jobs are forecast.
+
+A worker that keeps failing rests for a while (CWDI-335). Only failures the worker causes count: a run lost because
+it restarted, went away or never reported the run, and a dispatch it couldn't be reached for or answered with a server
+error. A run that fails with a step error is the pipeline's fault and doesn't count, and runs lost together in one
+incident (the same cause within 30 seconds) count once. After `tray.placement.rest-after` (3) such failures in a row,
+the worker gets no new runs for `rest-min` (5 minutes), twice as long for each rest in a row, up to `rest-max`
+(1 hour); a run that finishes well starts the count over. While it rests, placement passes it over whenever another
+`ONLINE` worker has the job's labels, even a busy one, and uses it only when it is the only one; the reason says so.
+The queue forecast follows the same rule. `GET /api/v1/workers/{id}` shows `resting` (until when, how many failures,
+the last one), and an admin ends a rest at once with `POST /api/v1/workers/{id}/clear-rest`.
+
+A job may also name `preferredLabels`, for instance the zone its data is in. They are never required: among the
+workers that may run the job, those with more of them win before load and memory room, and the reason names the
+matches. The forecast uses `requiredLabels` only.
 
 Every `tray.dispatch.interval` (2 s), and at once after a heartbeat that frees a slot (CWDI-341), Tray sends queued
 jobs to their workers with `POST /kettle/trayRun`, which the

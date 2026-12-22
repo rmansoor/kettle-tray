@@ -5,6 +5,7 @@ import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.jobs.JobRepository;
 import io.github.rmansoor.tray.jobs.JobRepository.ActiveDispatch;
 import io.github.rmansoor.tray.registry.WorkerRepository;
+import io.github.rmansoor.tray.registry.WorkerRest;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Instant;
 import java.util.List;
@@ -29,8 +30,11 @@ public class PlacementService {
   private final JobRepository jobs;
   private final PlacementPolicy policy;
   private final JsonMapper json;
+  private final WorkerRest rest;
 
-  public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json) {
+  public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json,
+      WorkerRest rest) {
+    this.rest = rest;
     this.workers = workers;
     this.jobs = jobs;
     this.policy = policy;
@@ -45,17 +49,30 @@ public class PlacementService {
   /** @param expectedHeapBytes what the job is expected to need (CWDI-333), null when unknown */
   @Transactional(readOnly = true)
   public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded, Long expectedHeapBytes) {
-    PlacementDecision d = policy.place(requiredLabels, loads(), excluded, expectedHeapBytes);
+    return place(requiredLabels, Map.of(), excluded, expectedHeapBytes);
+  }
+
+  /** @param preferredLabels labels the job would like its worker to have (CWDI-335) */
+  @Transactional(readOnly = true)
+  public PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
+      Set<String> excluded, Long expectedHeapBytes) {
+    PlacementDecision d = policy.place(requiredLabels, preferredLabels, loads(), excluded, expectedHeapBytes);
     log.debug("placement {} -> {}", requiredLabels, d.reason());
     return d;
   }
 
-  /** Every worker's load, with jobs dispatched since its last heartbeat counted as busy slots. */
+  /**
+   * Every worker's load, with jobs dispatched since its last heartbeat counted as busy slots, and whether it rests
+   * after failed runs (CWDI-335).
+   */
   @Transactional(readOnly = true)
   public List<WorkerLoad> loads() {
     List<ActiveDispatch> active = jobs.findActiveDispatches();
     Map<String, Instant> lastDispatch = jobs.findLastDispatchByWorker();
-    return workers.findAll().stream().map(w -> load(w, active, lastDispatch.get(w.workerId()))).toList();
+    Map<String, Instant> resting = rest.restingNow();
+    return workers.findAll().stream()
+        .map(w -> load(w, active, lastDispatch.get(w.workerId())).resting(resting.get(w.workerId())))
+        .toList();
   }
 
   private WorkerLoad load(WorkerRow w, List<ActiveDispatch> active, Instant lastDispatchAt) {

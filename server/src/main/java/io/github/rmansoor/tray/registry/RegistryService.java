@@ -9,6 +9,7 @@ import io.github.rmansoor.tray.api.Dtos.Slots;
 import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerEvent;
+import io.github.rmansoor.tray.api.Dtos.WorkerRestInfo;
 import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.config.TrayProperties;
@@ -66,10 +67,13 @@ public class RegistryService {
   /** A heartbeat said that slots became free (CWDI-341): the next jobs need not wait for the next dispatch pass. */
   public record SlotsFreed(String workerId) {}
 
+  private final WorkerRest rest;
+
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
-      ApplicationEventPublisher events, io.github.rmansoor.tray.history.PipelineHistory history) {
+      ApplicationEventPublisher events, io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest) {
+    this.rest = rest;
     this.history = history;
     this.events = events;
     this.login = login;
@@ -293,6 +297,17 @@ public class RegistryService {
         w.capabilities()));
     repo.insertEvent(workerId, now, w.state(), WorkerState.DEREGISTERED, "deregistered", "worker");
     audit.info("deregister worker={} actor=worker", workerId);
+  }
+
+  /**
+   * Admin: end a worker's rest after failed runs, and its failure count (CWDI-335), so it gets runs again now. Allowed
+   * in any state but unknown; a worker that isn't resting is answered as it is.
+   */
+  @Transactional
+  public Worker clearRest(String workerId, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    rest.clear(workerId, actor);
+    return toWorker(w);
   }
 
   /**
@@ -539,7 +554,9 @@ public class RegistryService {
         w.state().isLive() ? readSnapshot(w.snapshotJson()) : null,
         // Legacy workers never get jobs, whatever the settings.
         w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w),
-        shuttingDown(w) ? true : null);
+        shuttingDown(w) ? true : null,
+        w.state().isLive() ? rest.rest(w.workerId())
+            .map(r -> new WorkerRestInfo(r.until(), r.failures(), r.lastFailure())).orElse(null) : null);
   }
 
   /** The worker drained itself and hasn't registered again; an ONLINE worker never has, so it costs no lookup. */

@@ -47,12 +47,14 @@ public class JobRepository {
       String error,
       String errorCode,
       String sourceId,
-      String pipelineKey) {}
+      String pipelineKey,
+      String preferredLabelsJson) {}
 
   private static final String COLUMNS = """
       job_id, queue_seq, state, kind, name, source_type, source_path, source_repository, parameters, variables,
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
-      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key""";
+      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key,
+      preferred_labels""";
 
   /** Dispatch order: higher priority first, then the order of submission. */
   static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
@@ -67,11 +69,11 @@ public class JobRepository {
     jdbc.sql("""
             INSERT INTO tray_job (job_id, state, kind, name, source_type, source_path, source_repository, parameters,
               variables, required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at,
-              submitted_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+              submitted_by, preferred_labels)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
         .params(j.jobId(), j.state().name(), j.kind(), j.name(), j.sourceType(), j.sourcePath(), j.sourceRepository(),
             j.parametersJson(), j.variablesJson(), j.requiredLabelsJson(), j.priority(), j.timeoutSeconds(),
-            j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy())
+            j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy(), j.preferredLabelsJson())
         .update();
   }
 
@@ -332,7 +334,7 @@ public class JobRepository {
         rs.getInt("attempts"), instant(rs, "submitted_at"), rs.getString("submitted_by"), rs.getString("worker_id"),
         rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"), instant(rs, "ended_at"),
         rs.getString("placement"), rs.getString("error"), rs.getString("error_code"), rs.getString("source_id"),
-        rs.getString("pipeline_key"));
+        rs.getString("pipeline_key"), rs.getString("preferred_labels"));
   }
 
   private static String code(LostReason why) {

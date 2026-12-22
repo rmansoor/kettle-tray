@@ -12,6 +12,7 @@ import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.jobs.placement.PlacementService;
 import io.github.rmansoor.tray.registry.RegistryService;
 import io.github.rmansoor.tray.registry.WorkerRepository;
+import io.github.rmansoor.tray.registry.WorkerRest;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Clock;
 import java.time.Instant;
@@ -51,9 +52,11 @@ public class Dispatcher {
   private final Clock clock;
   private final JsonMapper json;
   private final PipelineHistory history;
+  private final WorkerRest rest;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
-      RegistryService registry, Clock clock, JsonMapper json, PipelineHistory history) {
+      RegistryService registry, Clock clock, JsonMapper json, PipelineHistory history, WorkerRest rest) {
+    this.rest = rest;
     this.history = history;
     this.registry = registry;
     this.jobs = jobs;
@@ -84,7 +87,8 @@ public class Dispatcher {
     Set<String> excluded = excluded(job.jobId());
     Expected expected = job.pipelineKey() == null ? null : history.expected(List.of(job.pipelineKey())).get(job.pipelineKey());
     Long expectedHeap = expected == null ? null : expected.heapBytes();
-    PlacementDecision d = placement.place(map(job.requiredLabelsJson()), excluded, expectedHeap);
+    PlacementDecision d = placement.place(map(job.requiredLabelsJson()), map(job.preferredLabelsJson()), excluded,
+        expectedHeap);
     if (!d.placed()) {
       if (!excluded.isEmpty() && onlyRefusalsLeft(d)) {
         String last = job.error() == null ? "" : " Last: " + job.error();
@@ -130,6 +134,9 @@ public class Dispatcher {
         yield false;
       }
       case Refused r -> {
+        if (r.workerFault()) {
+          rest.failed(worker.workerId(), "dispatch", r.message());
+        }
         Set<String> more = new LinkedHashSet<>(excluded);
         more.add(worker.workerId());
         backInTheQueue(job, worker.workerId(), more, r.message());

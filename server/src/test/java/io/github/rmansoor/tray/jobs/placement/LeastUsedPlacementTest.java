@@ -195,4 +195,77 @@ class LeastUsedPlacementTest {
     assertThat(policy.place(Map.of(), List.of(fresh, w("full", 0, 0.9, 7)), Set.of(), 3 * GiB).workerId())
         .isEqualTo("fresh");
   }
+
+  // --- CWDI-335: resting workers and preferred labels ---
+
+  private static final Instant REST_END = Instant.parse("2026-12-08T10:42:00Z");
+
+  @Test
+  void aRestingWorkerIsPassedOverWhileAnotherCanTakeTheJob() {
+    var flaky = w("flaky", 0, 0.1, 1).resting(REST_END);
+    var steady = w("steady", 3, 0.9, 7);
+    PlacementDecision d = place(flaky, steady);
+    assertThat(d.workerId()).isEqualTo("steady");
+    assertThat(d.candidates()).filteredOn(c -> c.workerId().equals("flaky")).singleElement()
+        .extracting(Candidate::excludedBecause).asString().startsWith("resting until 2026-12-08T10:42:00Z");
+  }
+
+  @Test
+  void aRestingWorkerIsPassedOverEvenWhenTheOtherIsBusy() {
+    // the job waits for the steady worker's slot rather than going to the one that keeps failing
+    var flaky = w("flaky", 0, 0.1, 1).resting(REST_END);
+    var full = w("steady", 4, 0.9, 7);
+    PlacementDecision d = place(flaky, full);
+    assertThat(d.placed()).isFalse();
+    assertThat(d.reason()).contains("flaky resting until").contains("steady no free slot");
+  }
+
+  @Test
+  void theOnlyWorkerThatCouldTakeTheJobIsUsedThoughItRests() {
+    var flaky = with(w("flaky", 0, 0.1, 1), WorkerState.ONLINE, Map.of("zone", "a"), 0, null).resting(REST_END);
+    var other = with(w("other", 0, 0.1, 1), WorkerState.ONLINE, Map.of("zone", "b"), 0, null);
+    var draining = with(w("draining", 0, 0.1, 1), WorkerState.DRAINING, Map.of("zone", "a"), 0, null);
+    PlacementDecision d = policy.place(Map.of("zone", "a"), List.of(flaky, other, draining), Set.of());
+    assertThat(d.workerId()).isEqualTo("flaky");
+    assertThat(d.reason()).endsWith("; resting until 2026-12-08T10:42:00Z after failed runs, but no other worker can "
+        + "take it");
+  }
+
+  @Test
+  void aWorkerThatAlreadyRefusedTheJobDoesntKeepARestingOneOut() {
+    var flaky = w("flaky", 0, 0.1, 1).resting(REST_END);
+    var refused = w("refused", 0, 0.1, 1);
+    assertThat(policy.place(Map.of(), List.of(flaky, refused), Set.of("refused")).workerId()).isEqualTo("flaky");
+  }
+
+  @Test
+  void morePreferredLabelsWinBeforeTheScore() {
+    var near = with(w("near", 3, 0.8, 6), WorkerState.ONLINE, Map.of("zone", "eu-1", "disk", "ssd"), 0, null);
+    var half = with(w("half", 1, 0.3, 2), WorkerState.ONLINE, Map.of("zone", "eu-1"), 0, null);
+    var idle = with(w("idle", 0, 0.0, 1), WorkerState.ONLINE, Map.of("zone", "us-1"), 0, null);
+    PlacementDecision d = policy.place(Map.of(), Map.of("zone", "eu-1", "disk", "ssd"), List.of(idle, half, near),
+        Set.of(), null);
+    assertThat(d.workerId()).isEqualTo("near");
+    assertThat(d.reason()).contains("; has 2 of 2 preferred labels (disk=ssd, zone=eu-1)");
+    // candidates still list the score order within each count, best first
+    assertThat(d.candidates()).extracting(Candidate::workerId).containsExactly("near", "half", "idle");
+  }
+
+  @Test
+  void preferredLabelsNeverKeepAJobFromAWorker() {
+    var only = with(w("only", 2, 0.5, 4), WorkerState.ONLINE, Map.of("zone", "us-1"), 0, null);
+    PlacementDecision d = policy.place(Map.of(), Map.of("zone", "eu-1"), List.of(only), Set.of(), null);
+    assertThat(d.workerId()).isEqualTo("only");
+    assertThat(d.reason()).contains("; has 0 of 1 preferred labels");
+  }
+
+  @Test
+  void amongEquallyPreferredWorkersMemoryRoomAndScoreDecide() {
+    var tight = with(w("tight", 0, 0.1, 7), WorkerState.ONLINE, Map.of("zone", "eu-1"), 0, null);
+    var roomy = with(w("roomy", 2, 0.5, 1), WorkerState.ONLINE, Map.of("zone", "eu-1"), 0, null);
+    var far = with(w("far", 0, 0.0, 0), WorkerState.ONLINE, Map.of("zone", "us-1"), 0, null);
+    PlacementDecision d = policy.place(Map.of(), Map.of("zone", "eu-1"), List.of(tight, roomy, far), Set.of(),
+        3 * GiB);
+    assertThat(d.workerId()).isEqualTo("roomy");
+  }
 }
