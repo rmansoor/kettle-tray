@@ -1772,10 +1772,11 @@ components:
           type: string
           maxLength: 128
           description: |
-            The person the job is for, as the submitter says (CWDI-334); without it the job counts as the submitter's.
-            Fair sharing works per owner: within one priority, owners take turns in the queue, and
-            `tray.fairness.max-running-per-owner` limits how many of one owner's jobs run at once. Tray trusts the
-            submitter here, as it does for everything else in the job.
+            The person the job is for (CWDI-334); without it the job counts as the submitter's. Fair sharing works
+            per owner: within one priority, owners take turns in the queue, and `tray.fairness.max-running-per-owner`
+            limits how many of one owner's jobs run at once. Only callers with the submit-on-behalf right
+            (`tray.fairness.submit-on-behalf`, by default the admin token the Pentaho Server holds) may set it, and
+            `project`; from anyone else both are ignored, and the job is the caller's. Tray logs that.
         project:
           type: string
           maxLength: 255

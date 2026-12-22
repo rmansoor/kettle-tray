@@ -19,7 +19,8 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(properties = {
     "tray.fairness.max-running-per-owner=2",
     "tray.fairness.max-running-per-project=0",
-    "tray.fairness.projects.finance=1"})
+    "tray.fairness.projects.finance=1",
+    "tray.fairness.submit-on-behalf=admin,pentaho"})
 class FairSharingTest extends ApiTestSupport {
 
   @Autowired JobService jobs;
@@ -27,8 +28,12 @@ class FairSharingTest extends ApiTestSupport {
   @Autowired Dispatcher dispatcher;
 
   private String submit(String name, String owner, String project, Integer priority) {
+    return submitAs("pentaho", name, owner, project, priority);
+  }
+
+  private String submitAs(String caller, String name, String owner, String project, Integer priority) {
     return jobs.submit(new JobSubmission("trans", new JobSource("file", "/etl/" + name + ".ktr", null), name, null, null,
-        null, priority, null, null, null, owner, project), "pentaho").jobId();
+        null, priority, null, null, null, owner, project), caller).jobId();
   }
 
   private void running(String jobId) {
@@ -98,5 +103,22 @@ class FairSharingTest extends ApiTestSupport {
     assertThat(jobs.get(fin).placement()).contains("project finance has 1 jobs running");
     assertThat(jobs.get(ops).placement()).doesNotContain("jobs running");
     assertThat(jobs.get(fin).project()).isEqualTo("finance");
+  }
+
+  @Test
+  void onlyACallerWithTheRightMayNameWhomAJobIsFor() {
+    // "etl-tool" holds a named submit token without submit-on-behalf: what it names is ignored.
+    String sneaky = submitAs("etl-tool", "sneaky", "alice", "finance", null);
+    assertThat(jobs.get(sneaky).owner()).isEqualTo("etl-tool");
+    assertThat(jobs.get(sneaky).project()).isNull();
+    // So it can't dodge its own limit by naming others: two running, the third waits for etl-tool.
+    running(submitAs("etl-tool", "t-1", "bob", null, null));
+    running(submitAs("etl-tool", "t-2", "carol", null, null));
+    String third = submitAs("etl-tool", "t-3", "dave", null, null);
+    dispatcher.dispatchOnce();
+    assertThat(jobs.get(third).placement()).contains("etl-tool has 2 jobs running");
+    // The admin token and the Pentaho server's token have the right.
+    assertThat(jobs.get(submitAs("admin", "for-alice", "alice", "ops", null)).owner()).isEqualTo("alice");
+    assertThat(jobs.get(submitAs("pentaho", "for-bob", "bob", "ops", null)).project()).isEqualTo("ops");
   }
 }

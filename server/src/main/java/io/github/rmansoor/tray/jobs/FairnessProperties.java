@@ -14,13 +14,17 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param maxRunningPerProject the same for one project; 0 for no limit. Jobs without a project have no project limit
  * @param projects a limit for a named project in place of {@code maxRunningPerProject}, e.g.
  *     {@code tray.fairness.projects.finance=10}; 0 for no limit
+ * @param submitOnBehalf the callers that may name a job's owner and project: {@code admin} (the admin token, which the
+ *     Pentaho Server holds), {@code submitter} (the default submit token) or a named submit token. From anyone else
+ *     both are ignored, so nobody can dodge the per-owner limit or take another person's turn
  */
 @ConfigurationProperties("tray.fairness")
 public record FairnessProperties(
     @DefaultValue("true") boolean fairOrder,
     @DefaultValue("0") int maxRunningPerOwner,
     @DefaultValue("0") int maxRunningPerProject,
-    @DefaultValue Map<String, Integer> projects) {
+    @DefaultValue Map<String, Integer> projects,
+    @DefaultValue("admin") java.util.List<String> submitOnBehalf) {
 
   public FairnessProperties {
     if (maxRunningPerOwner < 0 || maxRunningPerProject < 0) {
@@ -36,10 +40,17 @@ public record FairnessProperties(
       });
     }
     projects = java.util.Collections.unmodifiableMap(p);
+    submitOnBehalf = submitOnBehalf == null ? java.util.List.of()
+        : submitOnBehalf.stream().map(String::trim).filter(s -> !s.isEmpty()).toList();
+  }
+
+  /** Whether this caller may name a job's owner and project. */
+  public boolean mayActFor(String caller) {
+    return caller != null && submitOnBehalf.contains(caller);
   }
 
   public static FairnessProperties defaults() {
-    return new FairnessProperties(true, 0, 0, Map.of());
+    return new FairnessProperties(true, 0, 0, Map.of(), java.util.List.of("admin"));
   }
 
   /** The limit for this project; 0 for none. */
