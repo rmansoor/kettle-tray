@@ -75,9 +75,11 @@ public class RowsService {
   private final WorkerRunCall worker;
   private final JsonMapper json;
   private final Semaphore reads;
+  private final SourceRules sources;
 
   RowsService(RowsProperties props, PlacementService placement, WorkerRepository workers, WorkerRunCall worker,
-      JsonMapper json) {
+      JsonMapper json, SourceRules sources) {
+    this.sources = sources == null ? SourceRules.off() : sources;
     this.props = props == null ? RowsProperties.defaults() : props;
     this.placement = placement;
     this.workers = workers;
@@ -89,7 +91,7 @@ public class RowsService {
   /** @throws ApiException before any row is sent: 400, 404, 409 or 503 */
   public void read(RowsRequest r, String caller, Sink sink) {
     SubmissionRules.Checked checked = SubmissionRules.check(r.source(), r.parameters(), r.variables(),
-        r.requiredLabels(), r.preferredLabels());
+        r.requiredLabels(), r.preferredLabels(), sources, caller);
     Limits limits = new Limits(
         limit("maxRows", r.maxRows(), props.maxRows(), "tray.rows.max-rows"),
         limit("maxBytes", r.maxBytes(), props.maxBytes(), "tray.rows.max-bytes"),
