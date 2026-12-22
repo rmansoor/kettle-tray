@@ -58,6 +58,7 @@ public abstract class ApiTestSupport {
     jdbc.sql("DELETE FROM tray_pipeline_stats").update();
     jdbc.sql("DELETE FROM tray_job_usage").update();
     jdbc.sql("DELETE FROM tray_job").update();
+    jdbc.sql("DELETE FROM tray_worker_rest").update();
     jdbc.sql("DELETE FROM tray_worker_event").update();
     jdbc.sql("DELETE FROM tray_worker").update();
     secrets.clear();

@@ -207,6 +207,19 @@ class DispatchTest extends ApiTestSupport {
   }
 
   @Test
+  void aRunThatFinishesEndsItsWorkersFailureCount() throws Exception {
+    worker("w1", 0);
+    jdbc.sql("INSERT INTO tray_worker_rest (worker_id, fail_streak, rests, rest_failures) VALUES ('w1', 2, 1, 0)")
+        .update();
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(failStreak("w1")).isZero();
+    assertThat(jdbc.sql("SELECT rests FROM tray_worker_rest WHERE worker_id = 'w1'").query(Integer.class).single())
+        .isZero();
+  }
+
+  @Test
   void aFailedRunFailsTheJobAndOtherRunsCantMoveIt() throws Exception {
     worker("w1", 0);
     worker("w2", 2);
@@ -377,6 +390,12 @@ class DispatchTest extends ApiTestSupport {
     assertThat(a.get(0).get("workerId").asText()).isEqualTo("w1");
     assertThat(a.get(0).get("carteId").asText()).isEqualTo("carte-1");
     assertThat(a.get(0).get("counted").asBoolean()).isTrue();
+    assertThat(failStreak("w1")).as("a lost run counts toward resting its worker (CWDI-335)").isEqualTo(1);
+  }
+
+  private int failStreak(String workerId) {
+    return jdbc.sql("SELECT fail_streak FROM tray_worker_rest WHERE worker_id = ?").param(workerId)
+        .query(Integer.class).optional().orElse(0);
   }
 
   @Test
@@ -422,6 +441,7 @@ class DispatchTest extends ApiTestSupport {
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 didn't report the run within 2m");
     assertThat(j.get("errorCode").asText()).isEqualTo("not_reported");
+    assertThat(failStreak("w1")).isEqualTo(1);
   }
 
   @Test
@@ -609,9 +629,10 @@ class DispatchTest extends ApiTestSupport {
     assertThat(dispatcher.dispatchOnce()).as("not sent again by itself").isZero();
     assertThat(w.bodies).hasSize(1);
 
-    // A late report of the old run changes nothing for the job.
+    // A late report of the old run changes nothing for the job, nor the worker's count.
     beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
     assertThat(job(id).get("state").asText()).isEqualTo("LOST");
+    assertThat(failStreak("w1")).as("the restart counts once (CWDI-335)").isEqualTo(1);
   }
 
   @Test
@@ -841,5 +862,78 @@ class DispatchTest extends ApiTestSupport {
     assertThat(expected.get("basedOnRuns").asInt()).isEqualTo(3);
     assertThat(expected.get("basis").asText()).isEqualTo("estimate");
     assertThat(expected.has("heapBytes")).isFalse(); // these heartbeats carry no processor time to measure with
+  }
+
+  // --- CWDI-335 ---
+
+  @Test
+  void aWorkerThatKeepsFailingRestsAndTheNextJobGoesElsewhere() throws Exception {
+    StubCarte flaky = worker("flaky", 0);
+    StubCarte steady = worker("steady", 2);
+    flaky.status = 500;
+    flaky.answer = "{\"error\":\"internal\",\"message\":\"OutOfMemoryError\"}";
+    for (int i = 0; i < 3; i++) {
+      String id = submit(null);
+      assertThat(dispatcher.dispatchOnce()).as("flaky is idler, so it is asked first and fails").isZero();
+      assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+      assertThat(job(id).get("workerId").asText()).isEqualTo("steady");
+      clock.advance(Duration.ofSeconds(31)); // another incident
+      beatRuns("flaky", 0, "");
+      beatRuns("steady", 2, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    }
+    assertThat(flaky.bodies).hasSize(3);
+    JsonNode w = JSON.readTree(body(adminGet("/api/v1/workers/{id}", "flaky").andExpect(status().isOk())));
+    assertThat(w.at("/resting/failures").asInt()).isEqualTo(3);
+    assertThat(w.at("/resting/lastFailure").asText()).contains("HTTP 500");
+
+    String next = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(flaky.bodies).as("the resting worker isn't asked").hasSize(3);
+    assertThat(job(next).get("workerId").asText()).isEqualTo("steady");
+
+    mvc.perform(post("/api/v1/workers/{id}/clear-rest", "flaky").header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().isOk());
+    flaky.status = 200;
+    beatRuns("steady", 3, "");
+    String after = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(after).get("workerId").asText()).isEqualTo("flaky");
+  }
+
+  @Test
+  void aStepErrorIsThePipelinesFaultNotTheWorkers() throws Exception {
+    worker("w1", 0);
+    for (int i = 0; i < 3; i++) {
+      String id = submit(null);
+      dispatcher.dispatchOnce();
+      beatRuns("w1", 0, run("carte-1", id, "Finished (with errors)", "2026-12-08T10:00:07Z").replace("}",
+          ",\"error\":\"Table output: duplicate key\"}"));
+      assertThat(job(id).get("state").asText()).isEqualTo("FAILED");
+      clock.advance(Duration.ofSeconds(31));
+    }
+    assertThat(jdbc.sql("SELECT COUNT(*) FROM tray_worker_rest WHERE fail_streak > 0 OR rest_until IS NOT NULL")
+        .query(Integer.class).single()).isZero();
+  }
+
+  @Test
+  void aJobGoesToTheWorkerWithItsPreferredLabels() throws Exception {
+    StubCarte far = new StubCarte();
+    StubCarte near = new StubCarte();
+    cartes.put("far", far);
+    cartes.put("near", near);
+    register(registration("far", "far", far.url(), "{\"zone\":\"us-1\"}")).andExpect(status().isOk());
+    register(registration("near", "near", near.url(), "{\"zone\":\"eu-1\"}")).andExpect(status().isOk());
+    beatRuns("far", 0, "");
+    beatRuns("near", 2, "");
+    String id = submit("\"preferredLabels\":{\"zone\":\"eu-1\"}");
+    JsonNode queued = job(id);
+    assertThat(queued.at("/preferredLabels/zone").asText()).isEqualTo("eu-1");
+    ContractValidator.assertMatches("Job", queued.toString());
+
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    JsonNode j = job(id);
+    assertThat(j.get("workerId").asText()).isEqualTo("near");
+    assertThat(j.get("placement").asText()).contains("has 1 of 1 preferred labels (zone=eu-1)");
+    assertThat(far.bodies).isEmpty();
   }
 }

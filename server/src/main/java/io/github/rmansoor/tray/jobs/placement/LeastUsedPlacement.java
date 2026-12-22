@@ -27,6 +27,10 @@ import org.springframework.stereotype.Component;
  * <p>With the memory a job is expected to need (CWDI-333, an estimate from its pipeline's past runs), eligible workers
  * with room for it come first: heap not used and not reserved for jobs just sent to them. When none has room, the
  * score alone decides; a job is never refused over an estimate.
+ *
+ * <p>A worker resting after failed runs (CWDI-335) is passed over while any other worker could take the job; it is used
+ * only when it is the only one. Among eligible workers, those with more of the job's preferred labels (CWDI-335) win
+ * before the score and the memory room.
  */
 @Component
 public class LeastUsedPlacement implements PlacementPolicy {
@@ -56,13 +60,26 @@ public class LeastUsedPlacement implements PlacementPolicy {
   @Override
   public PlacementDecision place(Map<String, String> requiredLabels, Collection<WorkerLoad> workers,
       Set<String> excluded, Long expectedHeapBytes) {
-    record Scored(WorkerLoad w, double score) {}
+    return place(requiredLabels, Map.of(), workers, excluded, expectedHeapBytes);
+  }
+
+  @Override
+  public PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
+      Collection<WorkerLoad> workers, Set<String> excluded, Long expectedHeapBytes) {
+    Map<String, String> preferred = preferredLabels == null ? Map.of() : preferredLabels;
+    record Scored(WorkerLoad w, double score, int matches) {}
+    // A resting worker (CWDI-335) is passed over while another worker could take the job, busy or not: then the job
+    // waits for that one. Only when no other worker could ever take it does a resting one get it.
+    boolean someoneAwake = workers.stream().anyMatch(w -> !w.isResting() && couldTake(w, requiredLabels, excluded));
     List<Scored> eligible = new ArrayList<>();
     List<Candidate> refused = new ArrayList<>();
     for (WorkerLoad w : workers) {
       String why = excludedBecause(w, requiredLabels, excluded);
+      if (why == null && w.isResting() && someoneAwake) {
+        why = "resting until " + w.restingUntil() + " after failed runs";
+      }
       if (why == null) {
-        eligible.add(new Scored(w, score(w)));
+        eligible.add(new Scored(w, score(w), matches(w, preferred)));
       } else {
         refused.add(new Candidate(w.workerId(), null, w.freeSlots(), why));
       }
@@ -72,6 +89,8 @@ public class LeastUsedPlacement implements PlacementPolicy {
     sortNearTies(eligible, Scored::score, Comparator
         .comparing((Scored s) -> s.w().lastDispatchAt(), Comparator.nullsFirst(Comparator.<Instant>naturalOrder()))
         .thenComparing(s -> s.w().workerId()));
+    // More preferred labels win before the score (stable sort: the score order stays within each count).
+    eligible.sort(Comparator.comparingInt(s -> -s.matches()));
     refused.sort(Comparator.comparing(Candidate::workerId));
 
     List<Candidate> candidates = new ArrayList<>();
@@ -81,12 +100,13 @@ public class LeastUsedPlacement implements PlacementPolicy {
     if (eligible.isEmpty()) {
       return new PlacementDecision(null, cap(noWorkerReason(workers, refused)), candidates);
     }
-    WorkerLoad best = eligible.get(0).w();
+    int bestMatches = eligible.get(0).matches();
+    List<WorkerLoad> top = eligible.stream().filter(s -> s.matches() == bestMatches).map(Scored::w).toList();
+    WorkerLoad best = top.get(0);
     String memory = "";
     if (expectedHeapBytes != null && expectedHeapBytes > 0) {
       String need = mb(expectedHeapBytes) + " (estimate)";
-      WorkerLoad roomy = eligible.stream().map(Scored::w).filter(w -> hasRoom(w, expectedHeapBytes)).findFirst()
-          .orElse(null);
+      WorkerLoad roomy = top.stream().filter(w -> hasRoom(w, expectedHeapBytes)).findFirst().orElse(null);
       if (roomy == null) {
         memory = "; no worker has room for the expected " + need + ", so placed by load";
       } else {
@@ -95,8 +115,34 @@ public class LeastUsedPlacement implements PlacementPolicy {
         best = roomy;
       }
     }
-    String reason = best.workerId() + ": " + describe(best) + "; best of " + eligible.size() + " eligible" + memory;
+    String preference = preferred.isEmpty() ? ""
+        : "; has " + bestMatches + " of " + preferred.size() + " preferred labels"
+            + (bestMatches == 0 ? "" : " (" + matched(best, preferred) + ")");
+    String resting = best.isResting()
+        ? "; resting until " + best.restingUntil() + " after failed runs, but no other worker can take it" : "";
+    String reason = best.workerId() + ": " + describe(best) + "; best of " + eligible.size() + " eligible" + preference
+        + memory + resting;
     return new PlacementDecision(best.workerId(), cap(reason), candidates);
+  }
+
+  /** Online, not excluded and every required label: it could take the job, now or once a slot is free. */
+  static boolean couldTake(WorkerLoad w, Map<String, String> requiredLabels, Set<String> excluded) {
+    return w.state() == WorkerState.ONLINE && !excluded.contains(w.workerId()) && hasLabels(w, requiredLabels);
+  }
+
+  static boolean hasLabels(WorkerLoad w, Map<String, String> labels) {
+    return labels.entrySet().stream().allMatch(e -> e.getValue().equals(w.labels().get(e.getKey())));
+  }
+
+  static int matches(WorkerLoad w, Map<String, String> preferred) {
+    return (int) preferred.entrySet().stream().filter(e -> e.getValue().equals(w.labels().get(e.getKey()))).count();
+  }
+
+  private static String matched(WorkerLoad w, Map<String, String> preferred) {
+    return new java.util.TreeMap<>(preferred).entrySet().stream()
+        .filter(e -> e.getValue().equals(w.labels().get(e.getKey())))
+        .map(e -> e.getKey() + "=" + e.getValue())
+        .collect(Collectors.joining(", "));
   }
 
   /** A worker that can't report its heap counts as having room: there is nothing to hold against it. */

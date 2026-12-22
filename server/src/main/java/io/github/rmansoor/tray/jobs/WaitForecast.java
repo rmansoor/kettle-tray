@@ -87,8 +87,10 @@ public final class WaitForecast {
     for (Queued q : queue) {
       String best = null;
       long start = 0;
+      // As placement does (CWDI-335): a resting worker counts only when no other worker could take the job.
+      boolean someoneAwake = workers.stream().anyMatch(w -> !w.isResting() && fits(w, q.requiredLabels()));
       for (WorkerLoad w : workers) {
-        if (!fits(w, q.requiredLabels())) {
+        if (!fits(w, q.requiredLabels()) || (someoneAwake && w.isResting())) {
           continue;
         }
         long t = slots.get(w.workerId()).peek();

@@ -93,6 +93,18 @@ class WaitForecastTest {
     assertThat(ms).isLessThan(200);
   }
 
+  @Test
+  void aRestingWorkerCountsOnlyWhenNoOtherWorkerCouldTakeTheJob() {
+    // CWDI-335: as placement does. The steady worker is busy for 10 minutes; the resting one is idle.
+    var steady = worker("steady", 1, 1, Map.of());
+    var resting = worker("flaky", 1, 0, Map.of("zone", "a")).resting(java.time.Instant.parse("2026-12-08T10:42:00Z"));
+    var anyJob = new Queued("any", Map.of(), MIN, MIN);
+    var zoneA = new Queued("zone-a", Map.of("zone", "a"), MIN, MIN);
+    var w = forecast(List.of(steady, resting), List.of(new Held("steady", 10 * MIN, 10 * MIN)), List.of(anyJob, zoneA));
+    assertThat(w.get("any").lowMs()).as("waits for steady, not the resting worker").isEqualTo(10 * MIN);
+    assertThat(w.get("zone-a").lowMs()).as("only the resting worker has zone=a").isZero();
+  }
+
   private static Map<String, Wait> forecast(List<WorkerLoad> workers, List<Held> held, List<Queued> queue) {
     return WaitForecast.forecast(workers, held, queue);
   }

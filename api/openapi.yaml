@@ -203,6 +203,28 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /workers/{id}/clear-rest:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    post:
+      tags: [admin]
+      operationId: clearWorkerRest
+      summary: End a worker's rest after failed runs (CWDI-335)
+      description: |
+        After `tray.placement.rest-after` failures in a row that the worker caused (default 3), Tray rests it: no new
+        runs for `tray.placement.rest-min` (default 5 minutes), twice as long for each rest in a row, up to
+        `tray.placement.rest-max` (default 1 hour). A run that finishes well ends the count. Clearing ends the rest and
+        the count at once, so placement uses the worker again now. A worker that isn't resting is answered as it is.
+      responses:
+        '200':
+          description: The worker, without `resting`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /workers/{id}/reset-secret:
     parameters:
       - $ref: '#/components/parameters/WorkerId'
@@ -1366,6 +1388,21 @@ components:
           description: |
             True while the worker is shutting down: it drained itself (CWDI-181), or refused a job for that reason. An admin can't
             resume it; it takes jobs again when it registers again. Absent otherwise.
+        resting: { $ref: '#/components/schemas/WorkerRest' }
+
+    WorkerRest:
+      type: object
+      additionalProperties: false
+      required: [until, failures]
+      description: |
+        The worker rests after failed runs it caused (CWDI-335): a run lost because the worker restarted, went away or
+        never reported it, or a dispatch it couldn't be reached for or answered with a server error. A run that fails
+        with a step error doesn't count. Until `until`, placement passes the worker over while any other online worker
+        has the job's labels, and uses it only when it is the only one. Absent when the worker isn't resting.
+      properties:
+        until: { type: string, format: date-time }
+        failures: { type: integer, minimum: 1, description: Failures in a row that started this rest. }
+        lastFailure: { type: [string, 'null'], description: The last of them, in Tray's words. }
 
     WorkerEvent:
       type: object
@@ -1707,6 +1744,11 @@ components:
           maximum: 5
           default: 1
           description: More than 1 lets Tray re-queue a run whose worker was lost or restarted. ETL isn't always safe to repeat.
+        preferredLabels:
+          $ref: '#/components/schemas/Labels'
+          description: |
+            Labels the job would like its worker to have, for instance the zone its data is in (CWDI-335). Never
+            required: among the workers that may run it, those with more of them win before load and memory room.
 
     PlacementPreview:
       type: object
@@ -1785,6 +1827,9 @@ components:
         errorCode: { $ref: '#/components/schemas/ErrorCode' }
         expected: { $ref: '#/components/schemas/Expected' }
         expectedWait: { $ref: '#/components/schemas/ExpectedWait' }
+        preferredLabels:
+          $ref: '#/components/schemas/Labels'
+          description: The job's preferred labels (CWDI-335); absent when it has none.
 
     ExpectedWait:
       type: object

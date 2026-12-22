@@ -3,9 +3,11 @@ package io.github.rmansoor.tray.jobs;
 import io.github.rmansoor.tray.events.RunEventBuffer;
 import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.registry.WorkerRest;
 import io.github.rmansoor.tray.runs.LostReason;
 import io.github.rmansoor.tray.runs.RunState;
 import java.time.Instant;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -29,8 +31,10 @@ public class JobTracker {
   private final JobRepository jobs;
   private final RunEventBuffer eventBuffer;
   private final PipelineHistory history;
+  private final WorkerRest rest;
 
-  public JobTracker(JobRepository jobs, RunEventBuffer eventBuffer, PipelineHistory history) {
+  public JobTracker(JobRepository jobs, RunEventBuffer eventBuffer, PipelineHistory history, WorkerRest rest) {
+    this.rest = rest;
     this.jobs = jobs;
     this.eventBuffer = eventBuffer;
     this.history = history;
@@ -58,6 +62,9 @@ public class JobTracker {
         if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, why)) {
           jobs.recordAttempt(trayJobId, to.name(), true, ended, why);
           history.ended(trayJobId, to.name()); // what the next run of this pipeline can expect (CWDI-333)
+          if (to == JobState.FINISHED) {
+            rest.succeeded(workerId); // a run that ends well ends the worker's failure count (CWDI-335)
+          }
           audit.info("job {} {} on {} ({})", trayJobId, to, workerId, carteId);
           // Ends the run's event stream if the worker's own end event hasn't (CWDI-209). Only for a report that
           // moved the job: a stale attempt's run must not end the current one's stream. Tray may hear the end in a
@@ -78,7 +85,11 @@ public class JobTracker {
    */
   public void onWorkerRestarted(String workerId, String why, Instant now) {
     LostReason reason = LostReason.WORKER_RESTARTED;
-    for (JobRow job : jobs.findRunningForUpdate(workerId)) {
+    List<JobRow> running = jobs.findRunningForUpdate(workerId);
+    if (!running.isEmpty()) {
+      rest.failed(workerId, reason.wire(), why); // one restart is one failure, however many runs it lost (CWDI-335)
+    }
+    for (JobRow job : running) {
       boolean retry = job.attempts() < job.maxAttempts();
       String error = "attempt " + job.attempts() + " of " + job.maxAttempts() + " lost: " + why;
       jobs.recordAttempt(job.jobId(), "LOST", true, now, why, reason);

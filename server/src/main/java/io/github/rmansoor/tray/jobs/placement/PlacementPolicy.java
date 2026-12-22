@@ -22,4 +22,13 @@ public interface PlacementPolicy {
       Set<String> excluded, Long expectedHeapBytes) {
     return place(requiredLabels, workers, excluded);
   }
+
+  /**
+   * @param preferredLabels labels the job would like its worker to have (CWDI-335); never required. A policy may
+   *     prefer workers with more of them.
+   */
+  default PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
+      Collection<WorkerLoad> workers, Set<String> excluded, Long expectedHeapBytes) {
+    return place(requiredLabels, workers, excluded, expectedHeapBytes);
+  }
 }

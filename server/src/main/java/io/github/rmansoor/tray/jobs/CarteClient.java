@@ -45,8 +45,17 @@ public class CarteClient {
   /** The job itself is wrong (400): no worker will start it, so it fails now. */
   public record Rejected(String message) implements Outcome {}
 
-  /** This worker didn't start it (refused, missing file, unreachable): another worker may. */
-  public record Refused(String message) implements Outcome {}
+  /**
+   * This worker didn't start it (refused, missing file, unreachable): another worker may.
+   *
+   * @param workerFault the worker itself failed: it couldn't be reached or broke while starting the run. Counts
+   *     toward resting it (CWDI-335); a refusal over settings, an address or a missing file doesn't.
+   */
+  public record Refused(String message, boolean workerFault) implements Outcome {
+    public Refused(String message) {
+      this(message, false);
+    }
+  }
 
   /**
    * The worker is shutting down and takes no new jobs (503 {@code shutting_down}, CWDI-181). Nothing is wrong with
@@ -142,7 +151,7 @@ public class CarteClient {
       return new Refused(e.getMessage());
     } catch (ConnectTimeoutException | ConnectException | NoRouteToHostException
         | UnknownHostException e) {
-      return new Refused("the worker can't be reached: " + e.getClass().getSimpleName());
+      return new Refused("the worker can't be reached: " + e.getClass().getSimpleName(), true);
     } catch (SocketTimeoutException e) {
       return new Unknown("the worker didn't answer in time; waiting for its heartbeat");
     } catch (IOException e) {
@@ -243,7 +252,8 @@ public class CarteClient {
     if (status == 404 || status == 405) {
       return new Refused("the worker has no " + PATH + " (its Tray plugin is older than CWDI-189)");
     }
-    return new Refused("the worker couldn't start it (HTTP " + status + ")" + (message == null ? "" : ": " + message));
+    return new Refused("the worker couldn't start it (HTTP " + status + ")" + (message == null ? "" : ": " + message),
+        status >= 500);
   }
 
   private JsonNode parse(String text) {

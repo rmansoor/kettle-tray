@@ -115,7 +115,14 @@ public final class Dtos {
       int heartbeatSeconds,
       WorkerSnapshot snapshot,
       @JsonInclude(JsonInclude.Include.NON_NULL) String dispatchProblem,
-      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean shuttingDown) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean shuttingDown,
+      @JsonInclude(JsonInclude.Include.NON_NULL) WorkerRestInfo resting) {}
+
+  /**
+   * The worker rests after failed runs it caused (CWDI-335): no new runs until {@code until}, unless it is the only
+   * worker that can take one.
+   */
+  public record WorkerRestInfo(Instant until, int failures, String lastFailure) {}
 
   public record WorkerEvent(Instant at, WorkerState fromState, WorkerState toState, String reason, String actor) {}
 
@@ -260,7 +267,16 @@ public final class Dtos {
       Map<String, String> requiredLabels,
       @Min(0) @Max(9) Integer priority,
       @Min(1) @Max(604_800) Integer timeoutSeconds,
-      @Min(1) @Max(5) Integer maxAttempts) {}
+      @Min(1) @Max(5) Integer maxAttempts,
+      Map<String, String> preferredLabels) {
+
+    /** Without preferred labels (CWDI-335). */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts, null);
+    }
+  }
 
   /** A job as the API shows it: parameter and variable values are never returned, only their names. */
   public record Job(
@@ -287,7 +303,8 @@ public final class Dtos {
       String error,
       @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode,
       @JsonInclude(JsonInclude.Include.NON_NULL) Expected expected,
-      @JsonInclude(JsonInclude.Include.NON_NULL) ExpectedWait expectedWait) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) ExpectedWait expectedWait,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> preferredLabels) {}
 
   /**
    * How long a queued job will probably wait for a worker (CWDI-336): a range, never a promise. {@code maxMs} is null
