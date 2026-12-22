@@ -1876,10 +1876,10 @@ components:
         p90DurationMs: { type: integer, minimum: 0, description: 'The "usually at most" time: the 90th percentile of the same runs, not the longest.' }
         basedOnRuns: { type: integer, minimum: 3, description: Finished runs the times come from. }
         heapBytes: { type: integer, minimum: 0, description: Estimated memory the run takes; absent with fewer than 3 measured runs. }
-        cpuMs: { type: integer, minimum: 0, description: Processor time the run takes; absent with fewer than 3 runs with a processor figure. }
+        cpuMs: { type: integer, minimum: 0, description: 'Processor time the run takes; absent with fewer than 3 runs with a processor figure.' }
         usageBasedOnRuns: { type: integer, minimum: 0, description: Finished runs with memory samples. }
         basis: { type: string, enum: [estimate], description: Says that the memory figure is an estimate. }
-        cpuBasedOnRuns: { type: integer, minimum: 0, description: Finished runs with a processor figure, measured or estimated. }
+        cpuBasedOnRuns: { type: integer, minimum: 0, description: 'Finished runs with a processor figure, measured or estimated.' }
         cpuBasis:
           type: string
           enum: [measured, estimate, mixed]
