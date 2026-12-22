@@ -119,4 +119,45 @@ class PipelineHistoryTest extends ApiTestSupport {
     history.prune();
     assertThat(jdbc.sql("SELECT COUNT(*) FROM tray_job_usage").query(Integer.class).single()).isZero();
   }
+
+  // ---- CWDI-336: how long a queued job will probably wait
+
+  private io.github.rmansoor.tray.api.Dtos.ExpectedWait waitOf(java.util.List<io.github.rmansoor.tray.api.Dtos.Job> list,
+      String jobId) {
+    return list.stream().filter(j -> j.jobId().equals(jobId)).findFirst().orElseThrow().expectedWait();
+  }
+
+  @Test
+  void queuedJobsShowARangeForTheirWaitFromOnePassOverTheQueue() throws Exception {
+    run(submit("/etl/load.ktr", null), "FINISHED", 60, 100, 100, 200, 300);
+    run(submit("/etl/load.ktr", null), "FINISHED", 90, 100, 100, 200, 300);
+    run(submit("/etl/load.ktr", null), "FINISHED", 30, 100, 100, 200, 300);
+    register(registration("w1")).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+    // 4 slots, 3 busy with work Tray didn't send: one slot free now, the others free at a time Tray can't tell
+    beat("w1", heartbeat(1, 3));
+    String a = submit("/etl/load.ktr", null);
+    String b = submit("/etl/load.ktr", null);
+    String c = submit("/etl/load.ktr", null);
+
+    var list = jobs.list(java.util.List.of(io.github.rmansoor.tray.jobs.JobState.QUEUED), 500);
+    assertThat(waitOf(list, a)).isEqualTo(new io.github.rmansoor.tray.api.Dtos.ExpectedWait(0, 0L, 0, "estimate"));
+    assertThat(waitOf(list, b)).isEqualTo(new io.github.rmansoor.tray.api.Dtos.ExpectedWait(0, 90_000L, 0, "estimate"));
+    assertThat(waitOf(list, c)).isEqualTo(new io.github.rmansoor.tray.api.Dtos.ExpectedWait(0, 180_000L, 0, "estimate"));
+    assertThat(jobs.get(b).expectedWait()).isEqualTo(waitOf(list, b));
+  }
+
+  @Test
+  void listingFiveHundredQueuedJobsStaysFast() throws Exception {
+    register(registration("w1")).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+    beat("w1", heartbeat(1, 0));
+    for (int i = 0; i < 500; i++) {
+      submit("/etl/job_" + (i % 25) + ".ktr", null);
+    }
+    jobs.list(java.util.List.of(io.github.rmansoor.tray.jobs.JobState.QUEUED), 500); // warm up
+    long start = System.nanoTime();
+    var list = jobs.list(java.util.List.of(io.github.rmansoor.tray.jobs.JobState.QUEUED), 500);
+    long ms = (System.nanoTime() - start) / 1_000_000;
+    assertThat(list).hasSize(500).allSatisfy(j -> assertThat(j.expectedWait()).isNotNull());
+    assertThat(ms).isLessThan(2_000);
+  }
 }

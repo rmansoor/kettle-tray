@@ -286,7 +286,14 @@ public final class Dtos {
       String placement,
       String error,
       @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode,
-      @JsonInclude(JsonInclude.Include.NON_NULL) Expected expected) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) Expected expected,
+      @JsonInclude(JsonInclude.Include.NON_NULL) ExpectedWait expectedWait) {}
+
+  /**
+   * How long a queued job will probably wait for a worker (CWDI-336): a range, never a promise. {@code maxMs} is null
+   * when the high end is open, because runs or jobs ahead of it ({@code unknownAhead}) have no history yet.
+   */
+  public record ExpectedWait(long minMs, Long maxMs, int unknownAhead, String basis) {}
 
   public record JobList(List<Job> jobs) {}
 

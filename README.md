@@ -119,12 +119,19 @@ worker was passed over.
 Tray learns from past runs (CWDI-333). It keeps the last 20 ended runs of each pipeline. A pipeline is keyed by
 `source.id`, the repository's stable id for the file, when the submitter sends one, so a rename or a move keeps the
 history; otherwise by kind, source type, repository and path. After 3 finished runs a job shows `expected`: the median
-and 90th-percentile time of the finished runs, and estimates of the memory (`heapBytes`) and processor time (`cpuMs`)
+time and the "usually at most" time (90th percentile, not the longest) of the finished runs, and estimates of the memory (`heapBytes`) and processor time (`cpuMs`)
 a run takes. Heartbeats report the whole worker, so those two are the worker's rise during each run divided by the
 runs it held, with runs that had the worker to themselves weighing more; they are marked `"basis": "estimate"`.
 Placement prefers an eligible worker with room for the expected memory (heap not used and not reserved for jobs just
 sent to it) and says so in the reason; when no worker has room, the score decides as before. A job is never refused
 over an estimate. Pipelines not run for 90 days are dropped (`tray.history.prune-interval`, 1 h).
+
+A queued job also shows `expectedWait`, how long it will probably wait for a worker (CWDI-336): a range, never a
+promise. Tray plays the queue forward once per request over the slots of the `ONLINE` workers. Each slot comes free
+now, or when the run it holds is expected to end; the queued jobs, in dispatch order, each take the first slot that
+frees on a worker whose labels they match. So it is the work ahead divided over the free slots, not a plain sum. The
+low end uses each pipeline's usual time, the high end its "usually at most" time; a run or job ahead without history
+leaves the high end open (`maxMs` null, `unknownAhead` counts them). Only the first 500 queued jobs are forecast.
 
 Every `tray.dispatch.interval` (2 s), and at once after a heartbeat that frees a slot (CWDI-341), Tray sends queued
 jobs to their workers with `POST /kettle/trayRun`, which the

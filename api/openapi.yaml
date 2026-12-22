@@ -1784,6 +1784,23 @@ components:
             then skipped for this job). A refusal doesn't count as an attempt.
         errorCode: { $ref: '#/components/schemas/ErrorCode' }
         expected: { $ref: '#/components/schemas/Expected' }
+        expectedWait: { $ref: '#/components/schemas/ExpectedWait' }
+
+    ExpectedWait:
+      type: object
+      description: |
+        How long a queued job will probably wait for a worker (CWDI-336): a range, never a promise. Only on QUEUED jobs,
+        and only when some worker could take the job. Tray plays the queue forward once over the slots of the ONLINE
+        workers: each slot comes free now or when the run it holds is expected to end, and the queued jobs, in dispatch
+        order, each take the first slot that frees on a worker whose labels they match. `minMs` uses each pipeline's
+        usual time; `maxMs` its "usually at most" time (90th percentile). A run or job ahead without history counts as
+        nothing for `minMs` and leaves `maxMs` open (null). Only the first 500 queued jobs are forecast.
+      required: [minMs, unknownAhead, basis]
+      properties:
+        minMs: { type: integer, minimum: 0 }
+        maxMs: { type: [integer, 'null'], minimum: 0, description: Null when the high end is open. }
+        unknownAhead: { type: integer, minimum: 0, description: Runs and queued jobs ahead whose time Tray can't tell yet. }
+        basis: { type: string, enum: [estimate] }
 
     Expected:
       type: object
@@ -1796,7 +1813,7 @@ components:
       required: [durationMs, p90DurationMs, basedOnRuns, usageBasedOnRuns, basis]
       properties:
         durationMs: { type: integer, minimum: 0, description: Median time of the runs that finished. }
-        p90DurationMs: { type: integer, minimum: 0, description: 90th percentile of the same runs. }
+        p90DurationMs: { type: integer, minimum: 0, description: 'The "usually at most" time: the 90th percentile of the same runs, not the longest.' }
         basedOnRuns: { type: integer, minimum: 3, description: Finished runs the times come from. }
         heapBytes: { type: integer, minimum: 0, description: Estimated memory the run takes; absent with fewer than 3 measured runs. }
         cpuMs: { type: integer, minimum: 0, description: Estimated processor time; absent with fewer than 3 measured runs. }
