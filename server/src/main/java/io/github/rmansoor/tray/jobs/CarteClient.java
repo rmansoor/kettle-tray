@@ -4,6 +4,7 @@ import io.github.rmansoor.tray.dial.WorkerDialer;
 import io.github.rmansoor.tray.dial.WorkerDialer.WorkerAddressRefused;
 import io.github.rmansoor.tray.dial.WorkerDialer.WorkerTarget;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
+import io.github.rmansoor.tray.registry.WorkerState;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.ConnectException;
@@ -74,6 +75,12 @@ public class CarteClient {
   public record ShuttingDown(String message) implements Outcome {}
 
   /**
+   * The worker couldn't reach the Pentaho Server to get the run (503 {@code server_unreachable}). That may pass, so the
+   * worker is asked again after a pause.
+   */
+  public record ServerUnreachable() implements Outcome {}
+
+  /**
    * No answer in time after the request was sent: the worker may have started it. Tray keeps the job dispatched
    * and learns the truth from the worker's heartbeat, rather than risk running it twice.
    */
@@ -94,6 +101,15 @@ public class CarteClient {
     this.clock = clock;
   }
 
+  static final String NOT_HEARD = "Tray can't sign calls to this worker until its next report, because Tray has just "
+      + "started or the worker's secret was reset";
+
+  /** Tray can't sign calls to this worker yet, but can after its next heartbeat. One that sends none is soon stale. */
+  boolean mustWaitFor(WorkerRow w) {
+    return CarteLogin.signs(w) && w.state().isLive() && w.state() != WorkerState.STALE
+        && workers.findSigningHash(w.workerId()) == null;
+  }
+
   /** How to authenticate to a worker: its secret's hash to sign with, or the shared login; or why neither works. */
   private record Access(WorkerRow worker, String dialled, String signingHash, String problem, boolean bySetting) {
     Access(WorkerRow worker, String dialled, String signingHash, String problem) {
@@ -111,8 +127,8 @@ public class CarteClient {
       return new Access(w, advertisedUrl, null, login.problem(w, advertisedUrl), true);
     }
     // Never fall back to the login (CWDI-236): a worker that checks signatures has no use for it.
-    String hash = workers.findSecretHash(workerId);
-    return new Access(w, advertisedUrl, hash, hash == null ? "Tray has no secret for this worker to sign with until it registers again"
+    String hash = workers.findSigningHash(workerId);
+    return new Access(w, advertisedUrl, hash, hash == null ? NOT_HEARD
         : null);
   }
 
@@ -126,8 +142,15 @@ public class CarteClient {
     }
   }
 
+  /**
+   * What a worker needs to fetch a run from the Pentaho Server.
+   *
+   * @param attempt the job's dispatch number, which the worker signs: no two dispatches of a run have the same
+   */
+  public record ServerStart(String runId, int attempt, String serverUrl) {}
+
   public Outcome start(String workerId, String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
-      String repository, Map<String, String> parameters, Map<String, String> variables) {
+      String repository, Map<String, String> parameters, Map<String, String> variables, ServerStart server) {
     WorkerTarget target;
     try {
       target = dialer.target(advertisedUrl);
@@ -136,7 +159,9 @@ public class CarteClient {
     }
     Map<String, Object> source = new LinkedHashMap<>();
     source.put("type", sourceType);
-    source.put("path", path);
+    if (server == null) {
+      source.put("path", path); // a server run's path is only for lists
+    }
     if (repository != null) {
       source.put("repository", repository);
     }
@@ -144,8 +169,14 @@ public class CarteClient {
     body.put("trayJobId", trayJobId);
     body.put("kind", kind);
     body.put("source", source);
-    body.put("parameters", parameters);
-    body.put("variables", variables);
+    if (server == null) {
+      body.put("parameters", parameters);
+      body.put("variables", variables);
+    } else {
+      body.put("runId", server.runId());
+      body.put("attempt", server.attempt());
+      body.put("serverUrl", server.serverUrl());
+    }
 
     Access access = access(workerId, advertisedUrl);
     if (access.problem() != null) {
@@ -160,7 +191,7 @@ public class CarteClient {
       return dialer.execute(target, post, response -> {
         int status = response.getCode();
         String text = response.getEntity() == null ? "" : read(response.getEntity().getContent());
-        return classify(status, text, access.signingHash() != null);
+        return classify(status, text, access.signingHash() != null, server != null);
       });
     } catch (WorkerAddressRefused e) {
       return Refused.bySetting(e.getMessage());
@@ -240,7 +271,7 @@ public class CarteClient {
     }
   }
 
-  Outcome classify(int status, String text, boolean signed) {
+  Outcome classify(int status, String text, boolean signed, boolean serverRun) {
     JsonNode answer = parse(text);
     String message = answer != null && answer.path("message").isString() ? answer.path("message").asString() : null;
     if (status == 200) {
@@ -254,6 +285,9 @@ public class CarteClient {
     }
     if (status == 503 && answer != null && "shutting_down".equals(answer.path("error").asString(null))) {
       return new ShuttingDown("the worker is shutting down and takes no new jobs");
+    }
+    if (status == 503 && serverRun && answer != null && "server_unreachable".equals(answer.path("error").asString(null))) {
+      return new ServerUnreachable();
     }
     if (status == 401 || status == 403) {
       return new Refused("the worker refused Tray's credentials (HTTP " + status + ")"

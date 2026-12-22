@@ -28,7 +28,7 @@ class PipelineHistoryTest extends ApiTestSupport {
 
   private String submit(String path, String id) {
     return jobs.submit(new JobSubmission("trans", new JobSource("repository", path, "prod", id), null, null, null,
-        null, null, null, null), "admin").jobId();
+        null, null, null, null), "admin").job().jobId();
   }
 
   /** One run on w1: dispatched, sampled by heartbeats with these heap figures, then ended. */

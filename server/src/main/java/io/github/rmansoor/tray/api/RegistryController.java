@@ -6,6 +6,7 @@ import io.github.rmansoor.tray.api.Dtos.HeartbeatAck;
 import io.github.rmansoor.tray.api.Dtos.Lease;
 import io.github.rmansoor.tray.api.Dtos.MetricSeries;
 import io.github.rmansoor.tray.api.Dtos.Registration;
+import io.github.rmansoor.tray.api.Dtos.ServerRunsApproval;
 import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerList;
@@ -21,6 +22,7 @@ import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -39,8 +41,10 @@ class RegistryController {
 
   private final RegistryService registry;
   private final MetricService metrics;
+  private final PrivateLink link;
 
-  RegistryController(RegistryService registry, MetricService metrics) {
+  RegistryController(RegistryService registry, MetricService metrics, PrivateLink link) {
+    this.link = link;
     this.registry = registry;
     this.metrics = metrics;
   }
@@ -48,8 +52,9 @@ class RegistryController {
   @PostMapping("/workers")
   Lease register(
       @Valid @RequestBody Registration registration,
-      @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret) {
-    return registry.register(registration, secret);
+      @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret,
+      HttpServletRequest request) {
+    return registry.register(registration, secret, link.of(request));
   }
 
   @PutMapping("/workers/{id}/heartbeat")
@@ -112,6 +117,18 @@ class RegistryController {
   ResponseEntity<Void> resetSecret(@PathVariable String id) {
     registry.resetSecret(id, "admin");
     return ResponseEntity.noContent().build();
+  }
+
+  /** Admin: approve runs of the Pentaho Server on a worker, for the keys whose fingerprint was compared. */
+  @PutMapping("/workers/{id}/server-runs")
+  Worker approveServerRuns(@PathVariable String id, @Valid @RequestBody ServerRunsApproval approval) {
+    return registry.approveServerRuns(id, approval.fingerprint(), "admin");
+  }
+
+  /** Admin: end the approval of server runs on a worker. */
+  @DeleteMapping("/workers/{id}/server-runs")
+  Worker endServerRuns(@PathVariable String id) {
+    return registry.endServerRuns(id, "admin");
   }
 
   @GetMapping("/workers")

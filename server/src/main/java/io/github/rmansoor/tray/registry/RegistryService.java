@@ -62,6 +62,7 @@ public class RegistryService {
   private final JsonMapper json;
   private final JobRepository jobs;
   private final RunService runs;
+  private final ServerRunApprovals serverRuns;
 
   private final ApplicationEventPublisher events;
 
@@ -73,7 +74,9 @@ public class RegistryService {
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
-      ApplicationEventPublisher events, io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest) {
+      ApplicationEventPublisher events, ServerRunApprovals serverRuns,
+      io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest) {
+    this.serverRuns = serverRuns;
     this.rest = rest;
     this.history = history;
     this.events = events;
@@ -97,8 +100,13 @@ public class RegistryService {
    * requires that secret, so holding the shared registration token isn't enough to take over another worker.
    */
   @Transactional
-  public Lease register(Registration r, String presentedSecret) {
+  public Lease register(Registration r, String presentedSecret, boolean privateLink) {
     urlPolicy.check(r.advertisedUrl());
+    RunKeys.Pair offered = RunKeys.check(r.runKeys()); // refused before anything is stored
+    if (offered != null && !privateLink) {
+      audit.warn("worker={} registered over plain http: its keys for runs of the Pentaho Server don't count", r.workerId());
+    }
+    RunKeys.Pair runKeys = privateLink ? offered : null;
     Instant now = clock.instant();
     WorkerRow existing = repo.findForUpdate(r.workerId()).orElse(null);
     String storedHash = existing == null ? null : repo.findSecretHash(r.workerId());
@@ -121,7 +129,7 @@ public class RegistryService {
       }
       String secret = presentedSecret != null ? presentedSecret : secrets.generate();
       issuedSecret = presentedSecret != null ? null : secret;
-      newHash = secrets.hash(secret);
+      newHash = secrets.checkValue(secret);
     }
 
     boolean approved = existing != null ? existing.approved() || !props.approvalRequired() : !props.approvalRequired();
@@ -153,6 +161,8 @@ public class RegistryService {
     if (!java.util.Objects.equals(newHash, storedHash)) {
       repo.setSecretHash(r.workerId(), newHash);
     }
+    serverRuns.registered(row, runKeys);
+    secrets.proved(r.workerId(), issuedSecret != null ? issuedSecret : presentedSecret);
     audit.info("register worker={} name={} url={} state={}{}", r.workerId(), r.name(), r.advertisedUrl(), state,
         storedHash == null ? (issuedSecret != null ? " secret=issued" : " secret=worker-chosen") : "");
     if (!row.can(SIGNED_DISPATCH)) {
@@ -192,7 +202,7 @@ public class RegistryService {
     boolean freed = slotsFreed(w, hb);
     // Before the run reports move the jobs, so a job that ends in this beat gets the figures taken at its end (CWDI-333)
     history.sample(workerId, hb.metrics(), now);
-    runs.record(workerId, hb.runs(), now);
+    runs.record(workerId, hb.runs(), w.can(ServerRunApprovals.SERVER_RUNS_ONLY), now);
     metrics.record(workerId, hb.metrics(), now);
     WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), runs.activeCount(workerId));
     repo.update(new WorkerRow(
@@ -322,6 +332,7 @@ public class RegistryService {
     WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
     repo.revokeSecret(workerId);
     repo.insertEvent(workerId, clock.instant(), w.state(), w.state(), "secret reset", actor);
+    serverRuns.end(w, "its secret was reset", actor);
     audit.info("reset-secret worker={} actor={}", workerId, actor);
   }
 
@@ -338,6 +349,7 @@ public class RegistryService {
       audit.warn("refused call for worker={}: wrong or missing worker secret", workerId);
       throw ApiException.workerSecret(workerId, presentedSecret == null);
     }
+    secrets.proved(workerId, presentedSecret);
   }
 
   /**
@@ -533,7 +545,8 @@ public class RegistryService {
   public static final String RUN_CONTROL = "run-control";
   /** The worker runs a transformation and streams one step's rows back through a signed call (CWDI-332). */
   public static final String ROWS = "rows";
-  private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS, RUN_CONTROL, ROWS);
+  private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS, RUN_CONTROL, ROWS,
+      ServerRunApprovals.SERVER_RUNS_ONLY);
 
   /** Known capabilities only, in a stable order, comma-separated; null for none. */
   static String writeCapabilities(List<String> capabilities) {
@@ -560,7 +573,24 @@ public class RegistryService {
         w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w),
         shuttingDown(w) ? true : null,
         w.state().isLive() ? rest.rest(w.workerId())
-            .map(r -> new WorkerRestInfo(r.until(), r.failures(), r.lastFailure())).orElse(null) : null);
+            .map(r -> new WorkerRestInfo(r.until(), r.failures(), r.lastFailure())).orElse(null) : null,
+        w.legacy() ? null : serverRuns.describe(w));
+  }
+
+  /** An administrator approves runs of the Pentaho Server on a worker, for the keys with this fingerprint. */
+  @Transactional
+  public Worker approveServerRuns(String workerId, String fingerprint, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    serverRuns.approve(w, fingerprint, actor);
+    return toWorker(w);
+  }
+
+  /** An administrator ends the approval of server runs on a worker. */
+  @Transactional
+  public Worker endServerRuns(String workerId, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    serverRuns.end(w, "an administrator ended it", actor);
+    return toWorker(w);
   }
 
   /** The worker drained itself and hasn't registered again; an ONLINE worker never has, so it costs no lookup. */

@@ -90,7 +90,7 @@ class RunEventController {
     }
     EventBatch batch = parse(raw);
     String secretHash = workers.find(batch.workerId())
-        .map(w -> workers.findSecretHash(w.workerId()))
+        .map(w -> workers.findSigningHash(w.workerId()))
         .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "unknown_worker",
             "Worker " + batch.workerId() + " is not registered."));
     String why = signatures.verify(signature, secretHash, request.getMethod(), pathAndQuery(request), raw);

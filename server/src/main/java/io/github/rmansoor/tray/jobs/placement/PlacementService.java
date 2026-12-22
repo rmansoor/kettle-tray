@@ -3,11 +3,16 @@ package io.github.rmansoor.tray.jobs.placement;
 import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.jobs.JobRepository;
+import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.jobs.ServerRuns;
+import io.github.rmansoor.tray.jobs.ValueTransport;
 import io.github.rmansoor.tray.jobs.JobRepository.ActiveDispatch;
+import io.github.rmansoor.tray.registry.ServerRunApprovals;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRest;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -30,10 +35,14 @@ public class PlacementService {
   private final JobRepository jobs;
   private final PlacementPolicy policy;
   private final JsonMapper json;
+  private final ValueTransport transport;
+  private final ServerRuns serverRuns;
   private final WorkerRest rest;
 
   public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json,
-      WorkerRest rest) {
+      ValueTransport transport, ServerRuns serverRuns, WorkerRest rest) {
+    this.serverRuns = serverRuns;
+    this.transport = transport;
     this.rest = rest;
     this.workers = workers;
     this.jobs = jobs;
@@ -41,7 +50,25 @@ public class PlacementService {
     this.json = json;
   }
 
+  /**
+   * Where this job goes now.
+   *
+   * @param paused workers that can't take this job for a while, with the reason
+   * @param expectedHeapBytes what the job is expected to need (CWDI-333), null when unknown
+   */
   @Transactional(readOnly = true)
+  public PlacementDecision place(JobRow job, Set<String> excluded, Map<String, String> paused, Long expectedHeapBytes) {
+    Map<String, String> cannot = new HashMap<>(paused);
+    for (WorkerRow w : workers.findAll()) {
+      String why = problem(job, w);
+      if (why != null) {
+        cannot.put(w.workerId(), why);
+      }
+    }
+    return place(labels(job.requiredLabelsJson()), labels(job.preferredLabelsJson()), excluded, expectedHeapBytes,
+        cannot);
+  }
+
   public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded) {
     return place(requiredLabels, excluded, null);
   }
@@ -56,9 +83,26 @@ public class PlacementService {
   @Transactional(readOnly = true)
   public PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
       Set<String> excluded, Long expectedHeapBytes) {
-    PlacementDecision d = policy.place(requiredLabels, preferredLabels, loads(), excluded, expectedHeapBytes);
+    return place(requiredLabels, preferredLabels, excluded, expectedHeapBytes, Map.of());
+  }
+
+  private PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
+      Set<String> excluded, Long expectedHeapBytes, Map<String, String> cannot) {
+    PlacementDecision d = policy.place(requiredLabels, preferredLabels, loads(), excluded, expectedHeapBytes, cannot);
     log.debug("placement {} -> {}", requiredLabels, d.reason());
     return d;
+  }
+
+  /** Why this worker can't get this job, beyond labels, state and slots; null when it can. */
+  public String problem(JobRow job, WorkerRow w) {
+    if (job.server() != null) {
+      return serverRuns.problem(w, job.server().kettle());
+    }
+    if (w.can(ServerRunApprovals.SERVER_RUNS_ONLY)) {
+      return ServerRuns.OTHER_JOBS; // it would refuse this job
+    }
+    boolean hasValues = !labels(job.parametersJson()).isEmpty() || !labels(job.variablesJson()).isEmpty();
+    return hasValues ? transport.problem(w.advertisedUrl()) : null;
   }
 
   /**

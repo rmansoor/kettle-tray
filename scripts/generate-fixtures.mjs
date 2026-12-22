@@ -157,6 +157,13 @@ const eventsFor = (w) => {
 };
 
 // 24 h of 1-minute metric buckets for the main ONLINE worker.
+// Server runs (CWDI-325): the main worker is approved, a second one waits for an administrator.
+for (const w of workers) {
+  if (w.legacy) continue;
+  w.serverRuns = { state: 'not_offered', reason: 'The worker offers no keys for runs of the Pentaho Server.' };
+}
+workers[0].capabilities = [...workers[0].capabilities, 'server-runs-only'];
+workers[0].serverRuns = { state: 'approved', fingerprint: '43dc 98f0 7d96 aed3 dd38 6a32 efc8 7ccb', approvedBy: 'admin', approvedAt: workers[0].registeredAt };
 const main = workers[0];
 const points = [];
 let load = 1.5, heap = 0.4, slotsUsed = 2;
@@ -174,6 +181,8 @@ for (let t = NOW - 86400_000; t < NOW; t += 60_000) {
 }
 
 // Example request and response bodies for the worker endpoints.
+// Public keys only; made for these examples.
+const RUN_KEYS = [{"kty": "EC", "crv": "P-256", "x": "vaa4HzNfD6W_vz4V8_0l-F6D3FhvtqTPsoR2QoZc0r8", "y": "EvhnIqb2SilZ_sWpCyIPhFEYY62_15uEULCD75cs00M", "kid": "IdzYzlS8M__xs4dKRTPcbOuZjsbCx50hSS2kDxaBl_o", "use": "enc"}, {"kty": "EC", "crv": "P-256", "x": "G5o4ZjKO0pOcf0FkysUvS4iXthS9Ok43XlwGZpt0BRw", "y": "Ly7KzUEfzU85jM7tDWgG6TKGOhK2QFxqdoGxAvcBpUM", "kid": "aJteVWabpuYQIuJfb8jyeX1ru82PIIkB3IGJ0c7ME6o", "use": "sig"}];
 const registration = {
   workerId: main.workerId, name: main.name, advertisedUrl: main.advertisedUrl, pdiVersion: main.pdiVersion,
   javaVersion: main.javaVersion, os: main.os, cpuCores: main.cpuCores, maxHeapBytes: main.maxHeapBytes,
@@ -263,6 +272,7 @@ const files = {
   'runs.json': { runs, nextCursor: null },
   'metrics.json': { workerId: main.workerId, step: '1m', points },
   'registration.json': registration,
+  'registration-server-runs.json': { ...registration, capabilities: [...registration.capabilities, 'server-runs-only'], runKeys: RUN_KEYS },
   'lease.json': { workerId: main.workerId, workerState: 'ONLINE', leaseSeconds: LEASE_S, heartbeatSeconds: HEARTBEAT_S, workerSecret: 'q9Zp1x3TfV0b-sample-secret-4kLm8RwYc2Nd7Ue5Hj' },
   'lease-reregistered.json': { workerId: main.workerId, workerState: 'ONLINE', leaseSeconds: LEASE_S, heartbeatSeconds: HEARTBEAT_S },
   'error-worker-secret.json': { error: 'worker_secret_mismatch', message: 'Worker carte-worker-7f9c is registered with a different secret. An admin can reset it (POST /api/v1/workers/carte-worker-7f9c/reset-secret).' },

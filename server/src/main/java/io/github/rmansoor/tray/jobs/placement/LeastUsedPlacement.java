@@ -68,15 +68,21 @@ public class LeastUsedPlacement implements PlacementPolicy {
   @Override
   public PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
       Collection<WorkerLoad> workers, Set<String> excluded, Long expectedHeapBytes) {
+    return place(requiredLabels, preferredLabels, workers, excluded, expectedHeapBytes, Map.of());
+  }
+
+  @Override
+  public PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
+      Collection<WorkerLoad> workers, Set<String> excluded, Long expectedHeapBytes, Map<String, String> cannot) {
     Map<String, String> preferred = preferredLabels == null ? Map.of() : preferredLabels;
     record Scored(WorkerLoad w, double score, int matches) {}
     // A resting worker (CWDI-335) is passed over while another worker could take the job, busy or not: then the job
     // waits for that one. Only when no other worker could ever take it does a resting one get it.
-    boolean someoneAwake = workers.stream().anyMatch(w -> !w.isResting() && couldTake(w, requiredLabels, excluded));
+    boolean someoneAwake = workers.stream().anyMatch(w -> !w.isResting() && couldTake(w, requiredLabels, excluded) && !cannot.containsKey(w.workerId()));
     List<Scored> eligible = new ArrayList<>();
     List<Candidate> refused = new ArrayList<>();
     for (WorkerLoad w : workers) {
-      String why = excludedBecause(w, requiredLabels, excluded);
+      String why = excludedBecause(w, requiredLabels, excluded, cannot);
       if (why == null && w.isResting() && someoneAwake) {
         why = "resting until " + w.restingUntil() + " after failed runs";
       }
@@ -158,7 +164,8 @@ public class LeastUsedPlacement implements PlacementPolicy {
   }
 
   /** Null when the worker can take the job. */
-  static String excludedBecause(WorkerLoad w, Map<String, String> requiredLabels, Set<String> excluded) {
+  static String excludedBecause(WorkerLoad w, Map<String, String> requiredLabels, Set<String> excluded,
+      Map<String, String> cannot) {
     if (excluded.contains(w.workerId())) {
       return REFUSED;
     }
@@ -169,6 +176,9 @@ public class LeastUsedPlacement implements PlacementPolicy {
       if (!label.getValue().equals(w.labels().get(label.getKey()))) {
         return "lacks label " + label.getKey() + "=" + label.getValue();
       }
+    }
+    if (cannot.containsKey(w.workerId())) {
+      return cannot.get(w.workerId());
     }
     if (w.freeSlots() == 0) {
       return w.inFlight() > 0 ? "no free slot (" + w.inFlight() + " just dispatched)" : "no free slot";

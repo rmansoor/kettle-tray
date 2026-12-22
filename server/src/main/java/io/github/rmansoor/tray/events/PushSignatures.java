@@ -46,7 +46,7 @@ public class PushSignatures {
       return "an event push must carry the worker's " + HEADER + " header";
     }
     if (secretHash == null) {
-      return "this worker has no secret, so its pushes can't be checked; it must register again";
+      return "Tray can't check this worker's pushes until its next report";
     }
     Matcher m = FORMAT.matcher(header.trim());
     if (!m.matches()) {

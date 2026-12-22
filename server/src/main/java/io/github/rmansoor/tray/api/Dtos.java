@@ -38,7 +38,47 @@ public final class Dtos {
       Map<String, String> labels,
       @NotNull Instant startedAt,
       @Size(max = 16) List<@Size(max = 64) String> capabilities,
-      @Size(max = 256) List<@Valid @NotNull WorkerPlugin> plugins) {}
+      @Size(max = 256) List<@Valid @NotNull WorkerPlugin> plugins,
+      @Size(max = 2) List<@Valid RunKey> runKeys) {
+
+    /** The registration of a worker that offers no keys for server runs. */
+    public Registration(String workerId, String name, String advertisedUrl, String pdiVersion, String javaVersion,
+        String os, Integer cpuCores, Long maxHeapBytes, Integer slots, Map<String, String> labels, Instant startedAt,
+        List<String> capabilities) {
+      this(workerId, name, advertisedUrl, pdiVersion, javaVersion, os, cpuCores, maxHeapBytes, slots, labels,
+          startedAt, capabilities, null, null);
+    }
+  }
+
+  /**
+   * A public key of the worker for server runs, as a JWK (RFC 7517). {@code d} is only read to refuse a key that
+   * holds its private part.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record RunKey(
+      @Size(max = 8) String kty,
+      @Size(max = 16) String crv,
+      @Size(max = 64) String x,
+      @Size(max = 64) String y,
+      @Size(max = 8) String use,
+      @Size(max = 64) String kid,
+      @Size(max = 64) String d) {}
+
+  /**
+   * Whether Tray may send the worker runs of the Pentaho Server. {@code state}: {@code not_offered} (no keys, or not
+   * set to take server runs only), {@code not_secure} (its address isn't https), {@code needs_approval} or
+   * {@code approved}. {@code reason} says why in a sentence.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record ServerRuns(
+      String state,
+      String reason,
+      String fingerprint,
+      String approvedBy,
+      Instant approvedAt) {}
+
+  /** An administrator approves server runs for the keys whose fingerprint they compared with the worker's log. */
+  public record ServerRunsApproval(@NotBlank @Size(max = 64) String fingerprint) {}
 
   /**
    * One plugin a worker has installed (CWDI-364), sent at registration: Kettle loads plugins only at start, so the list
@@ -153,7 +193,8 @@ public final class Dtos {
       WorkerSnapshot snapshot,
       @JsonInclude(JsonInclude.Include.NON_NULL) String dispatchProblem,
       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean shuttingDown,
-      @JsonInclude(JsonInclude.Include.NON_NULL) WorkerRestInfo resting) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) WorkerRestInfo resting,
+      @JsonInclude(JsonInclude.Include.NON_NULL) ServerRuns serverRuns) {}
 
   /**
    * The worker rests after failed runs it caused (CWDI-335): no new runs until {@code until}, unless it is the only
@@ -197,6 +238,15 @@ public final class Dtos {
     public String toString() {
       return "RunLog[text=<" + text.length() + " characters>, nextLine=" + nextLine + ", truncated=" + truncated
           + ", more=" + more + ", running=" + running + "]";
+    }
+  }
+
+  /** GET /jobs/{jobId}/log (contract: JobLog). {@code toString} leaves the text out, as for {@link RunLog}. */
+  public record JobLog(String source, String text, int next, boolean truncated, boolean more, boolean running) {
+    @Override
+    public String toString() {
+      return "JobLog[source=" + source + ", text=<" + text.length() + " characters>, next=" + next + ", truncated="
+          + truncated + ", more=" + more + ", running=" + running + "]";
     }
   }
 
@@ -270,13 +320,23 @@ public final class Dtos {
    *     by it, so a rename or a move keeps the history. Tray doesn't send it to the worker.
    */
   public record JobSource(
-      @NotBlank @Pattern(regexp = "file|repository") String type,
+      @NotBlank @Pattern(regexp = "file|repository|server") String type,
       @NotBlank @Size(max = 1024) String path,
       @Size(max = 255) String repository,
-      @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String id) {
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String id,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Pattern(regexp = "\\d{1,3}\\.\\d{1,3}") String kettle) {
 
     public JobSource(String type, String path, String repository) {
-      this(type, path, repository, null);
+      this(type, path, repository, null, null);
+    }
+
+    public JobSource(String type, String path, String repository, String id) {
+      this(type, path, repository, id, null);
+    }
+
+    /** A pipeline of the Pentaho Server, for workers with this Kettle line. */
+    public static JobSource server(String path, String kettle) {
+      return new JobSource("server", path, null, null, kettle);
     }
   }
 
@@ -329,7 +389,19 @@ public final class Dtos {
       @Min(1) @Max(5) Integer maxAttempts,
       Map<String, String> preferredLabels,
       @Size(max = 128) String owner,
-      @Size(max = 255) String project) {
+      @Size(max = 255) String project,
+      @Pattern(regexp = "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}") String runId,
+      Boolean needsAllSteps,
+      @Size(max = 255) String requestedBy,
+      @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin) {
+
+    /** Without the parts of a run of the Pentaho Server. */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts, Map<String, String> preferredLabels, String owner, String project) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
+          preferredLabels, owner, project, null, null, null, null);
+    }
 
     /** Without owner and project (CWDI-334). */
     public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
@@ -376,7 +448,15 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> preferredLabels,
       String owner,
       @JsonInclude(JsonInclude.Include.NON_NULL) String project,
-      @JsonInclude(JsonInclude.Include.NON_NULL) String waitingCode) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) String waitingCode,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String runId,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean needsAllSteps,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String requestedBy,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String origin,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Assignment assignment) {}
+
+  /** Who has a server run now; only for its submitter. {@code attempt} is the job's dispatch number. */
+  public record Assignment(String workerId, int attempt, RunKey encryptionKey, RunKey signingKey) {}
 
   /**
    * How long a queued job will probably wait for a worker (CWDI-336): a range, never a promise. {@code maxMs} is null
@@ -389,6 +469,7 @@ public final class Dtos {
   /** One time Tray sent the job to a worker (CWDI-190). {@code counted} is false for a refusal. */
   public record JobAttempt(
       int attempt,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Integer dispatch,
       boolean counted,
       String workerId,
       String carteId,

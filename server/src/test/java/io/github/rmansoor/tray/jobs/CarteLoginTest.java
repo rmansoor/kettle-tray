@@ -59,7 +59,7 @@ class CarteLoginTest {
 
   private CarteClient client(CarteLogin login, WorkerRow row, String secretHash) {
     when(workers.find("w1")).thenReturn(Optional.ofNullable(row));
-    when(workers.findSecretHash("w1")).thenReturn(secretHash);
+    when(workers.findSigningHash("w1")).thenReturn(secretHash);
     doAnswer(i -> new WorkerTarget(URI.create(i.getArgument(0)), "etl-1", InetAddress.getLoopbackAddress()))
         .when(dialer).target(any());
     return new CarteClient(dialer, login, JsonMapper.builder().build(), workers, Clock.systemUTC());
@@ -67,7 +67,7 @@ class CarteLoginTest {
 
   /** Starts and stops a run, and returns the requests that went out. */
   private List<ClassicHttpRequest> startAndStop(CarteClient client, String dialled) throws Exception {
-    client.start("w1", dialled, "job-1", "job", "file", "/etl/a.kjb", null, Map.of(), Map.of());
+    client.start("w1", dialled, "job-1", "job", "file", "/etl/a.kjb", null, Map.of(), Map.of(), null);
     client.stop("w1", dialled, "job", "a", "carte-1");
     ArgumentCaptor<ClassicHttpRequest> sent = ArgumentCaptor.forClass(ClassicHttpRequest.class);
     verify(dialer, atLeast(0)).execute(any(), sent.capture(), any());
@@ -76,7 +76,7 @@ class CarteLoginTest {
 
   private void assertNothingSent(CarteLogin login, WorkerRow row, String dialled, String why) throws Exception {
     CarteClient client = client(login, row, null);
-    var outcome = client.start("w1", dialled, "job-1", "job", "file", "/etl/a.kjb", null, Map.of(), Map.of());
+    var outcome = client.start("w1", dialled, "job-1", "job", "file", "/etl/a.kjb", null, Map.of(), Map.of(), null);
     assertThat(outcome).isInstanceOf(Refused.class);
     assertThat(((Refused) outcome).message()).contains(why);
     assertThat(client.stop("w1", dialled, "job", "a", "carte-1")).contains(why)
@@ -96,7 +96,8 @@ class CarteLoginTest {
 
   @Test
   void aSigningWorkerWithoutAStoredSecretIsRefusedRatherThanSentTheLogin() throws Exception {
-    assertNothingSent(login("cluster", RANGES, true), worker(HTTPS, "signed-dispatch"), HTTPS, "Tray has no secret");
+    assertNothingSent(login("cluster", RANGES, true), worker(HTTPS, "signed-dispatch"), HTTPS,
+        "Tray can't sign calls to this worker until its next report");
   }
 
   @Test
@@ -148,7 +149,7 @@ class CarteLoginTest {
   @Test
   void aCarteLoginPromptFromASigningWorkerSaysToUpgradeItsEngine() {
     CarteClient client = client(login("cluster", RANGES, false), worker(HTTPS, "signed-dispatch"), "ab".repeat(32));
-    assertThat(((Refused) client.classify(401, "<html>", true)).message()).contains("Upgrade the engine");
-    assertThat(((Refused) client.classify(401, "<html>", false)).message()).contains("check tray.carte.username");
+    assertThat(((Refused) client.classify(401, "<html>", true, false)).message()).contains("Upgrade the engine");
+    assertThat(((Refused) client.classify(401, "<html>", false, false)).message()).contains("check tray.carte.username");
   }
 }

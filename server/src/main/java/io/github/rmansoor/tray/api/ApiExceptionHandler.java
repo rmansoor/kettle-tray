@@ -23,7 +23,11 @@ class ApiExceptionHandler {
 
   @ExceptionHandler(ApiException.class)
   ResponseEntity<ErrorBody> api(ApiException e) {
-    return ResponseEntity.status(e.status()).body(new ErrorBody(e.code(), e.getMessage()));
+    ResponseEntity.BodyBuilder answer = ResponseEntity.status(e.status());
+    if (e.retryAfterSeconds() != null) {
+      answer.header("Retry-After", String.valueOf(e.retryAfterSeconds()));
+    }
+    return answer.body(new ErrorBody(e.code(), e.getMessage()));
   }
 
   @ExceptionHandler(MethodArgumentNotValidException.class)

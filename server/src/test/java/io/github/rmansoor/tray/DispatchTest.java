@@ -33,7 +33,8 @@ import org.springframework.test.context.TestPropertySource;
     "tray.carte.username=cluster",
     "tray.carte.password=cluster-pass",
     "tray.carte.allow-http=true",
-    "tray.workers.allowed-cidrs=127.0.0.0/8",
+    "tray.workers.allowed-cidrs=127.0.0.0/8,192.0.2.0/24",
+    "tray.workers.connect-timeout=300ms",
     "tray.workers.read-timeout=1s"})
 class DispatchTest extends ApiTestSupport {
 
@@ -42,6 +43,7 @@ class DispatchTest extends ApiTestSupport {
   @Autowired Dispatcher dispatcher;
   @Autowired io.github.rmansoor.tray.jobs.JobSupervisor supervisor;
   @Autowired io.github.rmansoor.tray.registry.Reaper reaper;
+  @Autowired io.github.rmansoor.tray.registry.WorkerSecrets workerSecrets;
 
   /** A Carte that answers /kettle/trayRun as told, and keeps what it was sent. */
   static final class StubCarte {
@@ -164,6 +166,36 @@ class DispatchTest extends ApiTestSupport {
 
   private JsonNode job(String id) throws Exception {
     return JSON.readTree(body(adminGet("/api/v1/jobs/{id}", id).andExpect(status().isOk())));
+  }
+
+  @Test
+  void valuesWaitForAWorkerWithHttpsOrOnThisMachine() throws Exception {
+    // 192.0.2.0/24 is set aside for documentation: nothing answers there.
+    register(registration("far", "far", "http://192.0.2.10:8081", "{}")).andExpect(status().isOk());
+    beatRuns("far", 0, "");
+    String withValues = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(withValues);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("placement").asText()).startsWith("waiting:").contains("far has an http:// address")
+        .contains("tray.dispatch.values-allow-http");
+    assertThat(JSON.readTree(body(adminGet("/api/v1/jobs/{id}/placement", withValues))).get("workerId").isNull()).isTrue();
+
+    StubCarte near = worker("near", 0);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(near.bodies.get(0).at("/parameters/DB_PASSWORD").asText()).isEqualTo("s3cret");
+    assertThat(job(withValues).get("workerId").asText()).isEqualTo("near");
+  }
+
+  @Test
+  void aJobWithoutValuesStillGoesOverHttp() throws Exception {
+    register(registration("far", "far", "http://192.0.2.10:8081", "{}")).andExpect(status().isOk());
+    beatRuns("far", 0, "");
+    String id = JSON.readTree(body(mvc.perform(post("/api/v1/jobs").header("Authorization", "Bearer " + SUBMIT_TOKEN)
+        .contentType(MediaType.APPLICATION_JSON).content("{\"kind\":\"trans\",\"source\":{\"type\":\"file\",\"path\":\"/a.ktr\"}}"))
+        .andExpect(status().isCreated()))).get("jobId").asText();
+    dispatcher.dispatchOnce();
+    assertThat(JSON.readTree(body(adminGet("/api/v1/jobs/{id}/attempts", id))).toString()).as("Tray tried it").contains("\"far\"");
   }
 
   @Test
@@ -524,8 +556,11 @@ class DispatchTest extends ApiTestSupport {
 
     beatRuns("w1", 0, run("carte-9", id, "Stopped", "2026-12-08T10:00:20Z"));
     assertThat(job(id).get("state").asText()).isEqualTo("CANCELLED");
+    // Cancelling again is fine: the job stays cancelled, and Carte isn't asked a second time.
     mvc.perform(post("/api/v1/jobs/{id}/cancel", id).header("Authorization", "Bearer " + SUBMIT_TOKEN))
-        .andExpect(status().isConflict());
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.state").value("CANCELLED"));
+    assertThat(w.stops).hasSize(1);
   }
 
   @Test
@@ -727,6 +762,38 @@ class DispatchTest extends ApiTestSupport {
   }
 
   // ---- CWDI-217: workers whose plugin checks Tray's signature.
+
+  @Test
+  void afterARestartTrayWaitsForTheWorkersNextHeartbeat() throws Exception {
+    StubCarte w = signingWorker("w1");
+    String running = submit("\"timeoutSeconds\":60");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    beatRuns("w1", 1, run("carte-1", running, "Running", null));
+    String queued = submit(null);
+    int calls = w.signed.size();
+
+    // What Tray signs with is in its memory only.
+    ((Map<?, ?>) org.springframework.test.util.ReflectionTestUtils.getField(workerSecrets, "signing")).clear();
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    assertThat(job(queued).get("state").asText()).isEqualTo("QUEUED");
+    assertThat(job(queued).get("placement").asText()).startsWith("waiting: w1: Tray can't sign calls");
+    mvc.perform(post("/api/v1/jobs/{id}/cancel", running).header("Authorization", "Bearer " + SUBMIT_TOKEN))
+        .andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("try_again"))
+        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header().string("Retry-After", "15"));
+    assertThat(job(running).get("state").asText()).as("not cancelled while its run goes on").isEqualTo("RUNNING");
+    clock.set(java.time.Instant.parse("2026-12-08T10:01:30Z"));
+    supervisor.superviseOnce();
+    assertThat(job(running).get("state").asText()).as("the timeout waits too").isEqualTo("RUNNING");
+    assertThat(w.signed).hasSize(calls);
+    assertThat(w.auth.stream().filter(java.util.Objects::nonNull)).as("never the shared login instead").isEmpty();
+
+    beatRuns("w1", 1, run("carte-1", running, "Running", null));
+    supervisor.superviseOnce();
+    assertThat(job(running).get("state").asText()).isEqualTo("FAILED");
+    assertThat(w.trayStops).hasSize(1);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(queued).get("attempts").asInt()).isEqualTo(1);
+  }
 
   /** A worker that advertises signed-dispatch, so Tray signs its calls with the worker's secret. */
   private StubCarte signingWorker(String id) throws Exception {

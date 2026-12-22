@@ -33,7 +33,7 @@ class FairSharingTest extends ApiTestSupport {
 
   private String submitAs(String caller, String name, String owner, String project, Integer priority) {
     return jobs.submit(new JobSubmission("trans", new JobSource("file", "/etl/" + name + ".ktr", null), name, null, null,
-        null, priority, null, null, null, owner, project), caller).jobId();
+        null, priority, null, null, null, owner, project), caller).job().jobId();
   }
 
   private void running(String jobId) {

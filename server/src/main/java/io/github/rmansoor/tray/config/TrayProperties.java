@@ -70,7 +70,7 @@ public record TrayProperties(
     placement = placement == null ? Placement.defaults() : placement;
     runs = runs == null ? new Runs(14, false, Runs.LOG_TIMEOUT, Runs.LOST_AFTER) : runs;
     carte = carte == null ? new Carte("", "", false) : carte;
-    dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2), Dispatch.REFUSED_RETRY) : dispatch;
+    dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2), false, Dispatch.REFUSED_RETRY) : dispatch;
     submitToken = submitToken == null ? "" : submitToken.trim();
     if (!submitToken.isEmpty()) {
       if (submitToken.length() < 16) {
@@ -168,8 +168,11 @@ public record TrayProperties(
   /**
    * @param ackTimeout a job still DISPATCHED this long after Tray sent it, with no run reported by its worker, is
    *     lost (CWDI-190)
+   * @param valuesAllowHttp lets parameter and variable values go to workers with an {@code http://} address, unencrypted
+   * @param refusedRetry how long a worker that refused a job is left out for it (CWDI-328)
    */
-  public record Dispatch(@DefaultValue("2m") Duration ackTimeout, @DefaultValue("2m") Duration refusedRetry) {
+  public record Dispatch(@DefaultValue("2m") Duration ackTimeout, @DefaultValue("false") boolean valuesAllowHttp,
+      @DefaultValue("2m") Duration refusedRetry) {
 
     /** How long a worker that refused a job is left out for it before it is asked again (CWDI-328). */
     public static final Duration REFUSED_RETRY = Duration.ofMinutes(2);
@@ -186,7 +189,8 @@ public record TrayProperties(
   }
 
   /**
-   * @param retentionDays runs not updated for this long are deleted (CWDI-175), and their logs with them (CWDI-250)
+   * @param retentionDays runs not updated for this long are deleted (CWDI-175), and their logs with them (CWDI-250);
+   *     so are jobs that ended this long ago
    * @param logAllowHttp lets Tray fetch run logs from {@code http://} workers, where they travel unencrypted (CWDI-230)
    * @param logTimeout the most time a worker may take over one log request, up to its last byte; connecting has its own
    *     limit (tray.workers.connect-timeout). Shorter than the 5 s the Pentaho Server proxy waits by default, so the

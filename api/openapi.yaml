@@ -234,9 +234,54 @@ paths:
       summary: Forget a worker's secret (for a rebuilt machine or a lost volume)
       description: |
         The worker's next registration gets a new secret. Until then its heartbeats and deregistration answer 404,
-        which makes it register again.
+        which makes it register again. It also ends the approval of server runs on the worker.
       responses:
         '204': { description: Reset. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /workers/{id}/server-runs:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    put:
+      tags: [admin]
+      operationId: approveServerRuns
+      summary: Approve runs of the Pentaho Server on a worker
+      description: |
+        For the keys whose fingerprint the administrator compared with the one in the worker's log. A different
+        fingerprint is refused (409 `fingerprint_mismatch`), as is a worker whose `serverRuns.state` isn't
+        `needs_approval` (409, with the reason). The approval holds while the worker has these keys, this address and
+        these labels, and until its secret is reset. Audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fingerprint]
+              additionalProperties: false
+              properties:
+                fingerprint: { type: string, maxLength: 64, description: Spaces and case don't matter. }
+      responses:
+        '200':
+          description: Approved.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [admin]
+      operationId: endServerRuns
+      summary: End the approval of runs of the Pentaho Server on a worker
+      description: Nothing changes when there is no approval. Audited.
+      responses:
+        '200':
+          description: Ended.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
 
@@ -976,10 +1021,20 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Job' }
+        '200':
+          description: This submitter queued this `runId` before, with the same contents. The job is that first one, as it is now.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
           description: The source is outside the caller's allowed folders (`source_not_allowed`), or the token may not submit.
+        '409':
+          description: |
+            For a `server` source. `run_id_used`: the `runId` belongs to a job with other contents. `server_unknown`: Tray
+            has no server address for this submitter (`tray.server-runs.servers.<submitter>`). `link_not_secure`: the request
+            came over plain http from another machine.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1165,6 +1220,97 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/JobNotFound' }
 
+  /jobs/by-run/{runId}:
+    get:
+      tags: [jobs]
+      operationId: getJobByRunId
+      summary: One's own run of the Pentaho Server, by the id it was submitted with
+      description: |
+        For the submitter only. While a worker has the run, the answer says which one, with the dispatch number and the
+        public keys the server needs to answer that worker (`assignment`). It is there from before Tray calls the worker.
+        Only over https, or from Tray's own machine.
+      security:
+        - submitToken: []
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ServerRunId' }
+      responses:
+        '200':
+          description: The job. Never cached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Job' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: '`unknown_run`: there is no such run, or it is another submitter''s.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: '`link_not_secure`: the request came over plain http from another machine.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /jobs/{jobId}/log:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [jobs]
+      operationId: getJobLog
+      summary: The log of a job, or of one's own run of the Pentaho Server
+      description: |
+        For administrators any job; for a submitter only its own jobs with a `server` source, and only over https. From the
+        worker while it has the run, then the one Tray keeps, if it keeps any. Never cached. Every call is written
+        to the audit log before anything is sent.
+
+        Start without parameters. Then send the last answer's `source` and `next` (as `from`): at once while `more` is
+        true, later while `running` is true. When an answer has another `source` than you sent, it starts anew, so replace
+        the text you have.
+
+        The worker sends the end of its log first; `truncated` says that there was more before it. A worker with an
+        `http://` address sends none unless both sides allow it, as for `/runs/{workerId}/{carteId}/log`.
+      security:
+        - submitToken: []
+        - adminToken: []
+      parameters:
+        - name: source
+          in: query
+          schema: { type: string, enum: [worker, kept] }
+        - name: from
+          in: query
+          description: The previous answer's `next`; needs `source`.
+          schema: { type: integer, format: int32, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: Part of the log.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobLog' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: |
+            `unknown_job`: there is no such job, or the caller may not read its log. `log_gone`: there is no log of this job and
+            there won't be one.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            `log_not_yet`: the run hasn't started, or Tray is still fetching its log; `Retry-After` says when to ask again.
+            `link_not_secure`: a submitter asked over plain http from another machine. `audit_off` and `kept_log_locked` as
+            for a kept log; every other code as for
+            `/runs/{workerId}/{carteId}/log`.
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds; only with `log_not_yet`. }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /jobs/{jobId}/cancel:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -1174,7 +1320,7 @@ paths:
       summary: Cancel a job that hasn't ended
       description: |
         A `QUEUED` job leaves the queue. A `DISPATCHED` or `RUNNING` one is marked `CANCELLED` and Tray asks its
-        worker's Carte to stop the run (`stopTrans` / `stopJob`, CWDI-190). A job that has ended answers 409.
+        worker's Carte to stop the run (`stopTrans` / `stopJob`, CWDI-190). Cancelling a cancelled job again answers 200 and changes nothing.
       security:
         - submitToken: []
         - adminToken: []
@@ -1186,7 +1332,16 @@ paths:
               schema: { $ref: '#/components/schemas/Job' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/JobNotFound' }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '409':
+          description: |
+            `invalid_state`: the job has already ended by itself. `try_again`: Tray can't ask the worker to stop the run
+            before the worker's next report, because Tray has just started or the worker's secret was reset; the
+            `Retry-After` header says when to try again.
+          headers:
+            Retry-After: { schema: { type: integer }, description: Seconds; only with `try_again`. }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /kettle/registerSlave/:
     servers:
@@ -1355,6 +1510,46 @@ components:
         startedAt: { type: string, format: date-time }
         capabilities: { $ref: '#/components/schemas/Capabilities' }
         plugins: { $ref: '#/components/schemas/WorkerPlugins' }
+        runKeys:
+          type: array
+          maxItems: 2
+          description: |
+            The worker's two public keys for runs of the Pentaho Server: one to receive a run's package (`use: enc`),
+            one to sign its claims (`use: sig`). Both are P-256 JWKs with their thumbprint (RFC 7638) as `kid`. A key
+            with a private part, on another curve, with a wrong `kid`, or one key for both uses is refused (400), and
+            nothing is stored. Omit them when the worker takes no server runs.
+          items: { $ref: '#/components/schemas/RunKey' }
+
+    RunKey:
+      type: object
+      required: [kty, crv, x, y, use, kid]
+      properties:
+        kty: { type: string, const: EC }
+        crv: { type: string, const: P-256 }
+        x: { type: string, description: "Unpadded base64url, 32 bytes." }
+        y: { type: string, description: "Unpadded base64url, 32 bytes." }
+        use: { type: string, enum: [enc, sig] }
+        kid: { type: string, description: The key's thumbprint (RFC 7638). }
+
+    ServerRuns:
+      type: object
+      required: [state]
+      description: |
+        Whether Tray may send the worker runs of the Pentaho Server. That needs an administrator's approval, always,
+        given for the worker's keys, its address and its labels. When one of them changes, or the worker's secret is
+        reset, the approval ends.
+      properties:
+        state:
+          type: string
+          enum: [not_offered, not_secure, needs_approval, approved]
+          description: |
+            `not_offered`: the worker sent no keys, or doesn't have `server-runs-only`. `not_secure`: its address isn't
+            https (loopback excepted). `needs_approval`: an administrator compares `fingerprint` with the worker's log
+            and approves. `approved`.
+        reason: { type: string, description: "Why it isn't approved, in a sentence." }
+        fingerprint: { type: string, examples: ['3f2a 9c01 77de 0b4e 5a6c 1d2e 8f90 ab12'] }
+        approvedBy: { type: string }
+        approvedAt: { type: string, format: date-time }
 
     Lease:
       type: object
@@ -1485,7 +1680,9 @@ components:
         (CWDI-247): the same for its runs' steps, entries and layout (`/kettle/trayDetails/`). `run-control` (CWDI-247):
         it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`). `rows`
         (CWDI-332): it runs a transformation and streams one step's rows back (`/kettle/trayRows/`), under the same
-        https rule as `run-log`. Unknown values are ignored.
+        https rule as `run-log`. `server-runs-only`: the worker is set to refuse jobs from a file or its own repository,
+        so it takes only runs of the Pentaho Server; it needs `signed-dispatch` too, and without it the worker gets none
+        (see `serverRuns`). Unknown values are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:
@@ -1531,6 +1728,7 @@ components:
             True while the worker is shutting down: it drained itself (CWDI-181), or refused a job for that reason. An admin can't
             resume it; it takes jobs again when it registers again. Absent otherwise.
         resting: { $ref: '#/components/schemas/WorkerRest' }
+        serverRuns: { $ref: '#/components/schemas/ServerRuns' }
 
     WorkerRest:
       type: object
@@ -1820,7 +2018,20 @@ components:
         * `worker_restarted`: the worker came back as a new process, which doesn't have the run.
         * `worker_gone`: the worker went offline or deregistered.
         * `not_reported`: Tray sent the job, and its worker didn't report the run within `tray.dispatch.ack-timeout`.
-      examples: [worker_restarted, worker_gone, not_reported]
+
+        A run of the Pentaho Server has no sentence in Tray, only a code, so these come for it as well:
+
+        * `run_failed`: the run ended with errors; its log says which.
+        * `run_stopped`: it was stopped on the worker.
+        * `run_rejected`: the worker found the job invalid.
+        * `run_refused`: a worker didn't start it. The job waits (`waitingCode`), and Tray tries another worker, or
+          the same one again after `tray.dispatch.refused-retry`.
+        * `no_worker_left`: no longer sent; older Trays failed a job that every worker refused. Readers may keep it.
+        * `server_unreachable`: no worker could reach the Pentaho Server. While the job is queued, Tray tries again after a
+          pause; it fails after `tray.server-runs.give-up-after` (15 minutes).
+        * `timed_out`: it took longer than `timeoutSeconds`.
+        * `cancelled`: somebody cancelled the job.
+      examples: [worker_restarted, worker_gone, not_reported, run_failed]
 
     JobAttempt:
       type: object
@@ -1828,6 +2039,10 @@ components:
       required: [attempt, counted, workerId, carteId, dispatchedAt, startedAt, endedAt, outcome, error]
       properties:
         attempt: { type: integer, minimum: 0, description: The job's attempt number when this dispatch ended. }
+        dispatch:
+          type: integer
+          minimum: 1
+          description: Counts every time Tray sent the job to a worker, refusals included. Absent for older entries.
         counted: { type: boolean, description: "False for a refusal, which doesn't use up an attempt." }
         workerId: { type: [string, 'null'] }
         carteId: { type: [string, 'null'] }
@@ -1847,8 +2062,11 @@ components:
       properties:
         type:
           type: string
-          enum: [file, repository]
-          description: '`file`: a .ktr/.kjb path or URL the worker can read. `repository`: a path in the PDI repository.'
+          enum: [file, repository, server]
+          description: |
+            `file`: a .ktr/.kjb path or URL the worker can read. `repository`: a path in the PDI repository. `server`: the
+            worker fetches the run from the Pentaho Server that submits the job, at the address in
+            `tray.server-runs.servers.<submitter>`. `path` is then only for lists.
         path: { type: string, minLength: 1, maxLength: 1024, examples: [/etl/load_dw.kjb, /public/etl/load_dw] }
         repository: { type: string, maxLength: 255, description: 'Repository name, for `repository` sources.' }
         id:
@@ -1858,6 +2076,11 @@ components:
             The repository's stable id for the file, when it has one (CWDI-333). Tray keys the pipeline's run history
             by it, so renaming or moving the file keeps what Tray learned; without it, history follows kind, source
             type, repository and path. Not sent to the worker.
+        kettle:
+          type: string
+          pattern: '^\d{1,3}\.\d{1,3}$'
+          examples: ['11.1']
+          description: Required for a `server` source, and only for that. Only workers with this Kettle line get the job.
 
     NamedValues:
       type: object
@@ -1951,6 +2174,54 @@ components:
             The project the job belongs to (CWDI-334). `tray.fairness.max-running-per-project`, or a project's own
             `tray.fairness.projects.<name>`, limits how many of its jobs run at once. Jobs without a project have no
             project limit.
+        runId: { $ref: '#/components/schemas/ServerRunId' }
+        needsAllSteps: { type: boolean, default: true, description: 'For a `server` source: the run needs a worker that allows every step.' }
+        requestedBy: { $ref: '#/components/schemas/RequestedBy' }
+        origin: { $ref: '#/components/schemas/RunOrigin' }
+
+    JobLog:
+      type: object
+      additionalProperties: false
+      required: [source, text, next, truncated, more, running]
+      properties:
+        source: { type: string, enum: [worker, kept], description: Where this part comes from. }
+        text: { type: string }
+        next: { type: integer, minimum: 0, description: 'Send it as `from`, with `source`, to continue.' }
+        truncated: { type: boolean, description: The log had more before this. }
+        more: { type: boolean, description: The next part is ready now. }
+        running: { type: boolean, description: 'The run goes on, so more may come later.' }
+
+    Assignment:
+      type: object
+      additionalProperties: false
+      required: [workerId, attempt, encryptionKey, signingKey]
+      description: |
+        Only in the answer for a run id, and only while a worker has the run and is still approved with the keys it had
+        when Tray sent it the run.
+      properties:
+        workerId: { type: string }
+        attempt:
+          type: integer
+          minimum: 1
+          description: Counts every time Tray sent the run to a worker, refusals included, so no two have the same number.
+        encryptionKey: { $ref: '#/components/schemas/RunKey' }
+        signingKey: { $ref: '#/components/schemas/RunKey' }
+
+    ServerRunId:
+      type: string
+      format: uuid
+      description: |
+        The id the Pentaho Server gave the run. Required for a `server` source, and only for that. It is unique per
+        submitter for as long as Tray keeps the job.
+    RequestedBy:
+      type: string
+      maxLength: 255
+      description: Who started the run on the Pentaho Server; required for a `server` source. For lists and audit only, never for rights.
+    RunOrigin:
+      type: string
+      pattern: '^[A-Z][A-Z_]{0,31}$'
+      examples: [DESIGNER]
+      description: What started the run on the Pentaho Server. For lists and audit only.
 
     PlacementPreview:
       type: object
@@ -2012,7 +2283,8 @@ components:
           maxLength: 32
           description: |
             Who queued the job: `admin`, `submitter` (the default `tray.submit-token`), or the name of a named submit
-            token (`tray.submitters.<name>`, CWDI-209). Only that submitter (or an admin) may read the run's live events.
+            token (`tray.submitters.<name>`, CWDI-209). Only that submitter (or an admin) may read or cancel
+            the job and read the run's live events; for anyone else it is `unknown_job`.
         workerId: { type: [string, 'null'] }
         carteId: { type: [string, 'null'], description: "The run's Carte object id on the worker, once known." }
         dispatchedAt: { type: [string, 'null'], format: date-time }
@@ -2025,7 +2297,8 @@ components:
           type: [string, 'null']
           description: |
             Why the job failed, or, while it is queued again, why the last worker didn't start it (that worker is
-            then skipped for this job). A refusal doesn't count as an attempt.
+            then skipped for this job). A refusal doesn't count as an attempt. Always null for a `server` source, which
+            has only an `errorCode`.
         errorCode: { $ref: '#/components/schemas/ErrorCode' }
         expected: { $ref: '#/components/schemas/Expected' }
         expectedWait: { $ref: '#/components/schemas/ExpectedWait' }
@@ -2035,22 +2308,31 @@ components:
         owner: { type: string, description: 'Whom the job counts for in fair sharing (CWDI-334): its owner, else its submitter.' }
         project: { type: string, description: The job's project (CWDI-334); absent when it has none. }
         waitingCode: { $ref: '#/components/schemas/WaitingCode' }
+        runId: { $ref: '#/components/schemas/ServerRunId' }
+        needsAllSteps: { type: boolean, description: 'Only for a `server` source.' }
+        requestedBy: { $ref: '#/components/schemas/RequestedBy' }
+        origin: { $ref: '#/components/schemas/RunOrigin' }
+        assignment: { $ref: '#/components/schemas/Assignment' }
 
     WaitingCode:
       type: string
-      enum: [no_worker, all_busy, no_matching_worker, held_fair_share, workers_refused, setting_missing]
+      enum: [no_worker, all_busy, no_matching_worker, held_fair_share, workers_refused, setting_missing, server_unreachable]
       description: |
         Why a queued job waits (CWDI-328); present only while it is queued. A job never fails for want of a worker:
         it waits until its caller's waiting limit. Callers put the code into their own words for anyone who may see
         the job; `placement` has the details (worker ids, settings), which are for administrators only.
         - `no_worker`: no worker is connected.
         - `all_busy`: every worker that could run it is busy, or resting after failed runs.
-        - `no_matching_worker`: workers are connected, but none has the job's required labels.
+        - `no_matching_worker`: workers are connected, but none has the job's required labels (for a run of the
+          Pentaho Server: its Kettle line).
         - `held_fair_share`: its owner or project already has as many jobs running as allowed (CWDI-334).
         - `workers_refused`: the workers that could run it didn't start it; after `tray.dispatch.refused-retry`
           (2 minutes) they are asked again.
         - `setting_missing`: Tray's settings keep it from using those workers (for example
-          `tray.workers.allowed-cidrs`); an administrator must change them, and the job starts once they have.
+          `tray.workers.allowed-cidrs`), or, for a run of the Pentaho Server, no such worker is approved for it yet;
+          an administrator must act, and the job starts once they have.
+        - `server_unreachable`: a run of the Pentaho Server: the workers that could run it couldn't reach the server,
+          and are asked again after a pause; Tray gives up after `tray.server-runs.give-up-after`.
 
     ExpectedWait:
       type: object

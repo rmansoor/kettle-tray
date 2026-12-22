@@ -7,11 +7,28 @@ public class ApiException extends RuntimeException {
 
   private final HttpStatus status;
   private final String code;
+  private final Integer retryAfterSeconds;
 
   public ApiException(HttpStatus status, String code, String message) {
+    this(status, code, message, null);
+  }
+
+  /** @param retryAfterSeconds when the same request may work, for the Retry-After header; null when it won't */
+  public ApiException(HttpStatus status, String code, String message, Integer retryAfterSeconds) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+
+  /** 409 for something that works again by itself in a moment, unlike {@link #invalidState}. */
+  public static ApiException tryAgain(String message, int retryAfterSeconds) {
+    return new ApiException(HttpStatus.CONFLICT, "try_again", message, retryAfterSeconds);
+  }
+
+  /** For the Retry-After header; null when there is none. */
+  public Integer retryAfterSeconds() {
+    return retryAfterSeconds;
   }
 
   public HttpStatus status() {

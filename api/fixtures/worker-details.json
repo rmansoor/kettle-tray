@@ -19,7 +19,8 @@
       "signed-dispatch",
       "run-log",
       "run-details",
-      "run-control"
+      "run-control",
+      "server-runs-only"
     ],
     "startedAt": "2026-12-07T12:05:00Z",
     "registeredAt": "2026-12-07T12:05:04Z",
@@ -38,6 +39,12 @@
         "slotsInUse": 3
       },
       "runningCount": 3
+    },
+    "serverRuns": {
+      "state": "approved",
+      "fingerprint": "43dc 98f0 7d96 aed3 dd38 6a32 efc8 7ccb",
+      "approvedBy": "admin",
+      "approvedAt": "2026-12-07T12:05:04Z"
     },
     "events": [
       {
@@ -88,6 +95,10 @@
         "slotsInUse": 1
       },
       "runningCount": 1
+    },
+    "serverRuns": {
+      "state": "not_offered",
+      "reason": "The worker offers no keys for runs of the Pentaho Server."
     },
     "events": [
       {
@@ -143,6 +154,10 @@
       },
       "runningCount": 2
     },
+    "serverRuns": {
+      "state": "not_offered",
+      "reason": "The worker offers no keys for runs of the Pentaho Server."
+    },
     "events": [
       {
         "at": "2026-12-08T10:04:53Z",
@@ -183,6 +198,10 @@
     "leaseExpiresAt": null,
     "heartbeatSeconds": 15,
     "snapshot": null,
+    "serverRuns": {
+      "state": "not_offered",
+      "reason": "The worker offers no keys for runs of the Pentaho Server."
+    },
     "events": [
       {
         "at": "2026-12-08T07:06:00Z",
@@ -235,6 +254,10 @@
     "leaseExpiresAt": null,
     "heartbeatSeconds": 15,
     "snapshot": null,
+    "serverRuns": {
+      "state": "not_offered",
+      "reason": "The worker offers no keys for runs of the Pentaho Server."
+    },
     "events": [
       {
         "at": "2026-12-08T06:05:04Z",
@@ -273,6 +296,10 @@
     "leaseExpiresAt": null,
     "heartbeatSeconds": 15,
     "snapshot": null,
+    "serverRuns": {
+      "state": "not_offered",
+      "reason": "The worker offers no keys for runs of the Pentaho Server."
+    },
     "events": [
       {
         "at": "2026-12-07T08:05:02Z",

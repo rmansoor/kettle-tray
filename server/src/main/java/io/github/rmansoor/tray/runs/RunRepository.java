@@ -60,18 +60,18 @@ public class RunRepository {
   public void upsert(RunRow r) {
     int updated = jdbc.sql("""
             UPDATE tray_run SET tray_job_id = COALESCE(?, tray_job_id), kind = ?, name = ?, state = ?, status = ?,
-              error = ?, error_code = NULL, started_at = COALESCE(?, started_at), ended_at = ?, updated_at = ?
+              error = ?, error_code = ?, started_at = COALESCE(?, started_at), ended_at = ?, updated_at = ?
             WHERE worker_id = ? AND carte_id = ?""")
-        .params(r.trayJobId(), r.kind(), r.name(), r.state().wire(), r.status(), r.error(), ts(r.startedAt()),
+        .params(r.trayJobId(), r.kind(), r.name(), r.state().wire(), r.status(), r.error(), r.errorCode(), ts(r.startedAt()),
             ts(r.endedAt()), ts(r.updatedAt()), r.workerId(), r.carteId())
         .update();
     if (updated == 0) {
       jdbc.sql("""
-              INSERT INTO tray_run (worker_id, carte_id, tray_job_id, kind, name, state, status, error, started_at,
+              INSERT INTO tray_run (worker_id, carte_id, tray_job_id, kind, name, state, status, error, error_code, started_at,
                 ended_at, first_seen_at, updated_at, sort_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
           .params(r.workerId(), r.carteId(), r.trayJobId(), r.kind(), r.name(), r.state().wire(), r.status(),
-              r.error(), ts(r.startedAt()), ts(r.endedAt()), ts(r.firstSeenAt()), ts(r.updatedAt()), ts(r.sortAt()))
+              r.error(), r.errorCode(), ts(r.startedAt()), ts(r.endedAt()), ts(r.firstSeenAt()), ts(r.updatedAt()), ts(r.sortAt()))
           .update();
     }
   }

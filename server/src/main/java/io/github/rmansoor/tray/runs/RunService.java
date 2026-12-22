@@ -5,6 +5,7 @@ import io.github.rmansoor.tray.api.Dtos.RunPage;
 import io.github.rmansoor.tray.api.Dtos.RunTotals;
 import io.github.rmansoor.tray.api.Dtos.TrayRun;
 import io.github.rmansoor.tray.jobs.JobSupervisor;
+import io.github.rmansoor.tray.jobs.Why;
 import io.github.rmansoor.tray.jobs.JobTracker;
 import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.runs.RunRepository.Filter;
@@ -45,7 +46,7 @@ public class RunService {
    * the heartbeat itself still counts, so a worker never loses its lease over a run it can't describe.
    */
   @Transactional
-  public void record(String workerId, List<RunDelta> deltas, Instant now) {
+  public void record(String workerId, List<RunDelta> deltas, boolean serverOnly, Instant now) {
     if (deltas == null) {
       return;
     }
@@ -60,9 +61,12 @@ public class RunService {
       Instant endedAt = plausible(d.endedAt());
       Instant sortAt = startedAt != null ? startedAt : now;
       String trayJobId = jobId(d.trayJobId());
+      // Only a code of a server run is stored: the text can quote a value. The state was read from it above.
+      boolean server = serverOnly || tracker.isServerRun(workerId, d.carteId(), trayJobId);
+      String code = server && state == RunState.FAILED ? Why.RUN_FAILED : null;
       repo.upsert(new RunRow(
           workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
-          error, null, startedAt, endedAt, now, now, sortAt));
+          server ? null : error, code, startedAt, endedAt, now, now, sortAt));
       kept.onRun(workerId, d.carteId(), state, endedAt, now);
       tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now,
           d.usage() == null ? null : d.usage().plausible()); // CWDI-368

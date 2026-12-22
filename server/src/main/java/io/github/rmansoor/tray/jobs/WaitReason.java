@@ -18,8 +18,13 @@ public enum WaitReason {
   HELD_FAIR_SHARE,
   /** The workers that could run it didn't start it; they are asked again after a pause. */
   WORKERS_REFUSED,
-  /** Tray may not use the workers that could run it until an administrator changes a setting. */
-  SETTING_MISSING;
+  /**
+   * Tray may not use the workers that could run it until an administrator changes a setting, or approves a worker for
+   * runs of the Pentaho Server.
+   */
+  SETTING_MISSING,
+  /** A run of the Pentaho Server: the workers couldn't reach the server, and are asked again after a pause. */
+  SERVER_UNREACHABLE;
 
   public String wire() {
     return name().toLowerCase(Locale.ROOT);

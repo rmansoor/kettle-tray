@@ -49,7 +49,11 @@ public final class SubmissionRules {
       throw invalid("source.repository is required for a repository source");
     }
     try {
-      sources.check(source, caller);
+      // A run of the Pentaho Server comes from that server's repository, which checks its own permissions; the worker
+      // gets it from there, never from its own files or a repository of its own.
+      if (!ServerRuns.SOURCE.equals(source.type())) {
+        sources.check(source, caller);
+      }
     } catch (ApiException e) {
       audit.info("{} was refused {} '{}': outside its allowed folders", caller, source.type(),
           source.path().replaceAll("[\\r\\n\\t]", " "));

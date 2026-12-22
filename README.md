@@ -61,7 +61,7 @@ Outside dev, Tray won't start without both tokens:
 | --- | --- | --- |
 | `tray.registration-token` | `TRAY_REGISTRATION_TOKEN` | none (required, at least 16 characters) |
 | `tray.admin-token` | `TRAY_ADMIN_TOKEN` | none (required, at least 16 characters) |
-| `tray.submit-token` | `TRAY_SUBMIT_TOKEN` | empty: only the admin token can submit jobs. At least 16 characters, different from the other two. It can submit, read and cancel jobs, nothing else |
+| `tray.submit-token` | `TRAY_SUBMIT_TOKEN` | empty: only the admin token can submit jobs. At least 16 characters, different from the other two. It can submit jobs and read and cancel its own, nothing else |
 | `tray.submitters.<name>` | `TRAY_SUBMITTERS_<NAME>`, for a name without dashes (an underscore there becomes a dot, which Tray refuses at startup) | none. A named submit token (CWDI-209), e.g. `tray.submitters.studio-pipelines=<token>`: it can do what the submit token can, and Tray records `<name>` as the submitter of the jobs it queues, so only it (and admins) can read their live run events. Names are 1-32 lower-case letters, digits and dashes; each token at least 16 characters and used by nothing else |
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:h2:file:./data/tray`; use PostgreSQL in production |
 | `tray.heartbeat-seconds` | `TRAY_HEARTBEAT_SECONDS` | 15 |
@@ -80,8 +80,9 @@ Outside dev, Tray won't start without both tokens:
 | `tray.legacy.poll-allow-http` | `TRAY_LEGACY_POLL_ALLOW_HTTP` | false: the `tray.carte.*` login is never sent to an `http://` legacy worker, so such workers aren't polled. `true` sends it unencrypted, with a warning at start-up |
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
+| `tray.dispatch.values-allow-http` | `TRAY_DISPATCH_VALUESALLOWHTTP` | false: a job with parameter or variable values only goes to a worker with an `https://` address, or on this machine (loopback). Until one is free it waits and says why. `true` sends the values unencrypted to `http://` workers too, with a warning at start-up. Jobs without values go anywhere |
 | `tray.dispatch.refused-retry` | `TRAY_DISPATCH_REFUSEDRETRY` | 2m: a worker that refused a job is asked again for it after this long (CWDI-328) |
-| `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 14: runs not updated for this many days are deleted, and their kept logs with them |
+| `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 14: runs not updated for this many days are deleted with their kept logs, and so are jobs that ended this long ago |
 | `tray.runs.logs.key` | `TRAY_RUNS_LOGS_KEY` | empty: no logs are kept. 32 random bytes in Base64 that encrypt the kept logs. See [Kept run logs](#kept-run-logs-cwdi-250) |
 | `tray.runs.logs.key-file` | `TRAY_RUNS_LOGS_KEYFILE` | empty. Instead of the key: a file with the key in its first line and older keys in the next |
 | `tray.runs.logs.old-keys` | `TRAY_RUNS_LOGS_OLDKEYS` | empty. Keys used before, separated by commas, so that what they encrypted can still be read |
@@ -108,8 +109,9 @@ curl -X POST https://tray.internal:8443/api/v1/jobs \
 
 The queue is in Tray's database, so it survives a restart. Higher `priority` (0-9, default 5) goes first, then
 submission order. Answers list parameter and variable *names* only: their values can hold credentials, and Tray
-keeps them only to hand them to Carte. `GET /api/v1/jobs/{id}` and `POST /api/v1/jobs/{id}/cancel` (queued jobs
-only) work with the submit token; listing the queue (`GET /api/v1/jobs`) is admin-only.
+keeps them only to hand them to Carte: they are removed when the job ends, and the job itself after
+`tray.runs.retention-days`. Database backups made before that still hold them. `GET /api/v1/jobs/{id}`, `.../attempts` and
+`POST /api/v1/jobs/{id}/cancel` work with the submit token that queued the job, and with the admin token; listing the queue (`GET /api/v1/jobs`) is admin-only.
 
 Tray sends each job to the least-used worker that can take it (CWDI-188). A worker can take it when it is `ONLINE`
 (not draining or stale), has every `requiredLabels` entry, and has a free slot; jobs whose run the worker hasn't reported yet count as busy,
@@ -199,7 +201,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | Heartbeat interval | 15 s (Tray can change it in each response) |
 | Lease | 60 s |
 | Approval for new workers | Off (`tray.approval-required`); recommended on in production |
-| Run history retention | 14 days (configurable) |
+| Run history and ended jobs | 14 days (configurable) |
 | Worker state history | 90 days |
 | Metrics | 1-minute buckets for 7 days, 1-hour roll-ups for 90 days |
 
@@ -207,10 +209,10 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 
 | Link | Auth |
 | --- | --- |
-| Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats, draining itself and deregistering need it, so the shared token can't take over another worker. Tray keeps only a SHA-256 hash. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
+| Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats, draining itself and deregistering need it, so the shared token can't take over another worker. Tray's database has only a value to check it with. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
 | Pentaho Server → Tray | Bearer admin service token from `tray.properties` |
-| Scheduler / pipeline → Tray | Bearer submit token: `tray.submit-token`, or a named one (`tray.submitters.<name>`). Submit, read and cancel jobs, and read the live run events of the jobs it submitted (any job's, for admins). Every holder of `tray.submit-token` is the one submitter `submitter`: give each caller its own named token to keep their runs' events apart |
-| Carte → Tray, run events (CWDI-209) | Bearer registration token, plus the worker's signature in `X-Tray-Signature` (the CWDI-217 scheme, signed by the worker this time): Tray checks it against the stored hash of the worker's secret, so the secret doesn't travel and a push can't be replayed or changed. Only the worker a job is dispatched to, for its current Carte run, may push its events |
+| Scheduler / pipeline → Tray | Bearer submit token: `tray.submit-token`, or a named one (`tray.submitters.<name>`). Submit jobs, and read, cancel and follow the live events of the jobs it submitted (any job's, for admins). Every holder of `tray.submit-token` is the one submitter `submitter`: give each caller its own named token to keep their runs' events apart |
+| Carte → Tray, run events (CWDI-209) | Bearer registration token, plus the worker's signature in `X-Tray-Signature` (the CWDI-217 scheme, signed by the worker this time): Tray checks it with the worker's secret, so the secret doesn't travel and a push can't be replayed or changed. Only the worker a job is dispatched to, for its current Carte run, may push its events |
 | Tray → Carte | Cluster service account (Carte basic auth or JAAS) |
 | Browser → Pentaho Server | Existing session; `/pentaho/plugin/helix-tray/api/*` requires Administer Security |
 
@@ -226,11 +228,61 @@ Apache License 2.0. See [LICENSE](LICENSE).
 
 Tray signs every call it makes to a worker whose Tray plugin advertises `signed-dispatch`: starting a job
 (`/kettle/trayRun/`) and stopping one (`/kettle/trayStop/`). The header is
-`X-Tray-Signature: v1 t=<unix seconds>,n=<nonce>,s=<HMAC-SHA256>`. The key comes from the worker's own secret: Tray
-keeps only its SHA-256 hash, and the worker derives the same key from the secret. Carte leaves these two paths out of
+`X-Tray-Signature: v1 t=<unix seconds>,n=<nonce>,s=<HMAC-SHA256>`. The key comes from the worker's own secret: both
+sides derive it. Tray's database doesn't have it, only a value to check a secret with. Tray takes the key from the secret
+that a worker sends with every heartbeat, and keeps it in memory. So after Tray restarts, it starts and stops runs on a
+worker once that worker has reported, normally within `tray.heartbeat-seconds`; until then jobs wait and say so. Carte leaves these two paths out of
 its basic auth, and the plugin refuses any call that isn't signed, is signed for another worker, is more than 60 s
 off its clock, or was already used. So no Carte account is shared between workers, and one worker's secret opens
 only that worker.
+
+**Upgrading from a Tray that stored the SHA-256 hash:** Tray replaces the stored values when it starts, and workers notice
+nothing. Copies of the database from before that still have the old values, so reset the workers' secrets once
+(`POST /api/v1/workers/{id}/reset-secret`); each worker gets a new one by itself. An older Tray can't read the new values: to
+go back, reset the secrets there too.
+
+## Workers for runs of the Pentaho Server (CWDI-325)
+
+A worker gets runs of the Pentaho Server only when all of this holds:
+
+- **It offers two keys.** At registration it sends `runKeys`: two public P-256 keys, one to receive a run's package
+  (`use: enc`) and one to sign its claims (`use: sig`), each with its thumbprint (RFC 7638) as `kid`. The private
+  halves never leave the worker. Tray refuses a key with a private part, on another curve, with a wrong `kid`, or one
+  key for both uses, and stores nothing.
+- **It takes server runs only.** It announces `server-runs-only`: the worker itself refuses jobs from a file or its
+  own repository, and Tray doesn't send it any.
+- **Its address is https**, or loopback, and it registers with Tray over https, or from the same machine. A proxy that
+  ends https must be named in `tray.server-runs.trusted-proxies` (addresses or ranges) and set `X-Forwarded-Proto`
+  itself; from anyone else the header is ignored. This matters most for a proxy on Tray's own machine: one that
+  adds no header at all looks like a local caller, and then plain http behind it would count as safe. `server.forward-headers-strategy` must stay off.
+- **An administrator approved it.** `GET /workers/{id}` shows `serverRuns`: its state and the keys' `fingerprint`.
+  The worker writes the same fingerprint in its log. After comparing the two, an administrator approves with
+  `PUT /workers/{id}/server-runs` and `{"fingerprint": "…"}`; a different fingerprint is refused.
+  `DELETE /workers/{id}/server-runs` ends the approval.
+
+The approval belongs to the keys, the address and the labels the worker had when it was given. When the worker
+registers with other keys, another address or other labels, or no longer takes server runs only, or an administrator
+resets its secret, the approval ends and the worker's events say why. Registering again with the same ones, e.g. after
+lost contact, keeps it. Approving, ending and refused approvals are audit lines.
+
+## Runs of the Pentaho Server
+
+The server submits a job with `source.type: server`, its own `runId`, `source.kettle` (its Kettle line, e.g. `11.1`)
+and `requestedBy`, over https and with a submit token of its own:
+
+```properties
+tray.submitters.studio-pipelines=<token>
+tray.server-runs.servers.studio-pipelines=https://pentaho.internal:8443/pentaho
+```
+
+- **No values.** Such a job has no parameters or variables in Tray; the worker gets them from the server. The server's
+  address is always the one set here, never one from a job.
+- **Once per run id.** The same submit again answers 200 with the first job; other contents answer 409 `run_id_used`.
+- **Who has it.** `GET /jobs/by-run/{runId}` shows the submitter the worker, the dispatch number and the worker's public
+  keys (`assignment`) while a worker has the run. Every dispatch has a higher number, refusals included.
+- **Codes only.** Tray stores an `errorCode` for such a run, never Kettle's text. The text is in the run's log.
+- **When a worker can't reach the server**, it is asked again after a pause of 30 seconds, then longer. After
+  `tray.server-runs.give-up-after` (15 minutes) the job fails with `server_unreachable`.
 
 ## Run logs (CWDI-230)
 
@@ -240,7 +292,8 @@ to continue. Tray asks the worker each time with a signed call to `/kettle/trayL
 
 Logs can hold SQL, host names and passwords, so:
 
-- **Only the admin token** can read them, as with the run history. Submit tokens can't, not even for their own jobs.
+- **Only the admin token** can read them here, as with the run history. A submit token reads only the logs of
+  its own runs of the Pentaho Server, over https, with `GET /api/v1/jobs/{jobId}/log`. Every reading is audited.
 - **https only**, unless both Tray (`tray.runs.log-allow-http`) and the worker (`log_allow_http`) allow http.
 - **Nothing of these answers is kept.** They are `no-store`, and the text is never written to Tray's log. (Logs of ended
   runs are kept only as described below.) The audit log

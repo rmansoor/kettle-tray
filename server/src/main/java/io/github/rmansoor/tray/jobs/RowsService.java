@@ -90,6 +90,11 @@ public class RowsService {
 
   /** @throws ApiException before any row is sent: 400, 404, 409 or 503 */
   public void read(RowsRequest r, String caller, Sink sink) {
+    if (ServerRuns.SOURCE.equals(r.source().type())) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",
+          "Rows are read from file and repository sources only; previews of the Pentaho Server aren't available on "
+              + "workers yet.");
+    }
     SubmissionRules.Checked checked = SubmissionRules.check(r.source(), r.parameters(), r.variables(),
         r.requiredLabels(), r.preferredLabels(), sources, caller);
     Limits limits = new Limits(
