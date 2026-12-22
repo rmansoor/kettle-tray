@@ -72,6 +72,19 @@ class AdvertisedUrlPolicyTest {
   }
 
   @Test
+  void aWorkerCannotRegisterTrayItself() {
+    var rules = new WorkerAddressRules(false, List.of(AddressRange.parse("127.0.0.0/8")));
+    var policy = new AdvertisedUrlPolicy(rules, host -> new InetAddress[] {InetAddress.getByName("127.0.0.1")}, () -> 8099);
+    assertThatThrownBy(() -> policy.check("http://127.0.0.1:8099"))
+        .isInstanceOf(ApiException.class).hasMessageContaining("Tray itself");
+    assertThatCode(() -> policy.check("http://127.0.0.1:8098")).doesNotThrowAnyException();
+    // dev mode allows loopback, but not Tray's own port either; nor the default port when Tray listens there
+    var dev = new AdvertisedUrlPolicy(new WorkerAddressRules(true, List.of()),
+        host -> new InetAddress[] {InetAddress.getLoopbackAddress()}, () -> 80);
+    assertThatThrownBy(() -> dev.check("http://127.0.0.1")).isInstanceOf(ApiException.class);
+  }
+
+  @Test
   void aMulticastAddressIsRejected() {
     assertThatThrownBy(() -> resolvingTo("224.0.0.251").check("http://mdns.example:8081")).isInstanceOf(ApiException.class);
   }

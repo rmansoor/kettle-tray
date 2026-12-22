@@ -5,9 +5,11 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.UnknownHostException;
 import java.util.Locale;
+import java.util.function.IntSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 
@@ -19,6 +21,8 @@ import org.springframework.stereotype.Component;
  * {@code tray.workers.allowed-cidrs} set, any address outside those ranges ({@link WorkerAddressRules}).
  * A name that doesn't resolve yet is accepted, since DNS for a new pod can lag its first
  * registration; {@code WorkerDialer} checks the address again every time Tray connects.
+ * A loopback address on Tray's own port is always refused, dev mode too: a worker must not
+ * register Tray itself (CWDI-330, where loopback workers can be allowed).
  */
 @Component
 public class AdvertisedUrlPolicy {
@@ -27,6 +31,8 @@ public class AdvertisedUrlPolicy {
 
   private final WorkerAddressRules rules;
   private final Resolver resolver;
+  /** The port Tray listens on, or 0 while it isn't known. */
+  private final IntSupplier trayPort;
 
   /** Name lookup, replaceable in tests. */
   @FunctionalInterface
@@ -35,13 +41,20 @@ public class AdvertisedUrlPolicy {
   }
 
   @Autowired
-  public AdvertisedUrlPolicy(WorkerAddressRules rules) {
-    this(rules, InetAddress::getAllByName);
+  public AdvertisedUrlPolicy(WorkerAddressRules rules, Environment env) {
+    // local.server.port is the port actually bound (also when server.port=0); server.port before that
+    this(rules, InetAddress::getAllByName, () -> env.getProperty("local.server.port", Integer.class,
+        env.getProperty("server.port", Integer.class, 8080)));
   }
 
   AdvertisedUrlPolicy(WorkerAddressRules rules, Resolver resolver) {
+    this(rules, resolver, () -> 0);
+  }
+
+  AdvertisedUrlPolicy(WorkerAddressRules rules, Resolver resolver, IntSupplier trayPort) {
     this.rules = rules;
     this.resolver = resolver;
+    this.trayPort = trayPort;
   }
 
   AdvertisedUrlPolicy(boolean devMode, Resolver resolver) {
@@ -74,7 +87,12 @@ public class AdvertisedUrlPolicy {
       log.warn("advertisedUrl host {} does not resolve yet; accepting it", bare);
       return;
     }
+    int port = uri.getPort() >= 0 ? uri.getPort() : scheme.equals("https") ? 443 : 80;
+    int own = trayPort.getAsInt();
     for (InetAddress a : addresses) {
+      if (own > 0 && port == own && (a.isLoopbackAddress() || a.isAnyLocalAddress())) {
+        throw rejected("advertisedUrl must not point to Tray itself");
+      }
       rules.refusal(a).ifPresent(why -> {
         throw rejected("advertisedUrl " + why);
       });
