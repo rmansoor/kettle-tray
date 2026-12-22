@@ -1354,6 +1354,7 @@ components:
         labels: { $ref: '#/components/schemas/Labels' }
         startedAt: { type: string, format: date-time }
         capabilities: { $ref: '#/components/schemas/Capabilities' }
+        plugins: { $ref: '#/components/schemas/WorkerPlugins' }
 
     Lease:
       type: object
@@ -1442,6 +1443,36 @@ components:
         metrics: { $ref: '#/components/schemas/Metrics' }
         runningCount: { type: integer, minimum: 0, description: 'Runs on the worker now `running` or `paused`, from the run history.' }
 
+    WorkerPlugins:
+      type: array
+      maxItems: 256
+      description: |
+        The plugins the worker has installed (CWDI-364), sent at registration only: Kettle loads plugins at start, and
+        staged plugin changes apply at the next start, so the list can't change while the worker runs. A restart
+        registers again. Leave it out when the plugins can't be read; registration never fails over it.
+      items:
+        type: object
+        additionalProperties: false
+        required: [id, source]
+        properties:
+          id: { type: string, minLength: 1, maxLength: 128, description: 'The Plugin Manager id (as in plugins.yaml), or the folder name.' }
+          version: { type: [string, 'null'], maxLength: 128, description: 'As in plugins.yaml; for a plain folder, its jar''s Implementation-Version.' }
+          source:
+            type: string
+            enum: [plugin-manager, folder]
+            description: '`plugin-manager`: installed by the Plugin Manager (its state.json). `folder`: a plugin folder it did not install.'
+          folder: { type: string, maxLength: 255, examples: ['plugins/cdc-plugin'] }
+          steps:
+            type: array
+            maxItems: 128
+            items: { type: string, minLength: 1, maxLength: 128 }
+            description: Kettle step plugin ids loaded from this plugin.
+          jobEntries:
+            type: array
+            maxItems: 128
+            items: { type: string, minLength: 1, maxLength: 128 }
+            description: Kettle job entry plugin ids loaded from this plugin.
+
     Capabilities:
       type: array
       maxItems: 16
@@ -1475,6 +1506,9 @@ components:
         labels: { $ref: '#/components/schemas/Labels' }
         startedAt: { type: string, format: date-time }
         capabilities: { $ref: '#/components/schemas/Capabilities' }
+        plugins:
+          allOf: [{ $ref: '#/components/schemas/WorkerPlugins' }]
+          description: Absent when the worker's plugin reported none (older plugins); shown as "not reported".
         registeredAt: { type: string, format: date-time }
         lastHeartbeatAt: { type: [string, 'null'], format: date-time }
         leaseExpiresAt: { type: [string, 'null'], format: date-time }
