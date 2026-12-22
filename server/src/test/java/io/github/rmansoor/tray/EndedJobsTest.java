@@ -67,7 +67,7 @@ class EndedJobsTest extends ApiTestSupport {
       assertThat(job.get("variableNames").toString()).isEqualTo("[\"V\"]");
     }
     String refused = submit();
-    assertThat(jobs.finish(refused, JobState.QUEUED, JobState.FAILED, clock.instant(), Why.of(Why.NO_WORKER_LEFT, "refused"))).isTrue();
+    assertThat(jobs.finish(refused, JobState.QUEUED, JobState.FAILED, clock.instant(), Why.of("no_worker_left", "refused"))).isTrue();
     assertThat(stored(refused)).doesNotContain("s3cret");
     String cancelled = submit();
     mvc.perform(post("/api/v1/jobs/{id}/cancel", cancelled).header("Authorization", "Bearer " + SUBMIT_TOKEN)).andExpect(status().isOk());

@@ -57,7 +57,11 @@ class JobController {
 
   /** For submitters only: a run id is unique per submitter, so for an admin it could mean two jobs. */
   @GetMapping("/by-run/{runId}")
-  ResponseEntity<Job> byRun(@PathVariable String runId, Authentication auth) {
+  ResponseEntity<Job> byRun(@PathVariable String runId, Authentication auth, HttpServletRequest request) {
+    if (!link.of(request)) { // the answer has the keys the server seals the run with
+      throw new ApiException(HttpStatus.CONFLICT, "link_not_secure",
+          "The Pentaho Server must ask Tray for its runs over https.");
+    }
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(jobs.getByRunId(runId, auth.getName()));
   }
 

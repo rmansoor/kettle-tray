@@ -1228,6 +1228,7 @@ paths:
       description: |
         For the submitter only. While a worker has the run, the answer says which one, with the dispatch number and the
         public keys the server needs to answer that worker (`assignment`). It is there from before Tray calls the worker.
+        Only over https, or from Tray's own machine.
       security:
         - submitToken: []
       parameters:
@@ -1245,6 +1246,11 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
           description: '`unknown_run`: there is no such run, or it is another submitter''s.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: '`link_not_secure`: the request came over plain http from another machine.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1984,8 +1990,9 @@ components:
         * `run_failed`: the run ended with errors; its log says which.
         * `run_stopped`: it was stopped on the worker.
         * `run_rejected`: the worker found the job invalid.
-        * `run_refused`: a worker didn't start it, and Tray tries another one.
-        * `no_worker_left`: every worker that could run it refused it.
+        * `run_refused`: a worker didn't start it. The job waits (`waitingCode`), and Tray tries another worker, or
+          the same one again after `tray.dispatch.refused-retry`.
+        * `no_worker_left`: no longer sent; older Trays failed a job that every worker refused. Readers may keep it.
         * `server_unreachable`: no worker could reach the Pentaho Server. While the job is queued, Tray tries again after a
           pause; it fails after `tray.server-runs.give-up-after` (15 minutes).
         * `timed_out`: it took longer than `timeoutSeconds`.

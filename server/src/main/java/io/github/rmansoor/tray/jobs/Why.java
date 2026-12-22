@@ -16,7 +16,6 @@ public record Why(String text, String code, boolean lost) {
   public static final String RUN_REJECTED = "run_rejected";
   public static final String RUN_REFUSED = "run_refused";
   public static final String SERVER_UNREACHABLE = "server_unreachable";
-  public static final String NO_WORKER_LEFT = "no_worker_left";
   public static final String TIMED_OUT = "timed_out";
   public static final String CANCELLED = "cancelled";
 

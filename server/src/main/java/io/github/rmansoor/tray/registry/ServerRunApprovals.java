@@ -29,7 +29,7 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 public class ServerRunApprovals {
 
-  /** The worker refuses jobs from a file or its own repository: a forged start doesn't come through Tray. */
+  /** The worker refuses jobs from a file or its own repository: a start that didn't come through Tray isn't run. */
   public static final String SERVER_RUNS_ONLY = "server-runs-only";
 
   public static final String NOT_OFFERED = "not_offered";

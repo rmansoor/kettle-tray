@@ -287,6 +287,12 @@ class ServerRunJobTest extends ApiTestSupport {
       return r;
     }).contentType(MediaType.APPLICATION_JSON).content(run(UUID.randomUUID().toString(), "")))
         .andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("link_not_secure"));
+    // Nor its run's worker and keys.
+    mvc.perform(get("/api/v1/jobs/by-run/{runId}", UUID.randomUUID().toString()).header("Authorization", "Bearer " + PIPELINES)
+        .with(r -> {
+          r.setRemoteAddr("192.0.2.9");
+          return r;
+        })).andExpect(status().isConflict()).andExpect(jsonPath("$.error").value("link_not_secure"));
     String keys = ServerRunApprovalTest.newKey().json("enc") + "," + ServerRunApprovalTest.newKey().json("sig");
     for (boolean https : new boolean[] {false, true}) {
       String id = https ? "far-https" : "far-http";

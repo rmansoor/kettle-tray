@@ -152,7 +152,7 @@ class ServerRunApprovalTest extends ApiTestSupport {
     assertEnded("needs_approval", "its keys changed");
   }
 
-  /** After a suspected leak: whoever still has the old keys gets no approval with them. */
+  /** After the keys are replaced: whoever still has the old keys gets no approval with them. */
   @Test
   void replacedKeysAreRefusedFromThenOn() throws Exception {
     Jwk oldEnc = newKey();
