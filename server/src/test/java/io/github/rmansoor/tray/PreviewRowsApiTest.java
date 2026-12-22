@@ -18,12 +18,14 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.ResultActions;
 
 /** The rows a preview of the Pentaho Server kept on its worker (CWDI-329): for its submitter and admins only. */
+// The same settings as JobLogApiTest, so both share one Spring context (and one database pool on CI).
 @TestPropertySource(properties = {
     "tray.dev-mode=true",
     "tray.runs.log-allow-http=true",
-    "tray.dispatch.preview-max-seconds=30",
-    "tray.server-runs.servers.pipelines=https://pentaho.internal:8443/pentaho/",
-    "tray.server-runs.servers.scheduler=https://pentaho.internal:8443/pentaho/"})
+    "tray.runs.log-timeout=1s",
+    "tray.workers.allowed-cidrs=127.0.0.0/8",
+    "tray.server-runs.servers.pipelines=https://pentaho.internal:8443/pentaho",
+    "logging.level.org.springframework.web=TRACE"})
 class PreviewRowsApiTest extends ApiTestSupport {
 
   private static final ObjectMapper JSON = new ObjectMapper();
@@ -127,10 +129,10 @@ class PreviewRowsApiTest extends ApiTestSupport {
   void aPreviewIsKeptShortByTray() throws Exception {
     String fallback = submit(PIPELINES, true);
     assertThat(JSON.readTree(adminBody(fallback)).get("timeoutSeconds").asInt()).as("the cap, when none was asked")
-        .isEqualTo(30);
+        .isEqualTo(120);
     String shorter = submit(PIPELINES, true, ",\"timeoutSeconds\":10");
     assertThat(JSON.readTree(adminBody(shorter)).get("timeoutSeconds").asInt()).isEqualTo(10);
-    send(PIPELINES, true, ",\"timeoutSeconds\":31").andExpect(status().isBadRequest())
+    send(PIPELINES, true, ",\"timeoutSeconds\":121").andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("tray.dispatch.preview-max-seconds")));
     // Other runs keep what they ask for.
     String run = submit(PIPELINES, false, ",\"timeoutSeconds\":3600");
@@ -143,7 +145,7 @@ class PreviewRowsApiTest extends ApiTestSupport {
     beat("w1", heartbeat(2, 1)).andExpect(status().isOk());
     supervisor.superviseOnce();
     assertThat(JSON.readTree(adminBody(fallback)).get("state").asText()).as("not yet").isEqualTo("RUNNING");
-    clock.advance(java.time.Duration.ofSeconds(30));
+    clock.advance(java.time.Duration.ofSeconds(120));
     beat("w1", heartbeat(3, 1)).andExpect(status().isOk());
     supervisor.superviseOnce();
     assertThat(JSON.readTree(adminBody(fallback)).get("state").asText()).isEqualTo("FAILED");
