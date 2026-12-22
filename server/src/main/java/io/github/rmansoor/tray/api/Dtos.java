@@ -37,7 +37,23 @@ public final class Dtos {
       @NotNull @Min(1) Integer slots,
       Map<String, String> labels,
       @NotNull Instant startedAt,
-      @Size(max = 16) List<@Size(max = 64) String> capabilities) {}
+      @Size(max = 16) List<@Size(max = 64) String> capabilities,
+      @Size(max = 256) List<@Valid @NotNull WorkerPlugin> plugins) {}
+
+  /**
+   * One plugin a worker has installed (CWDI-364), sent at registration: Kettle loads plugins only at start, so the list
+   * can't change while the worker runs. {@code plugin-manager}: installed by the Plugin Manager, {@code id} and
+   * {@code version} as in plugins.yaml; {@code folder}: a plugin folder it didn't install, named by the folder, with
+   * the jar's version when it has one. {@code steps} and {@code jobEntries} are the Kettle plugin ids loaded from it.
+   */
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  public record WorkerPlugin(
+      @NotBlank @Size(max = 128) String id,
+      @Size(max = 128) String version,
+      @NotBlank @Pattern(regexp = "plugin-manager|folder") String source,
+      @Size(max = 255) String folder,
+      @Size(max = 128) List<@NotBlank @Size(max = 128) String> steps,
+      @Size(max = 128) List<@NotBlank @Size(max = 128) String> jobEntries) {}
 
   /**
    * Reply to a registration. {@code workerSecret} is present only when Tray issued a new secret: keep it and send
@@ -127,6 +143,8 @@ public final class Dtos {
       int slots,
       Map<String, String> labels,
       List<String> capabilities,
+      /** Null when the worker's plugin reported none (older plugins), shown as "not reported". */
+      @JsonInclude(JsonInclude.Include.NON_NULL) List<WorkerPlugin> plugins,
       @JsonInclude(JsonInclude.Include.NON_NULL) Instant startedAt,
       Instant registeredAt,
       Instant lastHeartbeatAt,

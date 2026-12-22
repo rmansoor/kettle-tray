@@ -9,6 +9,7 @@ import io.github.rmansoor.tray.api.Dtos.Slots;
 import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerEvent;
+import io.github.rmansoor.tray.api.Dtos.WorkerPlugin;
 import io.github.rmansoor.tray.api.Dtos.WorkerRestInfo;
 import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
@@ -130,7 +131,7 @@ public class RegistryService {
     WorkerRow row = new WorkerRow(
         r.workerId(), r.name(), r.advertisedUrl(), r.pdiVersion(), r.javaVersion(), r.os(), r.cpuCores(),
         r.maxHeapBytes(), r.slots(), writeLabels(r.labels()), state, desired, approved, false, r.startedAt(),
-        now, null, now.plus(props.lease()), -1, null, writeCapabilities(r.capabilities()));
+        now, null, now.plus(props.lease()), -1, null, writeCapabilities(r.capabilities()), writePlugins(r.plugins()));
 
     if (existing == null) {
       try {
@@ -197,7 +198,8 @@ public class RegistryService {
     repo.update(new WorkerRow(
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),
         w.maxHeap(), w.slots(), w.labelsJson(), state, w.desiredState(), w.approved(), w.legacy(), w.startedAt(),
-        w.registeredAt(), now, now.plus(props.lease()), hb.seq(), json.writeValueAsString(snapshot), w.capabilities()));
+        w.registeredAt(), now, now.plus(props.lease()), hb.seq(), json.writeValueAsString(snapshot), w.capabilities(),
+        w.pluginsJson()));
     if (freed) {
       events.publishEvent(new SlotsFreed(workerId)); // heard once this heartbeat is committed
     }
@@ -278,7 +280,7 @@ public class RegistryService {
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), s.os() != null ? s.os() : w.os(),
         s.cpuCores() > 0 ? s.cpuCores() : w.cpuCores(), maxHeap, w.slots(), w.labelsJson(),
         state, w.desiredState(), w.approved(), true, w.startedAt(), w.registeredAt(), now, now.plus(props.lease()),
-        w.lastSeq(), json.writeValueAsString(snapshot), w.capabilities()));
+        w.lastSeq(), json.writeValueAsString(snapshot), w.capabilities(), w.pluginsJson()));
   }
 
   /** Clean deregistration by the worker itself, on shutdown or stopCarte. Repeating it is harmless. */
@@ -294,7 +296,7 @@ public class RegistryService {
         w.workerId(), w.name(), w.advertisedUrl(), w.pdiVersion(), w.javaVersion(), w.os(), w.cpuCores(),
         w.maxHeap(), w.slots(), w.labelsJson(), WorkerState.DEREGISTERED, w.desiredState(), w.approved(),
         w.legacy(), w.startedAt(), w.registeredAt(), w.lastHeartbeatAt(), null, w.lastSeq(), w.snapshotJson(),
-        w.capabilities()));
+        w.capabilities(), w.pluginsJson()));
     repo.insertEvent(workerId, now, w.state(), WorkerState.DEREGISTERED, "deregistered", "worker");
     audit.info("deregister worker={} actor=worker", workerId);
   }
@@ -551,7 +553,7 @@ public class RegistryService {
     return new Worker(
         w.workerId(), w.name(), w.advertisedUrl(), w.state(), w.legacy(), w.pdiVersion(), w.javaVersion(), w.os(),
         w.cpuCores(), w.maxHeap(), w.slots(), readLabels(w.labelsJson()), readCapabilities(w.capabilities()),
-        w.startedAt(), w.registeredAt(),
+        readPlugins(w.pluginsJson()), w.startedAt(), w.registeredAt(),
         w.lastHeartbeatAt(), w.leaseExpiresAt(), props.heartbeatSeconds(),
         w.state().isLive() ? readSnapshot(w.snapshotJson()) : null,
         // Legacy workers never get jobs, whatever the settings.
@@ -579,6 +581,23 @@ public class RegistryService {
       wanted.put(f.substring(0, eq), f.substring(eq + 1));
     }
     return wanted;
+  }
+
+  /** The reported plugins as stored, or null when the worker reported none (CWDI-364). */
+  private String writePlugins(List<WorkerPlugin> plugins) {
+    return plugins == null ? null : json.writeValueAsString(plugins);
+  }
+
+  /** Null for none, and for a stored value Tray can't read back: shown as "not reported", never an error. */
+  private List<WorkerPlugin> readPlugins(String stored) {
+    if (stored == null) {
+      return null;
+    }
+    try {
+      return List.of(json.readValue(stored, WorkerPlugin[].class));
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   private String writeLabels(Map<String, String> labels) {
