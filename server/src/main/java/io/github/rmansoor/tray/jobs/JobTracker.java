@@ -1,6 +1,7 @@
 package io.github.rmansoor.tray.jobs;
 
 import io.github.rmansoor.tray.events.RunEventBuffer;
+import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.runs.LostReason;
 import io.github.rmansoor.tray.runs.RunState;
@@ -27,10 +28,12 @@ public class JobTracker {
 
   private final JobRepository jobs;
   private final RunEventBuffer eventBuffer;
+  private final PipelineHistory history;
 
-  public JobTracker(JobRepository jobs, RunEventBuffer eventBuffer) {
+  public JobTracker(JobRepository jobs, RunEventBuffer eventBuffer, PipelineHistory history) {
     this.jobs = jobs;
     this.eventBuffer = eventBuffer;
+    this.history = history;
   }
 
   public void onRun(String workerId, String trayJobId, String carteId, String carteName, RunState state,
@@ -54,6 +57,7 @@ public class JobTracker {
         Instant ended = endedAt != null ? endedAt : now;
         if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, why)) {
           jobs.recordAttempt(trayJobId, to.name(), true, ended, why);
+          history.ended(trayJobId, to.name()); // what the next run of this pipeline can expect (CWDI-333)
           audit.info("job {} {} on {} ({})", trayJobId, to, workerId, carteId);
           // Ends the run's event stream if the worker's own end event hasn't (CWDI-209). Only for a report that
           // moved the job: a stale attempt's run must not end the current one's stream. Tray may hear the end in a

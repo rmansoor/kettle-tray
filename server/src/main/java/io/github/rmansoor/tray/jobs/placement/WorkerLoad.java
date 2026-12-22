@@ -13,6 +13,8 @@ import java.util.Map;
  * @param loadAverage system load from the latest heartbeat, null when the worker can't report it
  * @param heapUsedBytes null when there is no heartbeat yet
  * @param lastDispatchAt when Tray last dispatched a job to it, null if never
+ * @param reservedHeapBytes memory expected to be taken by the jobs in {@code inFlight} (CWDI-333): not yet in
+ *     {@code heapUsedBytes}
  */
 public record WorkerLoad(
     String workerId,
@@ -25,7 +27,22 @@ public record WorkerLoad(
     Double loadAverage,
     Long heapUsedBytes,
     Long heapMaxBytes,
-    Instant lastDispatchAt) {
+    Instant lastDispatchAt,
+    long reservedHeapBytes) {
+
+  public WorkerLoad(String workerId, WorkerState state, Map<String, String> labels, int slots, int slotsInUse,
+      int inFlight, int cpuCores, Double loadAverage, Long heapUsedBytes, Long heapMaxBytes, Instant lastDispatchAt) {
+    this(workerId, state, labels, slots, slotsInUse, inFlight, cpuCores, loadAverage, heapUsedBytes, heapMaxBytes,
+        lastDispatchAt, 0);
+  }
+
+  /** Heap not used and not reserved for jobs just sent; null when the worker hasn't reported its heap. */
+  public Long heapRoomBytes() {
+    if (heapUsedBytes == null || heapMaxBytes == null || heapMaxBytes <= 0) {
+      return null;
+    }
+    return heapMaxBytes - heapUsedBytes - reservedHeapBytes;
+  }
 
   public int freeSlots() {
     return Math.max(0, slots - slotsInUse - inFlight);

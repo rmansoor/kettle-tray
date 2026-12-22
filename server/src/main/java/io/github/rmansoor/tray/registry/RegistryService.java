@@ -45,6 +45,7 @@ public class RegistryService {
 
   private final MetricService metrics;
   private final CarteLogin login;
+  private final io.github.rmansoor.tray.history.PipelineHistory history;
 
   /** Audit trail of register, deregister and remove, with the actor. */
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
@@ -68,7 +69,8 @@ public class RegistryService {
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
-      ApplicationEventPublisher events) {
+      ApplicationEventPublisher events, io.github.rmansoor.tray.history.PipelineHistory history) {
+    this.history = history;
     this.events = events;
     this.login = login;
     this.metrics = metrics;
@@ -183,6 +185,8 @@ public class RegistryService {
       repo.insertEvent(workerId, now, WorkerState.STALE, state, "heartbeat resumed", "worker");
     }
     boolean freed = slotsFreed(w, hb);
+    // Before the run reports move the jobs, so a job that ends in this beat gets the figures taken at its end (CWDI-333)
+    history.sample(workerId, hb.metrics(), now);
     runs.record(workerId, hb.runs(), now);
     metrics.record(workerId, hb.metrics(), now);
     WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), runs.activeCount(workerId));

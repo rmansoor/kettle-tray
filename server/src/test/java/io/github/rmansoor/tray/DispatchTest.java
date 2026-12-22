@@ -824,4 +824,22 @@ class DispatchTest extends ApiTestSupport {
     assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
     assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
   }
+
+  @Test
+  void finishedRunsTeachTrayWhatToExpectOfThePipeline() throws Exception {
+    StubCarte c = worker("w1", 0);
+    c.numbered = true;
+    for (int i = 1; i <= 3; i++) {
+      String id = submit(null);
+      dispatcher.dispatchOnce();
+      beatRuns("w1", 1, run("carte-" + i, id, "Running", null));
+      beatRuns("w1", 0, run("carte-" + i, id, "Finished", "2026-12-08T10:00:09Z"));
+      assertThat(job(id).get("state").asText()).isEqualTo("FINISHED");
+    }
+    JsonNode expected = job(submit(null)).get("expected");
+    assertThat(expected.get("durationMs").asLong()).isEqualTo(8_000);
+    assertThat(expected.get("basedOnRuns").asInt()).isEqualTo(3);
+    assertThat(expected.get("basis").asText()).isEqualTo("estimate");
+    assertThat(expected.has("heapBytes")).isFalse(); // these heartbeats carry no processor time to measure with
+  }
 }
