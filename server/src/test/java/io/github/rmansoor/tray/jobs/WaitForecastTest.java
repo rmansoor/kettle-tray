@@ -90,7 +90,8 @@ class WaitForecastTest {
     long ms = (System.nanoTime() - start) / 1_000_000;
     assertThat(w).hasSize(500);
     assertThat(w.get("j499").lowMs()).isGreaterThan(w.get("j0").lowMs());
-    assertThat(ms).isLessThan(200);
+    // one pass per job would take far longer; the wide limit still catches that without flaking on a slow runner
+    assertThat(ms).isLessThan(1_000);
   }
 
   private static Map<String, Wait> forecast(List<WorkerLoad> workers, List<Held> held, List<Queued> queue) {

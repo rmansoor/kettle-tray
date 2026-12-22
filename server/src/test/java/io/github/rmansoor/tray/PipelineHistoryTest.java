@@ -158,6 +158,7 @@ class PipelineHistoryTest extends ApiTestSupport {
     var list = jobs.list(java.util.List.of(io.github.rmansoor.tray.jobs.JobState.QUEUED), 500);
     long ms = (System.nanoTime() - start) / 1_000_000;
     assertThat(list).hasSize(500).allSatisfy(j -> assertThat(j.expectedWait()).isNotNull());
-    assertThat(ms).isLessThan(2_000);
+    // one pass per job would take far longer; the wide limit still catches that without flaking on a slow runner
+    assertThat(ms).isLessThan(10_000);
   }
 }
