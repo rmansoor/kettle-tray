@@ -187,6 +187,8 @@ const registration = {
   workerId: main.workerId, name: main.name, advertisedUrl: main.advertisedUrl, pdiVersion: main.pdiVersion,
   javaVersion: main.javaVersion, os: main.os, cpuCores: main.cpuCores, maxHeapBytes: main.maxHeapBytes,
   slots: main.slots, labels: main.labels, startedAt: main.startedAt, capabilities: ['signed-dispatch', 'run-log', 'run-details', 'run-control'],
+  // CWDI-364: what the worker has installed, sent at registration only
+  plugins: [{ id: 'cdc-plugin', version: '1.2.0', source: 'plugin-manager', folder: 'plugins/cdc-plugin', steps: ['CdcInput', 'CdcOutput'], jobEntries: [] }],
 };
 const heartbeat = {
   seq: 412, at: main.lastHeartbeatAt, metrics: main.snapshot.metrics,
