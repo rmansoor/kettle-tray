@@ -1,6 +1,7 @@
 package io.github.rmansoor.tray.jobs;
 
 import io.github.rmansoor.tray.api.Dtos.Expected;
+import io.github.rmansoor.tray.api.Dtos.ExpectedWait;
 import io.github.rmansoor.tray.api.Dtos.Job;
 import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.api.Dtos.JobAttempt;
@@ -95,7 +96,7 @@ public class JobService {
   @Transactional(readOnly = true)
   public Job get(String jobId) {
     JobRow j = repo.find(checkId(jobId)).orElseThrow(() -> unknownJob(jobId));
-    return toJob(j, expected(List.of(j)));
+    return toJob(j, expected(List.of(j)), j.state() == JobState.QUEUED ? forecast() : Map.of());
   }
 
   @Transactional(readOnly = true)
@@ -105,7 +106,9 @@ public class JobService {
     }
     List<JobRow> rows = repo.list(states == null ? List.of() : states, limit);
     Map<String, Expected> expected = expected(rows);
-    return rows.stream().map(j -> toJob(j, expected)).toList();
+    // One pass over the whole queue for every listed job, however many are queued (CWDI-336)
+    Map<String, WaitForecast.Wait> waits = rows.stream().anyMatch(j -> j.state() == JobState.QUEUED) ? forecast() : Map.of();
+    return rows.stream().map(j -> toJob(j, expected, waits)).toList();
   }
 
   /**
@@ -179,7 +182,41 @@ public class JobService {
   }
 
   Job toJob(JobRow j) {
-    return toJob(j, expected(List.of(j)));
+    return toJob(j, expected(List.of(j)), Map.of());
+  }
+
+  /** Queued jobs past this many get no forecast of their wait. */
+  static final int MAX_FORECAST = 500;
+
+  /**
+   * Each queued job's probable wait, from one pass over the queue (CWDI-336): the runs workers hold, with what is
+   * left of their expected time, then the first {@link #MAX_FORECAST} queued jobs in dispatch order.
+   */
+  private Map<String, WaitForecast.Wait> forecast() {
+    List<JobRow> queued = repo.findQueued(MAX_FORECAST);
+    List<JobRow> active = repo.findActive();
+    List<JobRow> all = new java.util.ArrayList<>(queued);
+    all.addAll(active);
+    Map<String, Expected> expected = expected(all);
+    Instant now = clock.instant();
+    List<WaitForecast.Held> held = active.stream()
+        .filter(j -> j.workerId() != null)
+        .map(j -> {
+          Expected e = j.pipelineKey() == null ? null : expected.get(j.pipelineKey());
+          Instant from = j.startedAt() != null ? j.startedAt() : j.dispatchedAt() != null ? j.dispatchedAt() : now;
+          long elapsed = Math.max(0, java.time.Duration.between(from, now).toMillis());
+          return new WaitForecast.Held(j.workerId(), e == null ? null : e.durationMs() - elapsed,
+              e == null ? null : e.p90DurationMs() - elapsed);
+        })
+        .toList();
+    List<WaitForecast.Queued> queue = queued.stream()
+        .map(j -> {
+          Expected e = j.pipelineKey() == null ? null : expected.get(j.pipelineKey());
+          return new WaitForecast.Queued(j.jobId(), readMap(j.requiredLabelsJson()), e == null ? null : e.durationMs(),
+              e == null ? null : e.p90DurationMs());
+        })
+        .toList();
+    return WaitForecast.forecast(placement.loads(), held, queue);
   }
 
   /** What each job's pipeline is expected to take, from its past runs (CWDI-333). */
@@ -187,14 +224,16 @@ public class JobService {
     return history.expected(rows.stream().map(JobRow::pipelineKey).filter(k -> k != null).toList());
   }
 
-  Job toJob(JobRow j, Map<String, Expected> expected) {
+  Job toJob(JobRow j, Map<String, Expected> expected, Map<String, WaitForecast.Wait> waits) {
+    WaitForecast.Wait w = j.state() == JobState.QUEUED ? waits.get(j.jobId()) : null;
     return new Job(
         j.jobId(), j.state(), j.kind(), j.name(),
         new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository(), j.sourceId()),
         List.copyOf(readMap(j.parametersJson()).keySet()), List.copyOf(readMap(j.variablesJson()).keySet()),
         readMap(j.requiredLabelsJson()), j.priority(), j.timeoutSeconds(), j.maxAttempts(), j.attempts(),
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
-        j.placement(), j.error(), j.errorCode(), j.pipelineKey() == null ? null : expected.get(j.pipelineKey()));
+        j.placement(), j.error(), j.errorCode(), j.pipelineKey() == null ? null : expected.get(j.pipelineKey()),
+        w == null ? null : new ExpectedWait(w.lowMs(), w.highMs(), w.unknownAhead(), "estimate"));
   }
 
   Map<String, String> readMap(String text) {
