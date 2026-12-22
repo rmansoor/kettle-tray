@@ -282,6 +282,22 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) Long allocatedBytes,
       int allocatedBasedOnRuns) {}
 
+  /**
+   * POST /rows (CWDI-332): run a transformation on a worker and read one step's rows. The source, parameters,
+   * variables and labels are checked as for a job (SubmissionRules). The limits can be lower than Tray's settings
+   * (tray.rows.*), not higher; left out, they are Tray's settings.
+   */
+  public record RowsRequest(
+      @NotNull @Valid JobSource source,
+      @NotBlank @Size(max = 255) String step,
+      Map<String, String> parameters,
+      Map<String, String> variables,
+      Map<String, String> requiredLabels,
+      Map<String, String> preferredLabels,
+      @Min(1) Long maxRows,
+      @Min(1) Long maxBytes,
+      @Min(1) Integer maxSeconds) {}
+
   /** POST /jobs. Parameter and variable names are checked in JobService (pattern, count, value length). */
   public record JobSubmission(
       @NotNull @Pattern(regexp = "job|trans") String kind,

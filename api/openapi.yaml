@@ -1006,6 +1006,81 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /rows:
+    post:
+      tags: [jobs]
+      operationId: readRows
+      summary: Run a transformation on a worker and read one step's rows
+      description: |
+        For reports and dashboards that read a transformation running on a worker (CWDI-332). Nothing is queued or
+        kept: Tray picks a worker the way it places a job, among workers whose Tray plugin offers `rows`, asks it with a
+        signed call, and relays the rows as they come. Whoever may submit a job may read rows, and the source,
+        parameters, variables and labels are checked as for a job, so reading rows never reaches further than running
+        the transformation would.
+
+        Rows are data: like run logs, Tray only asks workers whose address is https, unless
+        `tray.runs.log-allow-http=true`. The audit log says who read what, never the values.
+
+        The answer is JSON lines (`application/x-ndjson`): first `{"fields": [{"name", "type", "length",
+        "precision"}]}`, then one JSON array per row, then the end line (`RowsEnd`), which Tray writes. Integers,
+        numbers and big numbers are JSON numbers; dates and timestamps are ISO-8601 instants; binary is Base64.
+      security:
+        - submitToken: []
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RowsRequest' }
+      responses:
+        '200':
+          description: The fields, the rows and the end line, one JSON value per line.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: Always `no-store`.
+          content:
+            application/x-ndjson:
+              schema:
+                description: Each line is one of these, in this order.
+                oneOf:
+                  - type: object
+                    required: [fields]
+                    properties:
+                      fields:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            name: { type: string }
+                            type: { type: string, example: Integer }
+                            length: { type: integer }
+                            precision: { type: integer }
+                  - type: array
+                    description: One row; its values in the order of the fields.
+                  - $ref: '#/components/schemas/RowsEnd'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: The worker has no such transformation, or the transformation has no such step (`not_found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            The worker couldn't start the transformation (`rows_start_failed`), couldn't be reached
+            (`worker_unreachable`), or refused (`rows_unavailable`, `rows_http_refused`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: |
+            No worker that offers rows can take it now (`no_worker`), or Tray is relaying `tray.rows.max-concurrent`
+            reads already (`too_many_reads`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /jobs/{jobId}:
     parameters:
       - $ref: '#/components/parameters/JobId'
@@ -1364,8 +1439,9 @@ components:
         where that is allowed; see `dispatchProblem`. `run-log` (CWDI-230):
         the worker serves its runs' logs to Tray (`/kettle/trayLog/`); it needs `signed-dispatch` too. `run-details`
         (CWDI-247): the same for its runs' steps, entries and layout (`/kettle/trayDetails/`). `run-control` (CWDI-247):
-        it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`). Unknown values
-        are ignored.
+        it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`). `rows`
+        (CWDI-332): it runs a transformation and streams one step's rows back (`/kettle/trayRows/`), under the same
+        https rule as `run-log`. Unknown values are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:
@@ -1741,6 +1817,50 @@ components:
       maxProperties: 100
       propertyNames: { pattern: '^[A-Za-z_][A-Za-z0-9_.-]{0,127}$' }
       additionalProperties: { type: string, maxLength: 4096 }
+
+    RowsRequest:
+      type: object
+      additionalProperties: false
+      required: [source, step]
+      properties:
+        source: { $ref: '#/components/schemas/JobSource' }
+        step: { type: string, minLength: 1, maxLength: 255, description: The step whose rows are wanted. }
+        parameters: { $ref: '#/components/schemas/NamedValues' }
+        variables: { $ref: '#/components/schemas/NamedValues' }
+        requiredLabels:
+          $ref: '#/components/schemas/Labels'
+          description: Only workers with every one of these labels may run it.
+        preferredLabels: { $ref: '#/components/schemas/Labels' }
+        maxRows:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 'At most `tray.rows.max-rows` (default 100000), which is also the value when left out.'
+        maxBytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 'Bytes of row lines; at most `tray.rows.max-bytes` (default 64 MB), the value when left out.'
+        maxSeconds:
+          type: integer
+          minimum: 1
+          description: 'At most `tray.rows.max-seconds` (default 300), the value when left out.'
+
+    RowsEnd:
+      type: object
+      additionalProperties: false
+      required: [end, rows, truncated, stoppedBy, error]
+      properties:
+        end: { type: boolean, const: true }
+        rows: { type: integer, format: int64, description: The rows Tray sent. }
+        truncated: { type: boolean, description: 'True when there were more rows than were sent, or the answer broke off.' }
+        stoppedBy:
+          type: [string, 'null']
+          enum: [maxRows, maxBytes, maxSeconds, worker, null]
+          description: The limit that stopped the rows.
+        error:
+          type: [string, 'null']
+          description: Why the rows are incomplete, in Tray's words; nothing the worker wrote.
 
     JobSubmission:
       type: object

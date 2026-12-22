@@ -21,7 +21,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -38,10 +37,6 @@ public class JobService {
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
   private static final TypeReference<Map<String, String>> MAP = new TypeReference<>() {};
 
-  /** Parameter and variable names, as in the contract's NamedValues. */
-  static final Pattern NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]{0,127}$");
-  static final int MAX_NAMED_VALUES = 100;
-  static final int MAX_VALUE_LENGTH = 4096;
   static final int DEFAULT_PRIORITY = 5;
 
   private final JobRepository repo;
@@ -74,19 +69,12 @@ public class JobService {
 
   @Transactional
   public Job submit(JobSubmission s, String submittedBy) {
-    Map<String, String> parameters = checkNamedValues("parameters", s.parameters());
-    Map<String, String> variables = checkNamedValues("variables", s.variables());
-    Map<String, String> labels = s.requiredLabels() == null ? Map.of() : new TreeMap<>(s.requiredLabels());
-    if (labels.size() > MAX_NAMED_VALUES) {
-      throw invalid("requiredLabels has more than " + MAX_NAMED_VALUES + " entries");
-    }
-    Map<String, String> preferred = s.preferredLabels() == null ? Map.of() : new TreeMap<>(s.preferredLabels());
-    if (preferred.size() > MAX_NAMED_VALUES) {
-      throw invalid("preferredLabels has more than " + MAX_NAMED_VALUES + " entries");
-    }
-    if ("repository".equals(s.source().type()) && (s.source().repository() == null || s.source().repository().isBlank())) {
-      throw invalid("source.repository is required for a repository source");
-    }
+    SubmissionRules.Checked checked = SubmissionRules.check(s.source(), s.parameters(), s.variables(),
+        s.requiredLabels(), s.preferredLabels());
+    Map<String, String> parameters = checked.parameters();
+    Map<String, String> variables = checked.variables();
+    Map<String, String> labels = checked.requiredLabels();
+    Map<String, String> preferred = checked.preferredLabels();
     String name = s.name() == null || s.name().isBlank() ? defaultName(s.source().path()) : s.name().trim();
     // CWDI-334: only a caller with the submit-on-behalf right may say whom a job is for; anyone else's job is theirs.
     boolean named = trimmed(s.owner()) != null || trimmed(s.project()) != null;
@@ -256,27 +244,6 @@ public class JobService {
 
   Map<String, String> readMap(String text) {
     return text == null || text.isBlank() ? Map.of() : new TreeMap<>(json.readValue(text, MAP));
-  }
-
-  private static Map<String, String> checkNamedValues(String field, Map<String, String> values) {
-    if (values == null) {
-      return Map.of();
-    }
-    if (values.size() > MAX_NAMED_VALUES) {
-      throw invalid(field + " has more than " + MAX_NAMED_VALUES + " entries");
-    }
-    for (var e : values.entrySet()) {
-      if (e.getKey() == null || !NAME.matcher(e.getKey()).matches()) {
-        throw invalid(field + " has an invalid name: '" + e.getKey() + "'");
-      }
-      if (e.getValue() == null) {
-        throw invalid(field + "." + e.getKey() + " has no value");
-      }
-      if (e.getValue().length() > MAX_VALUE_LENGTH) {
-        throw invalid(field + "." + e.getKey() + " is longer than " + MAX_VALUE_LENGTH + " characters");
-      }
-    }
-    return new TreeMap<>(values);
   }
 
   /** "/etl/load_dw.kjb" -> "load_dw"; a repository path keeps its last segment. */
