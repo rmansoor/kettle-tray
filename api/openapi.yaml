@@ -1300,6 +1300,20 @@ components:
         startedAt: { type: string, format: date-time }
         endedAt: { type: string, format: date-time }
         trayJobId: { type: string, description: 'Set when Tray dispatched the run (Carte variable `TRAY_JOB_ID`).' }
+        usage: { $ref: '#/components/schemas/RunUsage' }
+
+    RunUsage:
+      type: object
+      additionalProperties: false
+      required: [cpuMs, allocatedBytes]
+      description: |
+        What an ended run used, measured by the worker from the run's own threads (CWDI-368): its steps' threads and the
+        thread that ran the job, sub-runs included. Sent with the report that the run ended, by workers that can measure
+        it. `allocatedBytes` is all the memory those threads allocated, not the most the run held at once, which a
+        shared JVM can't tell per run.
+      properties:
+        cpuMs: { type: integer, minimum: 0 }
+        allocatedBytes: { type: integer, minimum: 0 }
 
     Heartbeat:
       type: object
@@ -1851,19 +1865,29 @@ components:
       type: object
       description: |
         What Tray expects of the job, from the last 20 runs of its pipeline (CWDI-333). Absent until 3 runs of the
-        pipeline have finished. Time is measured by Tray. Memory and processor time are estimates: a heartbeat reports
-        the whole worker, so each run's figure is the worker's rise during the run divided by the runs it held, and runs
-        that had the worker to themselves weigh more. Placement prefers workers with room for `heapBytes`, and never
-        refuses a job over it.
-      required: [durationMs, p90DurationMs, basedOnRuns, usageBasedOnRuns, basis]
+        pipeline have finished. Time is measured by Tray. Memory is an estimate: a heartbeat reports the whole worker,
+        so each run's figure is the worker's rise during the run divided by the runs it held, and runs that had the
+        worker to themselves weigh more. Processor time is the worker's own figure for each run when the worker reports
+        one (`RunDelta.usage`, CWDI-368), else estimated the same way; `cpuBasis` says which. Placement prefers workers
+        with room for `heapBytes`, and never refuses a job over it.
+      required: [durationMs, p90DurationMs, basedOnRuns, usageBasedOnRuns, basis, cpuBasedOnRuns, allocatedBasedOnRuns]
       properties:
         durationMs: { type: integer, minimum: 0, description: Median time of the runs that finished. }
         p90DurationMs: { type: integer, minimum: 0, description: 'The "usually at most" time: the 90th percentile of the same runs, not the longest.' }
         basedOnRuns: { type: integer, minimum: 3, description: Finished runs the times come from. }
         heapBytes: { type: integer, minimum: 0, description: Estimated memory the run takes; absent with fewer than 3 measured runs. }
-        cpuMs: { type: integer, minimum: 0, description: Estimated processor time; absent with fewer than 3 measured runs. }
-        usageBasedOnRuns: { type: integer, minimum: 0, description: Finished runs with memory and processor samples. }
-        basis: { type: string, enum: [estimate], description: Says that memory and processor figures are estimates. }
+        cpuMs: { type: integer, minimum: 0, description: Processor time the run takes; absent with fewer than 3 runs with a processor figure. }
+        usageBasedOnRuns: { type: integer, minimum: 0, description: Finished runs with memory samples. }
+        basis: { type: string, enum: [estimate], description: Says that the memory figure is an estimate. }
+        cpuBasedOnRuns: { type: integer, minimum: 0, description: Finished runs with a processor figure, measured or estimated. }
+        cpuBasis:
+          type: string
+          enum: [measured, estimate, mixed]
+          description: |
+            With `cpuMs`: `measured` when every run it rests on reported its own figure, `estimate` when none did,
+            `mixed` otherwise (for instance while a pipeline's runs move to workers that measure).
+        allocatedBytes: { type: integer, minimum: 0, description: 'Median memory a run allocated, as its workers measured it; absent with fewer than 3 such runs.' }
+        allocatedBasedOnRuns: { type: integer, minimum: 0, description: Finished runs whose worker measured their allocated memory. }
 
     Error:
       type: object

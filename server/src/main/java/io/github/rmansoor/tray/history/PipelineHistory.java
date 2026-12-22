@@ -2,6 +2,7 @@ package io.github.rmansoor.tray.history;
 
 import io.github.rmansoor.tray.api.Dtos.Expected;
 import io.github.rmansoor.tray.api.Dtos.Metrics;
+import io.github.rmansoor.tray.api.Dtos.RunUsage;
 import io.github.rmansoor.tray.history.HistoryRepository.EndedJob;
 import io.github.rmansoor.tray.history.HistoryRepository.Usage;
 import java.time.Clock;
@@ -64,6 +65,14 @@ public class PipelineHistory {
 
   /** The worker reported the job ended (FINISHED or FAILED). Runs in the heartbeat's transaction. */
   public void ended(String jobId, String outcome) {
+    ended(jobId, outcome, null);
+  }
+
+  /**
+   * As above, with what the run used when its worker measured it (CWDI-368): its processor time then replaces the
+   * estimate, and its allocated memory is kept. Memory held stays an estimate either way.
+   */
+  public void ended(String jobId, String outcome, RunUsage measured) {
     EndedJob j = repo.endedJob(jobId).orElse(null);
     if (j == null || j.pipelineKey() == null || j.workerId() == null) {
       return; // submitted before CWDI-333
@@ -84,7 +93,13 @@ public class PipelineHistory {
         concurrency = null;
       }
     }
-    repo.insertRun(j.pipelineKey(), jobId, j.workerId(), outcome, end, duration, cpu, heap, concurrency);
+    boolean cpuMeasured = measured != null && measured.cpuMs() != null;
+    if (cpuMeasured) {
+      cpu = measured.cpuMs();
+    }
+    Long allocated = measured == null ? null : measured.allocatedBytes();
+    repo.insertRun(j.pipelineKey(), jobId, j.workerId(), outcome, end, duration, cpu, heap, concurrency, cpuMeasured,
+        allocated);
     repo.touchStats(j, clock.instant());
     repo.trim(j.pipelineKey(), KEEP);
     repo.deleteUsage(jobId);
