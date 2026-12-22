@@ -1,18 +1,24 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.api.Dtos.Expected;
 import io.github.rmansoor.tray.config.ServerRunProperties;
+import io.github.rmansoor.tray.config.TrayProperties;
+import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.jobs.CarteClient.Outcome;
 import io.github.rmansoor.tray.jobs.CarteClient.Refused;
 import io.github.rmansoor.tray.jobs.CarteClient.Rejected;
 import io.github.rmansoor.tray.jobs.CarteClient.Started;
 import io.github.rmansoor.tray.jobs.CarteClient.Unknown;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.jobs.placement.LeastUsedPlacement;
 import io.github.rmansoor.tray.jobs.placement.PlacementDecision;
 import io.github.rmansoor.tray.jobs.placement.PlacementService;
 import io.github.rmansoor.tray.registry.RegistryService;
-import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
+import io.github.rmansoor.tray.registry.WorkerRepository;
+import io.github.rmansoor.tray.registry.WorkerRest;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashSet;
@@ -52,10 +58,19 @@ public class Dispatcher {
   private final Clock clock;
   private final JsonMapper json;
   private final ServerRunProperties servers;
+  private final PipelineHistory history;
+  private final WorkerRest rest;
+  private final FairnessProperties fairness;
+  private final Duration refusedRetry;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
-      RegistryService registry, Clock clock, JsonMapper json, ServerRunProperties servers) {
+      RegistryService registry, Clock clock, JsonMapper json, ServerRunProperties servers, PipelineHistory history,
+      WorkerRest rest, FairnessProperties fairness, TrayProperties props) {
     this.servers = servers;
+    this.refusedRetry = props == null ? TrayProperties.Dispatch.REFUSED_RETRY : props.dispatch().refusedRetry();
+    this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
+    this.rest = rest;
+    this.history = history;
     this.registry = registry;
     this.jobs = jobs;
     this.workers = workers;
@@ -82,7 +97,19 @@ public class Dispatcher {
 
   /** True when a worker started the job (or may have: see {@link Unknown}). */
   boolean dispatch(JobRow job) {
+    String held = overLimit(job);
+    if (held != null) {
+      jobs.setWaitingReason(job.jobId(), WaitReason.HELD_FAIR_SHARE, cap("waiting: " + held));
+      return false;
+    }
     Set<String> excluded = excluded(job.jobId());
+    if (!excluded.isEmpty() && pauseOver(job.jobId())) {
+      // CWDI-328: a refusal isn't for ever. Its cause may be gone (a setting made, a file deployed, a worker
+      // approved), so after a pause every worker is asked again.
+      jobs.clearExcludedWorkers(job.jobId());
+      audit.info("job {}: the workers that refused it may be asked again ({})", job.jobId(), excluded);
+      excluded = Set.of();
+    }
     Map<String, String> parameters = map(job.parametersJson());
     Map<String, String> variables = map(job.variablesJson());
     boolean server = job.server() != null;
@@ -93,20 +120,22 @@ public class Dispatcher {
         paused.put(worker, ServerRuns.PAUSED);
       }
     });
-    PlacementDecision d = placement.place(job, excluded, paused);
+    Expected expected = job.pipelineKey() == null ? null : history.expected(List.of(job.pipelineKey())).get(job.pipelineKey());
+    Long expectedHeap = expected == null ? null : expected.heapBytes();
+    PlacementDecision d = placement.place(job, excluded, paused, expectedHeap);
     if (!d.placed()) {
-      if (!excluded.isEmpty() && onlyRefusalsLeft(d)) {
-        String last = job.error() == null ? "" : " Last: " + job.error();
-        if (jobs.finish(job.jobId(), JobState.QUEUED, JobState.FAILED, clock.instant(),
-            Why.of(Why.NO_WORKER_LEFT, cap("Every worker that could run it refused it." + last)))) {
-          audit.info("job {} failed: every matching worker refused it", job.jobId());
-        }
-      } else {
-        Instant since = paused.isEmpty() ? null : jobs.findUnreachable(job.jobId()).since();
-        jobs.setWaitingReason(job.jobId(), cap("waiting: " + (since == null ? "" : "workers can't reach the Pentaho Server "
-            + "since " + since.truncatedTo(ChronoUnit.SECONDS) + "; Tray gives up at "
-            + since.plus(servers.giveUpAfter()).truncatedTo(ChronoUnit.SECONDS) + ". ") + d.reason()));
-      }
+      // CWDI-328: never failed for want of a worker. It waits, says why, and its caller decides how long it may.
+      // Only the code reaches the person who started it; the details, which name workers and settings, are for
+      // administrators.
+      WaitReason why = why(d, job.waitingCode());
+      String last = why == WaitReason.WORKERS_REFUSED || why == WaitReason.SETTING_MISSING
+          ? (job.error() == null ? "" : "; last refusal: " + job.error() + "; asked again " + human(refusedRetry)
+              + " after it")
+          : "";
+      Instant since = paused.isEmpty() ? null : jobs.findUnreachable(job.jobId()).since();
+      jobs.setWaitingReason(job.jobId(), why, cap("waiting: " + (since == null ? "" : "workers can't reach the Pentaho "
+          + "Server since " + since.truncatedTo(ChronoUnit.SECONDS) + "; Tray gives up at "
+          + since.plus(servers.giveUpAfter()).truncatedTo(ChronoUnit.SECONDS) + ". ") + d.reason() + last));
       return false;
     }
     WorkerRow worker = workers.find(d.workerId()).orElse(null);
@@ -117,11 +146,13 @@ public class Dispatcher {
       return false; // it registered again since a moment ago; the next pass places the job again
     }
     if (carte.mustWaitFor(worker)) { // not a refusal
-      jobs.setWaitingReason(job.jobId(), cap("waiting: " + worker.workerId() + ": " + CarteClient.NOT_HEARD));
+      // Within a heartbeat: like a busy worker, it takes the job soon.
+      jobs.setWaitingReason(job.jobId(), WaitReason.ALL_BUSY, cap("waiting: " + worker.workerId() + ": "
+          + CarteClient.NOT_HEARD));
       return false;
     }
     Instant now = clock.instant();
-    if (!jobs.claim(job.jobId(), worker.workerId(), now, d.reason())) {
+    if (!jobs.claim(job.jobId(), worker.workerId(), now, d.reason(), expectedHeap)) {
       return false; // cancelled meanwhile, or another Tray took it
     }
     audit.info("job {} dispatched to {} ({})", job.jobId(), worker.workerId(), d.reason());
@@ -154,9 +185,13 @@ public class Dispatcher {
         yield false;
       }
       case Refused r -> {
+        if (r.workerFault()) {
+          rest.failed(worker.workerId(), "dispatch", r.message());
+        }
         Set<String> more = new LinkedHashSet<>(excluded);
         more.add(worker.workerId());
-        backInTheQueue(job, worker.workerId(), more, Why.RUN_REFUSED, r.message());
+        backInTheQueue(job, worker.workerId(), more, Why.RUN_REFUSED, r.message(),
+            r.setting() ? WaitReason.SETTING_MISSING : WaitReason.WORKERS_REFUSED);
         yield false;
       }
       case CarteClient.ServerUnreachable u -> {
@@ -169,7 +204,7 @@ public class Dispatcher {
         } catch (RuntimeException e) {
           log.error("couldn't note that worker {} is shutting down", worker.workerId(), e); // the job still goes back
         }
-        backInTheQueue(job, worker.workerId(), excluded, Why.RUN_REFUSED, s.message()); // not excluded: it may take the job once back
+        backInTheQueue(job, worker.workerId(), excluded, Why.RUN_REFUSED, s.message(), WaitReason.ALL_BUSY); // not excluded: it may take the job once back
         yield false;
       }
     };
@@ -196,7 +231,7 @@ public class Dispatcher {
     Map<String, Pause> next = new TreeMap<>(pauses);
     next.put(workerId, Pause.after(pauses.get(workerId), now, end));
     jobs.setUnreachable(job.jobId(), json.writeValueAsString(next), since);
-    backInTheQueue(job, workerId, excluded, Why.SERVER_UNREACHABLE, message);
+    backInTheQueue(job, workerId, excluded, Why.SERVER_UNREACHABLE, message, WaitReason.SERVER_UNREACHABLE);
   }
 
   /** 30 s, then twice as long each time, at most 5 minutes; never past the moment Tray gives up. */
@@ -214,25 +249,85 @@ public class Dispatcher {
     return text == null ? Map.of() : json.readValue(text, PAUSES);
   }
 
-  /** The worker didn't start the job: the try doesn't count, and no {@code excluded} worker is asked again. */
-  private void backInTheQueue(JobRow job, String workerId, Set<String> excluded, String code, String message) {
+  /**
+   * Why fair sharing holds the job back now (CWDI-334), or null. Counted fresh for every job, so a job claimed earlier
+   * in the same pass counts already.
+   */
+  String overLimit(JobRow job) {
+    int ownerLimit = fairness.maxRunningPerOwner();
+    if (ownerLimit > 0) {
+      int running = jobs.countActiveOfOwner(job.ownerOrSubmitter());
+      if (running >= ownerLimit) {
+        return job.ownerOrSubmitter() + " has " + running + " jobs running, the most one owner may have at once ("
+            + ownerLimit + ")";
+      }
+    }
+    int projectLimit = fairness.projectLimit(job.project());
+    if (projectLimit > 0) {
+      int running = jobs.countActiveOfProject(job.project());
+      if (running >= projectLimit) {
+        return "project " + job.project() + " has " + running + " jobs running, the most it may have at once ("
+            + projectLimit + ")";
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The worker didn't start the job: the try doesn't count, and no {@code excluded} worker is asked again until
+   * {@code tray.dispatch.refused-retry} has passed.
+   */
+  private void backInTheQueue(JobRow job, String workerId, Set<String> excluded, String code, String message,
+      WaitReason waiting) {
     String why = cap(workerId + ": " + message);
     jobs.recordAttempt(job.jobId(), "REFUSED", false, clock.instant(), Why.of(code, cap(message)));
     if (jobs.requeue(job.jobId(), workerId, json.writeValueAsString(List.copyOf(excluded)), Why.of(code, why))) {
+      jobs.setWaitingReason(job.jobId(), waiting, cap("waiting: " + why));
       audit.info("job {} back in the queue: {}", job.jobId(), job.server() != null ? workerId + ": " + code : why);
     }
   }
 
+  private boolean pauseOver(String jobId) {
+    Instant last = jobs.findLastRefusal(jobId);
+    return last == null || !clock.instant().isBefore(last.plus(refusedRetry));
+  }
+
   /**
-   * No worker can take the job, and none ever will without a change: every worker with its labels refused it, and
-   * no other is merely busy, draining, stale, pending, waiting for approval, paused or not safe for the job's values.
+   * Why no worker takes the job now (CWDI-328). Busy workers come first: one of them takes it soonest. Then workers
+   * that couldn't reach the Pentaho Server and are asked again soon; then refusals, as the last refusal said
+   * ({@code lastCode}: a setting, or the worker); then workers an administrator has to approve or set up; then workers
+   * without the job's labels or Kettle line; else none is connected.
    */
-  static boolean onlyRefusalsLeft(PlacementDecision d) {
-    return d.candidates().stream()
-        .map(PlacementDecision.Candidate::excludedBecause)
-        .noneMatch(why -> why != null && (why.startsWith("no free slot") || why.equals("draining")
-            || why.equals("stale") || why.equals("pending") || why.equals(ValueTransport.PROBLEM)
-            || why.equals(ServerRuns.NEEDS_APPROVAL) || why.equals(ServerRuns.PAUSED)));
+  static WaitReason why(PlacementDecision d, String lastCode) {
+    List<String> because = d.candidates().stream().map(PlacementDecision.Candidate::excludedBecause)
+        .filter(w -> w != null).toList();
+    if (because.isEmpty()) {
+      return WaitReason.NO_WORKER;
+    }
+    if (because.stream().anyMatch(w -> w.startsWith("no free slot") || w.startsWith("resting"))) {
+      return WaitReason.ALL_BUSY;
+    }
+    if (because.contains(ServerRuns.PAUSED)) {
+      return WaitReason.SERVER_UNREACHABLE;
+    }
+    if (because.contains(LeastUsedPlacement.REFUSED)) {
+      return WaitReason.SETTING_MISSING.wire().equals(lastCode) ? WaitReason.SETTING_MISSING : WaitReason.WORKERS_REFUSED;
+    }
+    if (because.stream().anyMatch(ServerRuns::needsAnAdministrator) || because.contains(ValueTransport.PROBLEM)) {
+      return WaitReason.SETTING_MISSING;
+    }
+    if (because.stream().anyMatch(w -> w.startsWith("lacks label") || w.startsWith(ServerRuns.OTHER_KETTLE)
+        || w.equals(ServerRuns.OTHER_JOBS))) {
+      return WaitReason.NO_MATCHING_WORKER;
+    }
+    return WaitReason.NO_WORKER;
+  }
+
+  /** "2 minutes", "90 seconds". */
+  static String human(Duration d) {
+    long s = d.toSeconds();
+    return s % 3600 == 0 ? s / 3600 + (s == 3600 ? " hour" : " hours")
+        : s % 60 == 0 ? s / 60 + (s == 60 ? " minute" : " minutes") : s + (s == 1 ? " second" : " seconds");
   }
 
   private Set<String> excluded(String jobId) {

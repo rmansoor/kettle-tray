@@ -35,9 +35,9 @@ class JobQueueRestartTest {
     try (var tray = start(dir)) {
       JobService jobs = tray.getBean(JobService.class);
       keep = jobs.submit(new JobSubmission("job", new JobSource("file", "/etl/nightly.kjb", null, null), null,
-          Map.of("RUN_DATE", "2026-12-10"), null, Map.of("region", "eu-west"), 8, null, null, null, null, null, null), "admin").job().jobId();
+          Map.of("RUN_DATE", "2026-12-10"), null, Map.of("region", "eu-west"), 8, null, null), "admin").job().jobId();
       cancelled = jobs.submit(new JobSubmission("trans", new JobSource("file", "/etl/x.ktr", null, null), null, null, null,
-          null, null, null, null, null, null, null, null), "admin").job().jobId();
+          null, null, null, null), "admin").job().jobId();
       jobs.cancel(cancelled, "admin");
     }
 

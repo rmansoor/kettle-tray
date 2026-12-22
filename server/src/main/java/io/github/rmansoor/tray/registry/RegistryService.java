@@ -9,6 +9,7 @@ import io.github.rmansoor.tray.api.Dtos.Slots;
 import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerEvent;
+import io.github.rmansoor.tray.api.Dtos.WorkerRestInfo;
 import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.config.TrayProperties;
@@ -45,6 +46,7 @@ public class RegistryService {
 
   private final MetricService metrics;
   private final CarteLogin login;
+  private final io.github.rmansoor.tray.history.PipelineHistory history;
 
   /** Audit trail of register, deregister and remove, with the actor. */
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
@@ -66,12 +68,16 @@ public class RegistryService {
   /** A heartbeat said that slots became free (CWDI-341): the next jobs need not wait for the next dispatch pass. */
   public record SlotsFreed(String workerId) {}
 
+  private final WorkerRest rest;
+
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
-      ApplicationEventPublisher events,
-      ServerRunApprovals serverRuns) {
+      ApplicationEventPublisher events, ServerRunApprovals serverRuns,
+      io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest) {
     this.serverRuns = serverRuns;
+    this.rest = rest;
+    this.history = history;
     this.events = events;
     this.login = login;
     this.metrics = metrics;
@@ -193,6 +199,8 @@ public class RegistryService {
       repo.insertEvent(workerId, now, WorkerState.STALE, state, "heartbeat resumed", "worker");
     }
     boolean freed = slotsFreed(w, hb);
+    // Before the run reports move the jobs, so a job that ends in this beat gets the figures taken at its end (CWDI-333)
+    history.sample(workerId, hb.metrics(), now);
     runs.record(workerId, hb.runs(), w.can(ServerRunApprovals.SERVER_RUNS_ONLY), now);
     metrics.record(workerId, hb.metrics(), now);
     WorkerSnapshot snapshot = new WorkerSnapshot(now, hb.metrics(), runs.activeCount(workerId));
@@ -299,6 +307,17 @@ public class RegistryService {
         w.capabilities()));
     repo.insertEvent(workerId, now, w.state(), WorkerState.DEREGISTERED, "deregistered", "worker");
     audit.info("deregister worker={} actor=worker", workerId);
+  }
+
+  /**
+   * Admin: end a worker's rest after failed runs, and its failure count (CWDI-335), so it gets runs again now. Allowed
+   * in any state but unknown; a worker that isn't resting is answered as it is.
+   */
+  @Transactional
+  public Worker clearRest(String workerId, String actor) {
+    WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
+    rest.clear(workerId, actor);
+    return toWorker(w);
   }
 
   /**
@@ -522,7 +541,9 @@ public class RegistryService {
   public static final String RUN_DETAILS = "run-details";
   /** The worker stops, pauses and resumes a run through a signed call, and says how the run is then (CWDI-247). */
   public static final String RUN_CONTROL = "run-control";
-  private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS, RUN_CONTROL,
+  /** The worker runs a transformation and streams one step's rows back through a signed call (CWDI-332). */
+  public static final String ROWS = "rows";
+  private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS, RUN_CONTROL, ROWS,
       ServerRunApprovals.SERVER_RUNS_ONLY);
 
   /** Known capabilities only, in a stable order, comma-separated; null for none. */
@@ -549,6 +570,8 @@ public class RegistryService {
         // Legacy workers never get jobs, whatever the settings.
         w.legacy() || w.state() == WorkerState.DEREGISTERED ? null : login.problem(w),
         shuttingDown(w) ? true : null,
+        w.state().isLive() ? rest.rest(w.workerId())
+            .map(r -> new WorkerRestInfo(r.until(), r.failures(), r.lastFailure())).orElse(null) : null,
         w.legacy() ? null : serverRuns.describe(w));
   }
 

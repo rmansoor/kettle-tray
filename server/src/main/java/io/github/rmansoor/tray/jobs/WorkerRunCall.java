@@ -116,6 +116,21 @@ class WorkerRunCall {
   JsonNode ask(Question q, String workerId, String carteId, Map<String, Object> more) {
     RunRow run = runs.find(workerId, carteId).orElseThrow(() ->
         new ApiException(HttpStatus.NOT_FOUND, "unknown_run", "Tray knows no such run on this worker."));
+    Ready ready = ready(q, workerId);
+    Map<String, Object> body = new LinkedHashMap<>(more);
+    body.put("kind", run.kind());
+    body.put("carteId", run.carteId());
+    return fetch(q, ready.target(), ready.secretHash(), body);
+  }
+
+  /** A worker Tray may ask: its checked address and the hash of its secret, to sign with. */
+  record Ready(WorkerTarget target, String secretHash) {}
+
+  /**
+   * The checks before any question: the worker is approved and registered, offers this kind of question, its address
+   * may be dialled, and, for what people wrote, it is https unless http is allowed.
+   */
+  Ready ready(Question q, String workerId) {
     WorkerRow worker = workers.find(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
     if (!worker.approved() || worker.state() == WorkerState.DEREGISTERED) {
       throw conflict("invalid_state", "Worker " + workerId
@@ -141,10 +156,69 @@ class WorkerRunCall {
       throw conflict(q.code() + "_http_refused", "The worker's address isn't https, and Tray doesn't fetch a run's "
           + q.what() + " unencrypted unless tray.runs.log-allow-http=true.");
     }
-    Map<String, Object> body = new LinkedHashMap<>(more);
-    body.put("kind", run.kind());
-    body.put("carteId", run.carteId());
-    return fetch(q, target, secretHash, body);
+    return new Ready(target, secretHash);
+  }
+
+  /** Reads a streamed answer; may throw to stop reading, which closes the connection. */
+  interface StreamReader<T> {
+    T read(java.io.InputStream answer) throws IOException;
+  }
+
+  /**
+   * Sends a question whose answer is too large to hold, and gives the open answer to {@code reader} (CWDI-332). Any
+   * answer but 200 is turned into the same errors as for {@link #ask}. The call is cut off after {@code limit}, and
+   * the connection waits that long for the next bytes, since a worker may think long before its first row.
+   *
+   * @param refusals the error for a refusal of the worker's (its status and error code) that means something
+   *     particular for this question, or null for the usual ones
+   */
+  <T> T stream(Question q, Ready ready, Map<String, Object> ask, Duration limit,
+      java.util.function.BiFunction<Integer, String, ApiException> refusals, StreamReader<T> reader) {
+    byte[] body = json.writeValueAsString(ask).getBytes(StandardCharsets.UTF_8);
+    HttpPost post = new HttpPost(ready.target().resolve(q.path()));
+    post.setEntity(new ByteArrayEntity(body, ContentType.APPLICATION_JSON));
+    post.setHeader("Accept", "application/x-ndjson, application/json");
+    post.setHeader(CarteSigner.HEADER,
+        CarteSigner.sign(ready.secretHash(), "POST", q.path(), body, clock.instant().getEpochSecond()));
+    post.setConfig(org.apache.hc.client5.http.config.RequestConfig.custom().setRedirectsEnabled(false)
+        .setResponseTimeout(org.apache.hc.core5.util.Timeout.of(limit)).build());
+    Future<?> deadline = deadlines.schedule(post::abort, limit.toMillis(), TimeUnit.MILLISECONDS);
+    try {
+      dialer.execute(ready.target(), post, response -> {
+        // Aborted before the response is closed, or closing it would read the rest of the answer first. The result
+        // leaves by Done for the same reason: returning it would also read to the end.
+        try {
+          if (response.getCode() != 200) {
+            byte[] b = response.getEntity() == null ? new byte[0]
+                : response.getEntity().getContent().readNBytes(q.maxAnswer() + 1);
+            JsonNode a = b.length > q.maxAnswer() ? null : parse(b);
+            ApiException own = refusals.apply(response.getCode(), a == null ? "" : a.path("error").asString(""));
+            if (own != null) {
+              throw own;
+            }
+            interpret(q, new Answer(response.getCode(), b)); // throws for anything but 200
+          }
+          throw new Done(reader.read(response.getEntity() == null ? java.io.InputStream.nullInputStream()
+              : response.getEntity().getContent()));
+        } finally {
+          post.abort(); // the worker stops when the connection goes
+        }
+      });
+      throw q.unavailable("the answer was empty");
+    } catch (Done d) {
+      @SuppressWarnings("unchecked")
+      T result = (T) d.result;
+      return result;
+    } catch (WorkerAddressRefused e) {
+      throw unreachable(q, e.getMessage());
+    } catch (ConnectTimeoutException | ConnectException | NoRouteToHostException | UnknownHostException e) {
+      throw unreachable(q, e.getClass().getSimpleName());
+    } catch (IOException e) {
+      throw unreachable(q, post.isAborted() ? "it didn't answer within " + limit.toMillis() + " ms"
+          : e.getClass().getSimpleName());
+    } finally {
+      deadline.cancel(false);
+    }
   }
 
   private JsonNode fetch(Question q, WorkerTarget target, String secretHash, Map<String, Object> ask) {
@@ -177,6 +251,17 @@ class WorkerRunCall {
   }
 
   private record Answer(int status, byte[] body) {}
+
+  /** Carries a streamed answer's result past the HTTP client, which would otherwise read the answer to its end. */
+  private static final class Done extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+    private final transient Object result;
+
+    Done(Object result) {
+      super(null, null, false, false);
+      this.result = result;
+    }
+  }
 
   private JsonNode interpret(Question q, Answer answer) {
     if (answer.body().length > q.maxAnswer()) {

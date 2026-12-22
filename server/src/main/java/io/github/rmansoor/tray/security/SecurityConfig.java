@@ -41,7 +41,8 @@ class SecurityConfig {
             // Draining (CWDI-181): admins any worker, a worker itself; resume and approve stay admin-only.
             .requestMatchers(HttpMethod.POST, "/api/v1/workers/*/drain").hasAnyRole(TrayRoles.WORKER, TrayRoles.ADMIN)
             // Jobs (CWDI-187): a submitter submits, reads one job and cancels it; listing the queue is admin-only.
-            .requestMatchers(HttpMethod.POST, "/api/v1/jobs", "/api/v1/jobs/*/cancel")
+            // Rows (CWDI-332): whoever may submit a transformation may read its rows, nobody else.
+            .requestMatchers(HttpMethod.POST, "/api/v1/jobs", "/api/v1/jobs/*/cancel", "/api/v1/rows")
                 .hasAnyRole(TrayRoles.SUBMITTER, TrayRoles.ADMIN)
             .requestMatchers(HttpMethod.GET, "/api/v1/jobs/by-run/*").hasRole(TrayRoles.SUBMITTER)
             .requestMatchers(HttpMethod.GET, "/api/v1/jobs/*", "/api/v1/jobs/*/attempts",

@@ -106,6 +106,12 @@ class RegistryController {
     return registry.resume(id, "admin");
   }
 
+  /** Admin: end the worker's rest after failed runs (CWDI-335), so placement uses it again now. */
+  @PostMapping("/workers/{id}/clear-rest")
+  Worker clearRest(@PathVariable String id) {
+    return registry.clearRest(id, "admin");
+  }
+
   /** Admin: forget a worker's secret so its next registration gets a new one. */
   @PostMapping("/workers/{id}/reset-secret")
   ResponseEntity<Void> resetSecret(@PathVariable String id) {

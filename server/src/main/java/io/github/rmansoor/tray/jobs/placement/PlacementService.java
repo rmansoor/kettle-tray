@@ -9,6 +9,7 @@ import io.github.rmansoor.tray.jobs.ValueTransport;
 import io.github.rmansoor.tray.jobs.JobRepository.ActiveDispatch;
 import io.github.rmansoor.tray.registry.ServerRunApprovals;
 import io.github.rmansoor.tray.registry.WorkerRepository;
+import io.github.rmansoor.tray.registry.WorkerRest;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.time.Instant;
 import java.util.HashMap;
@@ -36,21 +37,27 @@ public class PlacementService {
   private final JsonMapper json;
   private final ValueTransport transport;
   private final ServerRuns serverRuns;
+  private final WorkerRest rest;
 
   public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json,
-      ValueTransport transport, ServerRuns serverRuns) {
+      ValueTransport transport, ServerRuns serverRuns, WorkerRest rest) {
     this.serverRuns = serverRuns;
     this.transport = transport;
+    this.rest = rest;
     this.workers = workers;
     this.jobs = jobs;
     this.policy = policy;
     this.json = json;
   }
 
-  /** @param paused workers that can't take this job for a while, with the reason */
+  /**
+   * Where this job goes now.
+   *
+   * @param paused workers that can't take this job for a while, with the reason
+   * @param expectedHeapBytes what the job is expected to need (CWDI-333), null when unknown
+   */
   @Transactional(readOnly = true)
-  public PlacementDecision place(JobRow job, Set<String> excluded, Map<String, String> paused) {
-    Map<String, String> requiredLabels = labels(job.requiredLabelsJson());
+  public PlacementDecision place(JobRow job, Set<String> excluded, Map<String, String> paused, Long expectedHeapBytes) {
     Map<String, String> cannot = new HashMap<>(paused);
     for (WorkerRow w : workers.findAll()) {
       String why = problem(job, w);
@@ -58,7 +65,30 @@ public class PlacementService {
         cannot.put(w.workerId(), why);
       }
     }
-    PlacementDecision d = policy.place(requiredLabels, loads(), excluded, cannot);
+    return place(labels(job.requiredLabelsJson()), labels(job.preferredLabelsJson()), excluded, expectedHeapBytes,
+        cannot);
+  }
+
+  public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded) {
+    return place(requiredLabels, excluded, null);
+  }
+
+  /** @param expectedHeapBytes what the job is expected to need (CWDI-333), null when unknown */
+  @Transactional(readOnly = true)
+  public PlacementDecision place(Map<String, String> requiredLabels, Set<String> excluded, Long expectedHeapBytes) {
+    return place(requiredLabels, Map.of(), excluded, expectedHeapBytes);
+  }
+
+  /** @param preferredLabels labels the job would like its worker to have (CWDI-335) */
+  @Transactional(readOnly = true)
+  public PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
+      Set<String> excluded, Long expectedHeapBytes) {
+    return place(requiredLabels, preferredLabels, excluded, expectedHeapBytes, Map.of());
+  }
+
+  private PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
+      Set<String> excluded, Long expectedHeapBytes, Map<String, String> cannot) {
+    PlacementDecision d = policy.place(requiredLabels, preferredLabels, loads(), excluded, expectedHeapBytes, cannot);
     log.debug("placement {} -> {}", requiredLabels, d.reason());
     return d;
   }
@@ -69,18 +99,24 @@ public class PlacementService {
       return serverRuns.problem(w, job.server().kettle());
     }
     if (w.can(ServerRunApprovals.SERVER_RUNS_ONLY)) {
-      return "takes runs of the Pentaho Server only"; // it would refuse this job
+      return ServerRuns.OTHER_JOBS; // it would refuse this job
     }
     boolean hasValues = !labels(job.parametersJson()).isEmpty() || !labels(job.variablesJson()).isEmpty();
     return hasValues ? transport.problem(w.advertisedUrl()) : null;
   }
 
-  /** Every worker's load, with jobs dispatched since its last heartbeat counted as busy slots. */
+  /**
+   * Every worker's load, with jobs dispatched since its last heartbeat counted as busy slots, and whether it rests
+   * after failed runs (CWDI-335).
+   */
   @Transactional(readOnly = true)
   public List<WorkerLoad> loads() {
     List<ActiveDispatch> active = jobs.findActiveDispatches();
     Map<String, Instant> lastDispatch = jobs.findLastDispatchByWorker();
-    return workers.findAll().stream().map(w -> load(w, active, lastDispatch.get(w.workerId()))).toList();
+    Map<String, Instant> resting = rest.restingNow();
+    return workers.findAll().stream()
+        .map(w -> load(w, active, lastDispatch.get(w.workerId())).resting(resting.get(w.workerId())))
+        .toList();
   }
 
   private WorkerLoad load(WorkerRow w, List<ActiveDispatch> active, Instant lastDispatchAt) {
@@ -89,15 +125,17 @@ public class PlacementService {
     // A job the worker hasn't reported yet isn't in any heartbeat's slotsInUse, even one that arrived after it was
     // sent: the worker may have taken its figures before the job came (CWDI-341). Once reported, it is in them; the
     // worker counts a run it is still starting as busy. A reported job sent after the last heartbeat counts too.
-    int inFlight = (int) active.stream()
+    List<ActiveDispatch> unseen = active.stream()
         .filter(a -> a.workerId().equals(w.workerId()))
         .filter(a -> !a.reported() || seenAt == null || a.dispatchedAt() == null || a.dispatchedAt().isAfter(seenAt))
-        .count();
+        .toList();
+    int inFlight = unseen.size();
+    long reserved = unseen.stream().mapToLong(a -> a.expectedHeapBytes() == null ? 0 : a.expectedHeapBytes()).sum();
     Metrics m = snap == null ? null : snap.metrics();
     return new WorkerLoad(
         w.workerId(), w.state(), labels(w.labelsJson()), w.slots(), m == null ? 0 : m.slotsInUse(), inFlight,
         w.cpuCores(), m == null ? null : m.loadAverage(), m == null ? null : m.heapUsedBytes(),
-        m == null ? w.maxHeap() : m.heapMaxBytes(), lastDispatchAt);
+        m == null ? w.maxHeap() : m.heapMaxBytes(), lastDispatchAt, reserved);
   }
 
   private Map<String, String> labels(String text) {

@@ -51,8 +51,20 @@ public class JobRepository {
       String placement,
       String error,
       String errorCode,
+      String sourceId,
+      String pipelineKey,
+      String preferredLabelsJson,
+      String owner,
+      String project,
+      String waitingCode,
       int dispatches,
-      ServerPart server) {}
+      ServerPart server) {
+
+    /** Whom the job counts for (CWDI-334): its owner, else its submitter. */
+    public String ownerOrSubmitter() {
+      return owner != null ? owner : submittedBy;
+    }
+  }
 
   /** What only a job of the Pentaho Server has; null for every other. The last two are for lists and audit only. */
   public record ServerPart(String runId, String kettle, boolean needsAllSteps, String requestedBy, String origin) {}
@@ -68,10 +80,11 @@ public class JobRepository {
   private static final String COLUMNS = """
       job_id, queue_seq, state, kind, name, source_type, source_path, source_repository, parameters, variables,
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
-      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code,
-      dispatches, run_id, source_kettle, needs_all_steps, requested_by, origin""";
+      carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key,
+      preferred_labels, owner_name, project_name, waiting_code, dispatches, run_id, source_kettle, needs_all_steps,
+      requested_by, origin""";
 
-  /** Dispatch order: higher priority first, then the order of submission. */
+  /** Dispatch order without fair sharing: higher priority first, then the order of submission. */
   static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
 
   /** A job in one of these has ended for good. One that is lost with attempts left goes back to QUEUED instead. */
@@ -83,14 +96,32 @@ public class JobRepository {
   /** Jobs changed in one step when ended jobs are cleaned up. */
   static final int BATCH = 500;
 
+  /**
+   * Dispatch order with fair sharing (CWDI-334): higher priority first; within it, owners take turns. A job's turn is
+   * the number of its owner's jobs running now plus those of its owner queued ahead of it at the same priority, so an
+   * owner with 500 queued jobs doesn't hold up one with a single job, and an owner already running many waits.
+   */
+  static final String FAIR_QUEUE = """
+      SELECT %s FROM (
+        SELECT q.*, ROW_NUMBER() OVER (PARTITION BY q.priority, COALESCE(q.owner_name, q.submitted_by)
+          ORDER BY q.queue_seq) - 1 + COALESCE(a.active, 0) AS fair_turn
+        FROM tray_job q
+        LEFT JOIN (SELECT COALESCE(owner_name, submitted_by) AS who, COUNT(*) AS active FROM tray_job
+                   WHERE state IN ('DISPATCHED', 'RUNNING') GROUP BY COALESCE(owner_name, submitted_by)) a
+          ON a.who = COALESCE(q.owner_name, q.submitted_by)
+        WHERE q.state = 'QUEUED') f
+      ORDER BY priority DESC, fair_turn ASC, queue_seq ASC LIMIT ?""";
+
   private final JdbcClient jdbc;
   private final JdbcTemplate template;
   private final JsonMapper json;
+  private final FairnessProperties fairness;
 
-  public JobRepository(JdbcClient jdbc, JdbcTemplate template, JsonMapper json) {
+  public JobRepository(JdbcClient jdbc, JdbcTemplate template, JsonMapper json, FairnessProperties fairness) {
     this.jdbc = jdbc;
     this.template = template;
     this.json = json;
+    this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
   }
 
   public void insert(JobRow j) {
@@ -98,13 +129,14 @@ public class JobRepository {
     jdbc.sql("""
             INSERT INTO tray_job (job_id, state, kind, name, source_type, source_path, source_repository, parameters,
               variables, required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at,
-              submitted_by, run_id, source_kettle, needs_all_steps, requested_by, origin)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+              submitted_by, preferred_labels, owner_name, project_name, run_id, source_kettle, needs_all_steps,
+              requested_by, origin)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
         .params(j.jobId(), j.state().name(), j.kind(), j.name(), j.sourceType(), j.sourcePath(), j.sourceRepository(),
             j.parametersJson(), j.variablesJson(), j.requiredLabelsJson(), j.priority(), j.timeoutSeconds(),
-            j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy(), sp == null ? null : sp.runId(),
-            sp == null ? null : sp.kettle(), sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(),
-            sp == null ? null : sp.origin())
+            j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy(), j.preferredLabelsJson(), j.owner(),
+            j.project(), sp == null ? null : sp.runId(), sp == null ? null : sp.kettle(),
+            sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin())
         .update();
   }
 
@@ -134,11 +166,26 @@ public class JobRepository {
   }
 
   /** Queued jobs in dispatch order. */
+  /** Queued jobs in dispatch order: fair between owners unless tray.fairness.fair-order is off (CWDI-334). */
   public List<JobRow> findQueued(int limit) {
-    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'QUEUED' ORDER BY " + QUEUE_ORDER + " LIMIT ?")
-        .param(limit)
-        .query(JobRepository::map)
-        .list();
+    String sql = fairness.fairOrder()
+        ? FAIR_QUEUE.formatted(COLUMNS)
+        : "SELECT " + COLUMNS + " FROM tray_job WHERE state = 'QUEUED' ORDER BY " + QUEUE_ORDER + " LIMIT ?";
+    return jdbc.sql(sql).param(limit).query(JobRepository::map).list();
+  }
+
+  /** Jobs of this owner (or, without one, submitter) that are dispatched or running (CWDI-334). */
+  public int countActiveOfOwner(String ownerOrSubmitter) {
+    return jdbc.sql("""
+            SELECT COUNT(*) FROM tray_job WHERE state IN ('DISPATCHED', 'RUNNING')
+              AND COALESCE(owner_name, submitted_by) = ?""")
+        .param(ownerOrSubmitter).query(Integer.class).single();
+  }
+
+  /** Jobs of this project that are dispatched or running (CWDI-334). */
+  public int countActiveOfProject(String project) {
+    return jdbc.sql("SELECT COUNT(*) FROM tray_job WHERE state IN ('DISPATCHED', 'RUNNING') AND project_name = ?")
+        .param(project).query(Integer.class).single();
   }
 
   /**
@@ -146,6 +193,19 @@ public class JobRepository {
    * submission first.
    */
   public List<JobRow> list(Collection<JobState> states, int limit) {
+    if (fairness.fairOrder() && (states.isEmpty() || states.contains(JobState.QUEUED))) {
+      // Queued jobs in the order they will go (CWDI-334), then the others as below.
+      List<JobRow> out = new java.util.ArrayList<>(findQueued(limit));
+      List<JobState> others = (states.isEmpty() ? List.of(JobState.values()) : List.copyOf(states)).stream()
+          .filter(s -> s != JobState.QUEUED).toList();
+      if (out.size() < limit && !others.isEmpty()) {
+        out.addAll(jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state IN ("
+                + String.join(",", others.stream().map(s -> "'" + s.name() + "'").toList())
+                + ") ORDER BY queue_seq DESC LIMIT ?")
+            .param(limit - out.size()).query(JobRepository::map).list());
+      }
+      return out;
+    }
     String where = states.isEmpty() ? "" : " WHERE state IN (" + String.join(",", states.stream().map(s -> "'" + s.name() + "'").toList()) + ")";
     return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job" + where + " " + """
              ORDER BY CASE WHEN state = 'QUEUED' THEN 0 ELSE 1 END,
@@ -174,13 +234,18 @@ public class JobRepository {
 
   /** Takes a queued job for a worker; false if it is no longer queued (cancelled, or taken by another Tray). */
   public boolean claim(String jobId, String workerId, Instant at, String placement) {
+    return claim(jobId, workerId, at, placement, null);
+  }
+
+  /** @param expectedHeapBytes the memory the job is expected to need (CWDI-333), null when unknown */
+  public boolean claim(String jobId, String workerId, Instant at, String placement, Long expectedHeapBytes) {
     return jdbc.sql("""
             UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = NULL, dispatched_at = ?,
               started_at = NULL, ended_at = NULL, attempts = attempts + 1, dispatches = dispatches + 1,
               run_keys_fingerprint = (SELECT w.run_keys_fingerprint FROM tray_worker w WHERE w.worker_id = ?),
-              placement = ?, error = NULL, error_code = NULL
+              placement = ?, error = NULL, error_code = NULL, expected_heap_bytes = ?, waiting_code = NULL
             WHERE job_id = ? AND state = 'QUEUED'""")
-        .params(workerId, ts(at), workerId, placement, jobId)
+        .params(workerId, ts(at), workerId, placement, expectedHeapBytes, jobId)
         .update() == 1;
   }
 
@@ -235,12 +300,17 @@ public class JobRepository {
     return dropValuesIfEnded(moved, jobId, to);
   }
 
-  /** Why a queued job is still waiting, written only when it changes. */
-  public void setWaitingReason(String jobId, String reason) {
+  /**
+   * Why a queued job is still waiting (CWDI-328): the code anyone may see, and the words with details for
+   * administrators. Written only when either changes.
+   */
+  public void setWaitingReason(String jobId, WaitReason code, String reason) {
+    String wire = code == null ? null : code.wire();
     jdbc.sql("""
-            UPDATE tray_job SET placement = ?
-            WHERE job_id = ? AND state = 'QUEUED' AND (placement IS NULL OR placement <> ?)""")
-        .params(reason, jobId, reason)
+            UPDATE tray_job SET placement = ?, waiting_code = ?
+            WHERE job_id = ? AND state = 'QUEUED'
+              AND (placement IS DISTINCT FROM ? OR waiting_code IS DISTINCT FROM ?)""")
+        .params(reason, wire, jobId, reason, wire)
         .update();
   }
 
@@ -257,6 +327,20 @@ public class JobRepository {
   public void setUnreachable(String jobId, String pausedWorkersJson, Instant since) {
     jdbc.sql("UPDATE tray_job SET paused_workers = ?, server_unreachable_since = ? WHERE job_id = ?")
         .params(pausedWorkersJson, ts(since), jobId).update();
+  }
+
+  /** When a worker last refused the job, or null. */
+  public Instant findLastRefusal(String jobId) {
+    return jdbc.sql("""
+            SELECT MAX(ended_at) AS last_at FROM tray_job_attempt WHERE job_id = ? AND outcome = 'REFUSED'""")
+        .param(jobId)
+        .query((rs, i) -> instant(rs, "last_at"))
+        .optional().orElse(null);
+  }
+
+  /** Every worker may be asked again (CWDI-328): after a pause, a refusal no longer keeps a worker from the job. */
+  public void clearExcludedWorkers(String jobId) {
+    jdbc.sql("UPDATE tray_job SET excluded_workers = NULL WHERE job_id = ? AND state = 'QUEUED'").param(jobId).update();
   }
 
   public String findExcludedWorkers(String jobId) {
@@ -419,14 +503,23 @@ public class JobRepository {
   }
 
   /** A job Tray handed to a worker that hasn't ended yet; {@code reported} once the worker has reported its run. */
-  public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported) {}
+  public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported, Long expectedHeapBytes) {
+
+    public ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported) {
+      this(workerId, dispatchedAt, reported, null);
+    }
+  }
 
   public List<ActiveDispatch> findActiveDispatches() {
     return jdbc.sql("""
-            SELECT worker_id, dispatched_at, state FROM tray_job
+            SELECT worker_id, dispatched_at, state, expected_heap_bytes FROM tray_job
             WHERE state IN ('DISPATCHED', 'RUNNING') AND worker_id IS NOT NULL""")
-        .query((rs, i) -> new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at"),
-            !"DISPATCHED".equals(rs.getString("state"))))
+        .query((rs, i) -> {
+          long heap = rs.getLong("expected_heap_bytes");
+          Long expected = rs.wasNull() ? null : heap;
+          return new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at"),
+              !"DISPATCHED".equals(rs.getString("state")), expected);
+        })
         .list();
   }
 
@@ -450,7 +543,9 @@ public class JobRepository {
         rs.getString("required_labels"), rs.getInt("priority"), timeoutSeconds, rs.getInt("max_attempts"),
         rs.getInt("attempts"), instant(rs, "submitted_at"), rs.getString("submitted_by"), rs.getString("worker_id"),
         rs.getString("carte_id"), instant(rs, "dispatched_at"), instant(rs, "started_at"), instant(rs, "ended_at"),
-        rs.getString("placement"), rs.getString("error"), rs.getString("error_code"), rs.getInt("dispatches"),
+        rs.getString("placement"), rs.getString("error"), rs.getString("error_code"), rs.getString("source_id"),
+        rs.getString("pipeline_key"), rs.getString("preferred_labels"), rs.getString("owner_name"),
+        rs.getString("project_name"), rs.getString("waiting_code"), rs.getInt("dispatches"),
         rs.getString("run_id") == null ? null : new ServerPart(rs.getString("run_id"), rs.getString("source_kettle"),
             rs.getBoolean("needs_all_steps"), rs.getString("requested_by"), rs.getString("origin")));
   }

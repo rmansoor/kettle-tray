@@ -70,7 +70,7 @@ public record TrayProperties(
     placement = placement == null ? Placement.defaults() : placement;
     runs = runs == null ? new Runs(14, false, Runs.LOG_TIMEOUT, Runs.LOST_AFTER) : runs;
     carte = carte == null ? new Carte("", "", false) : carte;
-    dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2), false) : dispatch;
+    dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2), false, Dispatch.REFUSED_RETRY) : dispatch;
     submitToken = submitToken == null ? "" : submitToken.trim();
     if (!submitToken.isEmpty()) {
       if (submitToken.length() < 16) {
@@ -169,12 +169,21 @@ public record TrayProperties(
    * @param ackTimeout a job still DISPATCHED this long after Tray sent it, with no run reported by its worker, is
    *     lost (CWDI-190)
    * @param valuesAllowHttp lets parameter and variable values go to workers with an {@code http://} address, unencrypted
+   * @param refusedRetry how long a worker that refused a job is left out for it (CWDI-328)
    */
-  public record Dispatch(@DefaultValue("2m") Duration ackTimeout, @DefaultValue("false") boolean valuesAllowHttp) {
+  public record Dispatch(@DefaultValue("2m") Duration ackTimeout, @DefaultValue("false") boolean valuesAllowHttp,
+      @DefaultValue("2m") Duration refusedRetry) {
+
+    /** How long a worker that refused a job is left out for it before it is asked again (CWDI-328). */
+    public static final Duration REFUSED_RETRY = Duration.ofMinutes(2);
 
     public Dispatch {
       if (ackTimeout == null || ackTimeout.isNegative() || ackTimeout.isZero()) {
         throw new IllegalArgumentException("tray.dispatch.ack-timeout must be positive");
+      }
+      refusedRetry = refusedRetry == null ? REFUSED_RETRY : refusedRetry;
+      if (refusedRetry.isNegative() || refusedRetry.isZero()) {
+        throw new IllegalArgumentException("tray.dispatch.refused-retry must be positive");
       }
     }
   }

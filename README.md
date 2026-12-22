@@ -81,6 +81,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
 | `tray.dispatch.values-allow-http` | `TRAY_DISPATCH_VALUESALLOWHTTP` | false: a job with parameter or variable values only goes to a worker with an `https://` address, or on this machine (loopback). Until one is free it waits and says why. `true` sends the values unencrypted to `http://` workers too, with a warning at start-up. Jobs without values go anywhere |
+| `tray.dispatch.refused-retry` | `TRAY_DISPATCH_REFUSEDRETRY` | 2m: a worker that refused a job is asked again for it after this long (CWDI-328) |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 14: runs not updated for this many days are deleted with their kept logs, and so are jobs that ended this long ago |
 | `tray.runs.logs.key` | `TRAY_RUNS_LOGS_KEY` | empty: no logs are kept. 32 random bytes in Base64 that encrypt the kept logs. See [Kept run logs](#kept-run-logs-cwdi-250) |
 | `tray.runs.logs.key-file` | `TRAY_RUNS_LOGS_KEYFILE` | empty. Instead of the key: a file with the key in its first line and older keys in the next |
@@ -92,6 +93,8 @@ Outside dev, Tray won't start without both tokens:
 | `tray.runs.log-allow-http` | `TRAY_RUNS_LOG_ALLOW_HTTP` | false: Tray fetches run logs only from `https://` workers. `true` allows `http://`, where logs travel unencrypted, with a warning at start-up; the worker must allow it too (`log_allow_http`) |
 | `tray.runs.log-timeout` | `TRAY_RUNS_LOG_TIMEOUT` | 4s: the most time a worker may take over one log request, up to its last byte. Keep it below `tray.timeoutMs` (5000) in Pentaho Server's `tray.properties`, or its proxy gives up before Tray can say why |
 | `tray.placement.slots-weight`, `load-weight`, `heap-weight` | `TRAY_PLACEMENT_SLOTSWEIGHT`, ... | 1, 0.5, 0.25 |
+| `tray.placement.rest-after` | `TRAY_PLACEMENT_RESTAFTER` | 3: failures in a row, caused by the worker, after which it rests (CWDI-335) |
+| `tray.placement.rest-min`, `rest-max` | `TRAY_PLACEMENT_RESTMIN`, `TRAY_PLACEMENT_RESTMAX` | 5m, 1h: the first rest, and the longest; each rest in a row is twice as long |
 
 ### Jobs (CWDI-186)
 
@@ -118,13 +121,48 @@ of the share of slots free, 1 - load per core and the share of heap free (`tray.
 job wins. `GET /api/v1/jobs/{id}/placement` (admin) shows where a queued job would go now and why every other
 worker was passed over.
 
+Tray learns from past runs (CWDI-333). It keeps the last 20 ended runs of each pipeline. A pipeline is keyed by
+`source.id`, the repository's stable id for the file, when the submitter sends one, so a rename or a move keeps the
+history; otherwise by kind, source type, repository and path. After 3 finished runs a job shows `expected`: the median
+time and the "usually at most" time (90th percentile, not the longest) of the finished runs, and estimates of the memory (`heapBytes`) and processor time (`cpuMs`)
+a run takes. Heartbeats report the whole worker, so those two are the worker's rise during each run divided by the
+runs it held, with runs that had the worker to themselves weighing more; they are marked `"basis": "estimate"`.
+Placement prefers an eligible worker with room for the expected memory (heap not used and not reserved for jobs just
+sent to it) and says so in the reason; when no worker has room, the score decides as before. A job is never refused
+over an estimate. Pipelines not run for 90 days are dropped (`tray.history.prune-interval`, 1 h).
+
+A queued job also shows `expectedWait`, how long it will probably wait for a worker (CWDI-336): a range, never a
+promise. Tray plays the queue forward once per request over the slots of the `ONLINE` workers. Each slot comes free
+now, or when the run it holds is expected to end; the queued jobs, in dispatch order, each take the first slot that
+frees on a worker whose labels they match. So it is the work ahead divided over the free slots, not a plain sum. The
+low end uses each pipeline's usual time, the high end its "usually at most" time; a run or job ahead without history
+leaves the high end open (`maxMs` null, `unknownAhead` counts them). Only the first 500 queued jobs are forecast.
+
+A worker that keeps failing rests for a while (CWDI-335). Only failures the worker causes count: a run lost because
+it restarted, went away or never reported the run, and a dispatch it couldn't be reached for or answered with a server
+error. A run that fails with a step error is the pipeline's fault and doesn't count, and runs lost together in one
+incident (the same cause within 30 seconds) count once. After `tray.placement.rest-after` (3) such failures in a row,
+the worker gets no new runs for `rest-min` (5 minutes), twice as long for each rest in a row, up to `rest-max`
+(1 hour); a run that finishes well starts the count over. While it rests, placement passes it over whenever another
+`ONLINE` worker has the job's labels, even a busy one, and uses it only when it is the only one; the reason says so.
+The queue forecast follows the same rule. `GET /api/v1/workers/{id}` shows `resting` (until when, how many failures,
+the last one), and an admin ends a rest at once with `POST /api/v1/workers/{id}/clear-rest`.
+
+A job may also name `preferredLabels`, for instance the zone its data is in. They are never required: among the
+workers that may run the job, those with more of them win before load and memory room, and the reason names the
+matches. The forecast uses `requiredLabels` only.
+
 Every `tray.dispatch.interval` (2 s), and at once after a heartbeat that frees a slot (CWDI-341), Tray sends queued
 jobs to their workers with `POST /kettle/trayRun`, which the
 Tray Carte plugin adds (CWDI-189). Parameter and variable values go in the request body, never in a URL. Tray
 connects only to the address it checked (CWDI-183) and signs the call with the worker's secret
 ([CWDI-217](#signed-calls-to-workers-cwdi-217)). From then on the worker's heartbeat moves the job: `DISPATCHED → RUNNING → FINISHED` or
 `FAILED`. A worker that refuses the job or can't be reached is skipped for that job and the job goes back in the
-queue; when every worker that could run it has refused, it fails. A worker that answers that it is
+queue. After `tray.dispatch.refused-retry` (2 min) a worker that refused is asked again, since the cause may be gone
+(a setting made, a file deployed). A job never fails for want of a worker (CWDI-328): it waits, and `waitingCode`
+says why (`no_worker`, `all_busy`, `no_matching_worker`, `held_fair_share`, `workers_refused`, `setting_missing`).
+The caller decides how long it may wait and cancels it then. `placement` has the details, such as worker ids and the
+setting to change, which are for administrators. A worker that answers that it is
 shutting down isn't skipped for good: Tray marks it as drained, and it can get the job once it registers again. A job Carte rejects as invalid (400) fails at once.
 If Carte doesn't answer in time, the job stays `DISPATCHED` and the next heartbeat says whether it started, so a job
 never runs twice.

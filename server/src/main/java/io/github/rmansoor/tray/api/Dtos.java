@@ -107,7 +107,26 @@ public final class Dtos {
       String error,
       Instant startedAt,
       Instant endedAt,
-      String trayJobId) {}
+      String trayJobId,
+      RunUsage usage) {
+
+    public RunDelta(String carteId, String kind, String name, String status, String error, Instant startedAt,
+        Instant endedAt, String trayJobId) {
+      this(carteId, kind, name, status, error, startedAt, endedAt, trayJobId, null);
+    }
+  }
+
+  /**
+   * What an ended run used, measured by the worker from the run's own threads (CWDI-368): processor time, and the memory
+   * those threads allocated (not the memory the run held at once, which a shared JVM can't tell per run).
+   */
+  public record RunUsage(Long cpuMs, Long allocatedBytes) {
+
+    /** Not checked when the heartbeat is: a worker must not lose its lease over a figure. Null when unusable. */
+    public RunUsage plausible() {
+      return cpuMs == null || allocatedBytes == null || cpuMs < 0 || allocatedBytes < 0 ? null : this;
+    }
+  }
 
   /** PUT /workers/{id}/heartbeat. */
   /** One step of a worker's metric series (CWDI-176). Load fields are absent when the OS gave no load average. */
@@ -156,7 +175,14 @@ public final class Dtos {
       WorkerSnapshot snapshot,
       @JsonInclude(JsonInclude.Include.NON_NULL) String dispatchProblem,
       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean shuttingDown,
+      @JsonInclude(JsonInclude.Include.NON_NULL) WorkerRestInfo resting,
       @JsonInclude(JsonInclude.Include.NON_NULL) ServerRuns serverRuns) {}
+
+  /**
+   * The worker rests after failed runs it caused (CWDI-335): no new runs until {@code until}, unless it is the only
+   * worker that can take one.
+   */
+  public record WorkerRestInfo(Instant until, int failures, String lastFailure) {}
 
   public record WorkerEvent(Instant at, WorkerState fromState, WorkerState toState, String reason, String actor) {}
 
@@ -271,11 +297,66 @@ public final class Dtos {
 
   /** Where a job's .ktr / .kjb comes from: a file or URL the worker can read, or a PDI repository path. */
   @JsonInclude(JsonInclude.Include.NON_NULL)
+  /**
+   * @param id the repository's stable id for the file, when it has one (CWDI-333): Tray keys the pipeline's run history
+   *     by it, so a rename or a move keeps the history. Tray doesn't send it to the worker.
+   */
   public record JobSource(
       @NotBlank @Pattern(regexp = "file|repository|server") String type,
       @NotBlank @Size(max = 1024) String path,
       @Size(max = 255) String repository,
-      @JsonInclude(JsonInclude.Include.NON_NULL) @Pattern(regexp = "\\d{1,3}\\.\\d{1,3}") String kettle) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String id,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Pattern(regexp = "\\d{1,3}\\.\\d{1,3}") String kettle) {
+
+    public JobSource(String type, String path, String repository) {
+      this(type, path, repository, null, null);
+    }
+
+    public JobSource(String type, String path, String repository, String id) {
+      this(type, path, repository, id, null);
+    }
+
+    /** A pipeline of the Pentaho Server, for workers with this Kettle line. */
+    public static JobSource server(String path, String kettle) {
+      return new JobSource("server", path, null, null, kettle);
+    }
+  }
+
+  /**
+   * What Tray expects of a job, from its pipeline's last runs (CWDI-333). Time is measured: the median and the 90th
+   * percentile of the runs that finished. Memory is an estimate ({@code basis} "estimate") from the worker's figures
+   * while the runs ran, shared among the runs it held; null until {@code usageBasedOnRuns} reaches 3. Processor time
+   * comes from the worker when it reports each run's own (CWDI-368), else it is estimated the same way;
+   * {@code cpuBasis} says which. {@code allocatedBytes} is only ever measured.
+   */
+  public record Expected(
+      long durationMs,
+      long p90DurationMs,
+      int basedOnRuns,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long heapBytes,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long cpuMs,
+      int usageBasedOnRuns,
+      String basis,
+      int cpuBasedOnRuns,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String cpuBasis,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Long allocatedBytes,
+      int allocatedBasedOnRuns) {}
+
+  /**
+   * POST /rows (CWDI-332): run a transformation on a worker and read one step's rows. The source, parameters,
+   * variables and labels are checked as for a job (SubmissionRules). The limits can be lower than Tray's settings
+   * (tray.rows.*), not higher; left out, they are Tray's settings.
+   */
+  public record RowsRequest(
+      @NotNull @Valid JobSource source,
+      @NotBlank @Size(max = 255) String step,
+      Map<String, String> parameters,
+      Map<String, String> variables,
+      Map<String, String> requiredLabels,
+      Map<String, String> preferredLabels,
+      @Min(1) Long maxRows,
+      @Min(1) Long maxBytes,
+      @Min(1) Integer maxSeconds) {}
 
   /** POST /jobs. Parameter and variable names are checked in JobService (pattern, count, value length). */
   public record JobSubmission(
@@ -288,10 +369,37 @@ public final class Dtos {
       @Min(0) @Max(9) Integer priority,
       @Min(1) @Max(604_800) Integer timeoutSeconds,
       @Min(1) @Max(5) Integer maxAttempts,
+      Map<String, String> preferredLabels,
+      @Size(max = 128) String owner,
+      @Size(max = 255) String project,
       @Pattern(regexp = "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}") String runId,
       Boolean needsAllSteps,
       @Size(max = 255) String requestedBy,
-      @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin) {}
+      @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin) {
+
+    /** Without the parts of a run of the Pentaho Server. */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts, Map<String, String> preferredLabels, String owner, String project) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
+          preferredLabels, owner, project, null, null, null, null);
+    }
+
+    /** Without owner and project (CWDI-334). */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts, Map<String, String> preferredLabels) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
+          preferredLabels, null, null);
+    }
+
+    /** Without preferred labels (CWDI-335). */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts, null);
+    }
+  }
 
   /** A job as the API shows it: parameter and variable values are never returned, only their names. */
   public record Job(
@@ -317,6 +425,12 @@ public final class Dtos {
       String placement,
       String error,
       @JsonInclude(JsonInclude.Include.NON_NULL) String errorCode,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Expected expected,
+      @JsonInclude(JsonInclude.Include.NON_NULL) ExpectedWait expectedWait,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> preferredLabels,
+      String owner,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String project,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String waitingCode,
       @JsonInclude(JsonInclude.Include.NON_NULL) String runId,
       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean needsAllSteps,
       @JsonInclude(JsonInclude.Include.NON_NULL) String requestedBy,
@@ -325,6 +439,12 @@ public final class Dtos {
 
   /** Who has a server run now; only for its submitter. {@code attempt} is the job's dispatch number. */
   public record Assignment(String workerId, int attempt, RunKey encryptionKey, RunKey signingKey) {}
+
+  /**
+   * How long a queued job will probably wait for a worker (CWDI-336): a range, never a promise. {@code maxMs} is null
+   * when the high end is open, because runs or jobs ahead of it ({@code unknownAhead}) have no history yet.
+   */
+  public record ExpectedWait(long minMs, Long maxMs, int unknownAhead, String basis) {}
 
   public record JobList(List<Job> jobs) {}
 

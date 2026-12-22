@@ -1,7 +1,10 @@
 package io.github.rmansoor.tray.jobs;
 
 import io.github.rmansoor.tray.api.Dtos.Assignment;
+import io.github.rmansoor.tray.api.Dtos.Expected;
+import io.github.rmansoor.tray.api.Dtos.ExpectedWait;
 import io.github.rmansoor.tray.api.Dtos.Job;
+import io.github.rmansoor.tray.history.PipelineHistory;
 import io.github.rmansoor.tray.api.Dtos.JobAttempt;
 import io.github.rmansoor.tray.api.Dtos.JobSource;
 import io.github.rmansoor.tray.api.Dtos.JobSubmission;
@@ -44,11 +47,7 @@ public class JobService {
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
   private static final TypeReference<Map<String, String>> MAP = new TypeReference<>() {};
 
-  /** Parameter and variable names, as in the contract's NamedValues. */
-  static final Pattern NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]{0,127}$");
   private static final Pattern RUN_ID = Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
-  static final int MAX_NAMED_VALUES = 100;
-  static final int MAX_VALUE_LENGTH = 4096;
   static final int DEFAULT_PRIORITY = 5;
 
   private final JobRepository repo;
@@ -62,14 +61,25 @@ public class JobService {
   private final ServerRunApprovals approvals;
   private final TrayProperties props;
   private final io.github.rmansoor.tray.events.RunEventBuffer eventBuffer;
+  private final PipelineHistory history;
+
+  private final FairnessProperties fairness;
+
+  private final SourceRules sources;
 
   public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
       WorkerRepository workers, CarteClient carte, TransactionTemplate tx,
       io.github.rmansoor.tray.events.RunEventBuffer eventBuffer, ServerRunProperties servers, ServerRunApprovals approvals,
-      TrayProperties props) {
+      TrayProperties props, PipelineHistory history, FairnessProperties fairness, SourceRules sources) {
     this.approvals = approvals;
     this.props = props;
     this.servers = servers;
+    this.sources = sources == null ? SourceRules.off() : sources;
+    if (this.sources.on()) {
+      audit.info("allowed folders are on for {}", this.sources.allowed().keySet());
+    }
+    this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
+    this.history = history;
     this.placement = placement;
     this.workers = workers;
     this.carte = carte;
@@ -88,23 +98,28 @@ public class JobService {
    * transaction on purpose: when two of them arrive together, the second insert fails, and the first job is the answer.
    */
   public Submitted submit(JobSubmission s, String submittedBy) {
-    Map<String, String> parameters = checkNamedValues("parameters", s.parameters());
-    Map<String, String> variables = checkNamedValues("variables", s.variables());
-    Map<String, String> labels = s.requiredLabels() == null ? Map.of() : new TreeMap<>(s.requiredLabels());
-    if (labels.size() > MAX_NAMED_VALUES) {
-      throw invalid("requiredLabels has more than " + MAX_NAMED_VALUES + " entries");
-    }
-    if ("repository".equals(s.source().type()) && (s.source().repository() == null || s.source().repository().isBlank())) {
-      throw invalid("source.repository is required for a repository source");
-    }
+    SubmissionRules.Checked checked = SubmissionRules.check(s.source(), s.parameters(), s.variables(),
+        s.requiredLabels(), s.preferredLabels(), sources, submittedBy);
+    Map<String, String> parameters = checked.parameters();
+    Map<String, String> variables = checked.variables();
+    Map<String, String> labels = checked.requiredLabels();
+    Map<String, String> preferred = checked.preferredLabels();
     ServerPart server = serverPart(s, submittedBy);
     String name = s.name() == null || s.name().isBlank() ? defaultName(s.source().path()) : s.name().trim();
+    // CWDI-334: only a caller with the submit-on-behalf right may say whom a job is for; anyone else's job is theirs.
+    boolean named = trimmed(s.owner()) != null || trimmed(s.project()) != null;
+    boolean onBehalf = named && fairness.mayActFor(submittedBy);
+    if (named && !onBehalf) {
+      audit.info("{} named owner '{}' and project '{}' without the right to submit on behalf of others; ignored, "
+          + "the job counts as {}'s", submittedBy, cutForLog(s.owner()), cutForLog(s.project()), submittedBy);
+    }
     JobRow row = new JobRow(
         UUID.randomUUID().toString(), 0, JobState.QUEUED, s.kind(), name, s.source().type(), s.source().path(),
         blankToNull(s.source().repository()), json.writeValueAsString(parameters), json.writeValueAsString(variables),
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
-        null, null, null, 0, server);
+        null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred),
+        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null, 0, server);
     JobRow first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
     if (first == null) {
       try {
@@ -123,6 +138,8 @@ public class JobService {
       }
       return new Submitted(toJob(first), false);
     }
+    history.assign(row.jobId(), row.kind(), row.sourceType(), row.sourceRepository(), row.sourcePath(),
+        blankToNull(s.source().id()));
     audit.info("job {} queued: {} {} '{}' by {}{}", row.jobId(), row.kind(), oneLine(row.sourcePath()), oneLine(row.name()),
         submittedBy, server == null ? "" : " run=" + server.runId() + " for=" + oneLine(server.requestedBy()));
     return new Submitted(toJob(repo.find(row.jobId()).orElseThrow()), true);
@@ -186,7 +203,7 @@ public class JobService {
     if (j == null) {
       throw new ApiException(HttpStatus.NOT_FOUND, "unknown_run", "No such run.");
     }
-    return toJob(j, assignment(j));
+    return toJob(j, expected(List.of(j)), j.state() == JobState.QUEUED ? forecast() : Map.of(), assignment(j));
   }
 
   private Assignment assignment(JobRow j) {
@@ -209,7 +226,8 @@ public class JobService {
 
   @Transactional(readOnly = true)
   public Job get(String jobId) {
-    return toJob(repo.find(checkId(jobId)).orElseThrow(() -> unknownJob(jobId)));
+    JobRow j = repo.find(checkId(jobId)).orElseThrow(() -> unknownJob(jobId));
+    return toJob(j, expected(List.of(j)), j.state() == JobState.QUEUED ? forecast() : Map.of());
   }
 
   @Transactional(readOnly = true)
@@ -217,7 +235,11 @@ public class JobService {
     if (limit < 1 || limit > 500) {
       throw invalid("limit must be 1-500");
     }
-    return repo.list(states == null ? List.of() : states, limit).stream().map(this::toJob).toList();
+    List<JobRow> rows = repo.list(states == null ? List.of() : states, limit);
+    Map<String, Expected> expected = expected(rows);
+    // One pass over the whole queue for every listed job, however many are queued (CWDI-336)
+    Map<String, WaitForecast.Wait> waits = rows.stream().anyMatch(j -> j.state() == JobState.QUEUED) ? forecast() : Map.of();
+    return rows.stream().map(j -> toJob(j, expected, waits)).toList();
   }
 
   /**
@@ -286,7 +308,8 @@ public class JobService {
     if (j.state() != JobState.QUEUED) {
       throw ApiException.invalidState("Job " + jobId + " is " + j.state() + "; only a QUEUED job has a placement to preview.");
     }
-    PlacementDecision d = placement.place(j, Set.of(), Map.of());
+    Expected e = expected(List.of(j)).get(j.pipelineKey());
+    PlacementDecision d = placement.place(j, Set.of(), Map.of(), e == null ? null : e.heapBytes());
     return new PlacementPreview(jobId, d.workerId(), d.reason(), d.candidates());
   }
 
@@ -296,44 +319,72 @@ public class JobService {
   }
 
   Job toJob(JobRow j) {
-    return toJob(j, null);
+    return toJob(j, expected(List.of(j)), Map.of(), null);
   }
 
-  private Job toJob(JobRow j, Assignment assignment) {
+  /** Queued jobs past this many get no forecast of their wait. */
+  static final int MAX_FORECAST = 500;
+
+  /**
+   * Each queued job's probable wait, from one pass over the queue (CWDI-336): the runs workers hold, with what is
+   * left of their expected time, then the first {@link #MAX_FORECAST} queued jobs in dispatch order.
+   */
+  private Map<String, WaitForecast.Wait> forecast() {
+    List<JobRow> queued = repo.findQueued(MAX_FORECAST);
+    List<JobRow> active = repo.findActive();
+    List<JobRow> all = new java.util.ArrayList<>(queued);
+    all.addAll(active);
+    Map<String, Expected> expected = expected(all);
+    Instant now = clock.instant();
+    List<WaitForecast.Held> held = active.stream()
+        .filter(j -> j.workerId() != null)
+        .map(j -> {
+          Expected e = j.pipelineKey() == null ? null : expected.get(j.pipelineKey());
+          Instant from = j.startedAt() != null ? j.startedAt() : j.dispatchedAt() != null ? j.dispatchedAt() : now;
+          long elapsed = Math.max(0, java.time.Duration.between(from, now).toMillis());
+          return new WaitForecast.Held(j.workerId(), e == null ? null : e.durationMs() - elapsed,
+              e == null ? null : e.p90DurationMs() - elapsed);
+        })
+        .toList();
+    List<WaitForecast.Queued> queue = queued.stream()
+        .map(j -> {
+          Expected e = j.pipelineKey() == null ? null : expected.get(j.pipelineKey());
+          return new WaitForecast.Queued(j.jobId(), readMap(j.requiredLabelsJson()), e == null ? null : e.durationMs(),
+              e == null ? null : e.p90DurationMs());
+        })
+        .toList();
+    return WaitForecast.forecast(placement.loads(), held, queue);
+  }
+
+  /** What each job's pipeline is expected to take, from its past runs (CWDI-333). */
+  private Map<String, Expected> expected(List<JobRow> rows) {
+    return history.expected(rows.stream().map(JobRow::pipelineKey).filter(k -> k != null).toList());
+  }
+
+  Job toJob(JobRow j, Map<String, Expected> expected, Map<String, WaitForecast.Wait> waits) {
+    return toJob(j, expected, waits, null);
+  }
+
+  /** @param assignment only for the submitter of a server run, from {@link #getByRunId} */
+  Job toJob(JobRow j, Map<String, Expected> expected, Map<String, WaitForecast.Wait> waits, Assignment assignment) {
     ServerPart sp = j.server();
+    WaitForecast.Wait w = j.state() == JobState.QUEUED ? waits.get(j.jobId()) : null;
     return new Job(
-        j.jobId(), j.state(), j.kind(), j.name(), new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository(),
-            sp == null ? null : sp.kettle()),
+        j.jobId(), j.state(), j.kind(), j.name(),
+        new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository(), j.sourceId(), sp == null ? null : sp.kettle()),
         List.copyOf(readMap(j.parametersJson()).keySet()), List.copyOf(readMap(j.variablesJson()).keySet()),
         readMap(j.requiredLabelsJson()), j.priority(), j.timeoutSeconds(), j.maxAttempts(), j.attempts(),
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
-        j.placement(), j.error(), j.errorCode(), sp == null ? null : sp.runId(), sp == null ? null : sp.needsAllSteps(),
-        sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin(), assignment);
+        j.placement(), j.error(), j.errorCode(), j.pipelineKey() == null ? null : expected.get(j.pipelineKey()),
+        w == null ? null : new ExpectedWait(w.lowMs(), w.highMs(), w.unknownAhead(), "estimate"),
+        readMap(j.preferredLabelsJson()), j.ownerOrSubmitter(), j.project(),
+        j.state() == JobState.QUEUED ? j.waitingCode() : null, sp == null ? null : sp.runId(),
+        sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin(),
+        assignment);
   }
 
   Map<String, String> readMap(String text) {
     return text == null || text.isBlank() ? Map.of() : new TreeMap<>(json.readValue(text, MAP));
-  }
-
-  private static Map<String, String> checkNamedValues(String field, Map<String, String> values) {
-    if (values == null) {
-      return Map.of();
-    }
-    if (values.size() > MAX_NAMED_VALUES) {
-      throw invalid(field + " has more than " + MAX_NAMED_VALUES + " entries");
-    }
-    for (var e : values.entrySet()) {
-      if (e.getKey() == null || !NAME.matcher(e.getKey()).matches()) {
-        throw invalid(field + " has an invalid name: '" + e.getKey() + "'");
-      }
-      if (e.getValue() == null) {
-        throw invalid(field + "." + e.getKey() + " has no value");
-      }
-      if (e.getValue().length() > MAX_VALUE_LENGTH) {
-        throw invalid(field + "." + e.getKey() + " is longer than " + MAX_VALUE_LENGTH + " characters");
-      }
-    }
-    return new TreeMap<>(values);
   }
 
   /** "/etl/load_dw.kjb" -> "load_dw"; a repository path keeps its last segment. */
@@ -356,6 +407,18 @@ public class JobService {
       throw unknownJob(jobId); // UUID.fromString accepts short forms like 1-1-1-1-1
     }
     return canonical;
+  }
+
+  private static String cutForLog(String s) {
+    if (s == null) {
+      return "";
+    }
+    String t = s.replaceAll("[\\r\\n\\t]", " ").trim();
+    return t.length() <= 128 ? t : t.substring(0, 127) + "…";
+  }
+
+  private static String trimmed(String s) {
+    return s == null || s.isBlank() ? null : s.trim();
   }
 
   private static String blankToNull(String s) {

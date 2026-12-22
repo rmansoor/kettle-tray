@@ -239,6 +239,19 @@ class DispatchTest extends ApiTestSupport {
   }
 
   @Test
+  void aRunThatFinishesEndsItsWorkersFailureCount() throws Exception {
+    worker("w1", 0);
+    jdbc.sql("INSERT INTO tray_worker_rest (worker_id, fail_streak, rests, rest_failures) VALUES ('w1', 2, 1, 0)")
+        .update();
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    assertThat(failStreak("w1")).isZero();
+    assertThat(jdbc.sql("SELECT rests FROM tray_worker_rest WHERE worker_id = 'w1'").query(Integer.class).single())
+        .isZero();
+  }
+
+  @Test
   void aFailedRunFailsTheJobAndOtherRunsCantMoveIt() throws Exception {
     worker("w1", 0);
     worker("w2", 2);
@@ -281,7 +294,7 @@ class DispatchTest extends ApiTestSupport {
   }
 
   @Test
-  void whenEveryMatchingWorkerRefusesTheJobFails() throws Exception {
+  void whenEveryMatchingWorkerRefusesTheJobWaitsAndTheWorkerIsAskedAgainAfterAPause() throws Exception {
     StubCarte old = worker("old-plugin", 0);
     old.status = 404;
     old.answer = "<html>Not found</html>";
@@ -289,9 +302,46 @@ class DispatchTest extends ApiTestSupport {
     dispatcher.dispatchOnce();
     dispatcher.dispatchOnce();
     JsonNode j = job(id);
-    assertThat(j.get("state").asText()).isEqualTo("FAILED");
-    assertThat(j.get("error").asText()).contains("Every worker that could run it refused it")
-        .contains("older than CWDI-189");
+    assertThat(j.get("state").asText()).as("CWDI-328: never failed for want of a worker").isEqualTo("QUEUED");
+    assertThat(j.get("waitingCode").asText()).isEqualTo("workers_refused");
+    assertThat(j.get("placement").asText()).contains("older than CWDI-189").contains("asked again 2 minutes after it");
+    assertThat(old.bodies).as("not asked again before the pause").hasSize(1);
+
+    // the worker is updated meanwhile
+    old.status = 200;
+    old.answer = "{\"carteId\":\"carte-1\",\"name\":\"load_dw\"}";
+    clock.advance(Duration.ofMinutes(1));
+    dispatcher.dispatchOnce();
+    assertThat(old.bodies).hasSize(1);
+    clock.advance(Duration.ofMinutes(1));
+    beatRuns("old-plugin", 0, "");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(old.bodies).hasSize(2);
+    j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(j.has("waitingCode")).as("only while queued").isFalse();
+  }
+
+  @Test
+  void withNoWorkerTheJobWaitsForOne() throws Exception {
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("waitingCode").asText()).isEqualTo("no_worker");
+
+    worker("late", 0);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+  }
+
+  @Test
+  void aJobNoConnectedWorkerHasTheLabelsForWaits() throws Exception {
+    worker("w1", 0);
+    String id = submit("\"requiredLabels\":{\"region\":\"us\"}");
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(id);
+    assertThat(j.get("waitingCode").asText()).isEqualTo("no_matching_worker");
+    assertThat(j.get("placement").asText()).contains("lacks label region=us");
   }
 
   @Test
@@ -309,6 +359,8 @@ class DispatchTest extends ApiTestSupport {
 
   @Test
   void anUnreachableWorkerIsSkipped() throws Exception {
+    // The stub first: started after the port is closed, it could be given that same port (seen on CI).
+    StubCarte up = worker("up", 2);
     int closed;
     try (ServerSocket s = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       closed = s.getLocalPort();
@@ -316,7 +368,6 @@ class DispatchTest extends ApiTestSupport {
     register(registration("gone", "gone", "http://127.0.0.1:" + closed, "{}")).andExpect(status().isOk());
     seqs.put("gone", 0L);
     beatRuns("gone", 0, "");
-    StubCarte up = worker("up", 2);
     String id = submit(null);
     dispatcher.dispatchOnce();
     assertThat(job(id).get("error").asText()).startsWith("gone: the worker can't be reached");
@@ -351,6 +402,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode j = job(id);
     assertThat(j.get("state").asText()).isEqualTo("QUEUED");
     assertThat(j.get("placement").asText()).isEqualTo("waiting: no eligible worker: w1 no free slot");
+    assertThat(j.get("waitingCode").asText()).isEqualTo("all_busy");
   }
 
   @Test
@@ -409,6 +461,12 @@ class DispatchTest extends ApiTestSupport {
     assertThat(a.get(0).get("workerId").asText()).isEqualTo("w1");
     assertThat(a.get(0).get("carteId").asText()).isEqualTo("carte-1");
     assertThat(a.get(0).get("counted").asBoolean()).isTrue();
+    assertThat(failStreak("w1")).as("a lost run counts toward resting its worker (CWDI-335)").isEqualTo(1);
+  }
+
+  private int failStreak(String workerId) {
+    return jdbc.sql("SELECT fail_streak FROM tray_worker_rest WHERE worker_id = ?").param(workerId)
+        .query(Integer.class).optional().orElse(0);
   }
 
   @Test
@@ -454,6 +512,7 @@ class DispatchTest extends ApiTestSupport {
     assertThat(j.get("state").asText()).isEqualTo("LOST");
     assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: worker w1 didn't report the run within 2m");
     assertThat(j.get("errorCode").asText()).isEqualTo("not_reported");
+    assertThat(failStreak("w1")).isEqualTo(1);
   }
 
   @Test
@@ -644,9 +703,10 @@ class DispatchTest extends ApiTestSupport {
     assertThat(dispatcher.dispatchOnce()).as("not sent again by itself").isZero();
     assertThat(w.bodies).hasSize(1);
 
-    // A late report of the old run changes nothing for the job.
+    // A late report of the old run changes nothing for the job, nor the worker's count.
     beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
     assertThat(job(id).get("state").asText()).isEqualTo("LOST");
+    assertThat(failStreak("w1")).as("the restart counts once (CWDI-335)").isEqualTo(1);
   }
 
   @Test
@@ -890,5 +950,96 @@ class DispatchTest extends ApiTestSupport {
     String id = submit(null);
     assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
     assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
+  }
+
+  @Test
+  void finishedRunsTeachTrayWhatToExpectOfThePipeline() throws Exception {
+    StubCarte c = worker("w1", 0);
+    c.numbered = true;
+    for (int i = 1; i <= 3; i++) {
+      String id = submit(null);
+      dispatcher.dispatchOnce();
+      beatRuns("w1", 1, run("carte-" + i, id, "Running", null));
+      beatRuns("w1", 0, run("carte-" + i, id, "Finished", "2026-12-08T10:00:09Z"));
+      assertThat(job(id).get("state").asText()).isEqualTo("FINISHED");
+    }
+    JsonNode expected = job(submit(null)).get("expected");
+    assertThat(expected.get("durationMs").asLong()).isEqualTo(8_000);
+    assertThat(expected.get("basedOnRuns").asInt()).isEqualTo(3);
+    assertThat(expected.get("basis").asText()).isEqualTo("estimate");
+    assertThat(expected.has("heapBytes")).isFalse(); // these heartbeats carry no processor time to measure with
+  }
+
+  // --- CWDI-335 ---
+
+  @Test
+  void aWorkerThatKeepsFailingRestsAndTheNextJobGoesElsewhere() throws Exception {
+    StubCarte flaky = worker("flaky", 0);
+    StubCarte steady = worker("steady", 2);
+    flaky.status = 500;
+    flaky.answer = "{\"error\":\"internal\",\"message\":\"OutOfMemoryError\"}";
+    for (int i = 0; i < 3; i++) {
+      String id = submit(null);
+      assertThat(dispatcher.dispatchOnce()).as("flaky is idler, so it is asked first and fails").isZero();
+      assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+      assertThat(job(id).get("workerId").asText()).isEqualTo("steady");
+      clock.advance(Duration.ofSeconds(31)); // another incident
+      beatRuns("flaky", 0, "");
+      beatRuns("steady", 2, run("carte-1", id, "Finished", "2026-12-08T10:00:09Z"));
+    }
+    assertThat(flaky.bodies).hasSize(3);
+    JsonNode w = JSON.readTree(body(adminGet("/api/v1/workers/{id}", "flaky").andExpect(status().isOk())));
+    assertThat(w.at("/resting/failures").asInt()).isEqualTo(3);
+    assertThat(w.at("/resting/lastFailure").asText()).contains("HTTP 500");
+
+    String next = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(flaky.bodies).as("the resting worker isn't asked").hasSize(3);
+    assertThat(job(next).get("workerId").asText()).isEqualTo("steady");
+
+    mvc.perform(post("/api/v1/workers/{id}/clear-rest", "flaky").header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().isOk());
+    flaky.status = 200;
+    beatRuns("steady", 3, "");
+    String after = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(after).get("workerId").asText()).isEqualTo("flaky");
+  }
+
+  @Test
+  void aStepErrorIsThePipelinesFaultNotTheWorkers() throws Exception {
+    worker("w1", 0);
+    for (int i = 0; i < 3; i++) {
+      String id = submit(null);
+      dispatcher.dispatchOnce();
+      beatRuns("w1", 0, run("carte-1", id, "Finished (with errors)", "2026-12-08T10:00:07Z").replace("}",
+          ",\"error\":\"Table output: duplicate key\"}"));
+      assertThat(job(id).get("state").asText()).isEqualTo("FAILED");
+      clock.advance(Duration.ofSeconds(31));
+    }
+    assertThat(jdbc.sql("SELECT COUNT(*) FROM tray_worker_rest WHERE fail_streak > 0 OR rest_until IS NOT NULL")
+        .query(Integer.class).single()).isZero();
+  }
+
+  @Test
+  void aJobGoesToTheWorkerWithItsPreferredLabels() throws Exception {
+    StubCarte far = new StubCarte();
+    StubCarte near = new StubCarte();
+    cartes.put("far", far);
+    cartes.put("near", near);
+    register(registration("far", "far", far.url(), "{\"zone\":\"us-1\"}")).andExpect(status().isOk());
+    register(registration("near", "near", near.url(), "{\"zone\":\"eu-1\"}")).andExpect(status().isOk());
+    beatRuns("far", 0, "");
+    beatRuns("near", 2, "");
+    String id = submit("\"preferredLabels\":{\"zone\":\"eu-1\"}");
+    JsonNode queued = job(id);
+    assertThat(queued.at("/preferredLabels/zone").asText()).isEqualTo("eu-1");
+    ContractValidator.assertMatches("Job", queued.toString());
+
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    JsonNode j = job(id);
+    assertThat(j.get("workerId").asText()).isEqualTo("near");
+    assertThat(j.get("placement").asText()).contains("has 1 of 1 preferred labels (zone=eu-1)");
+    assertThat(far.bodies).isEmpty();
   }
 }

@@ -229,6 +229,7 @@ public class WorkerRepository {
 
   public void delete(String workerId) {
     jdbc.sql("DELETE FROM tray_worker_event WHERE worker_id = ?").param(workerId).update();
+    jdbc.sql("DELETE FROM tray_worker_rest WHERE worker_id = ?").param(workerId).update();
     jdbc.sql("DELETE FROM tray_worker WHERE worker_id = ?").param(workerId).update();
   }
 

@@ -190,6 +190,8 @@ class ServerRunJobTest extends ApiTestSupport {
     String id = queued("");
     assertThat(dispatcher.dispatchOnce()).isZero();
     assertThat(job(id).get("placement").asText()).startsWith("waiting:").contains("needs 11.1").contains("approval");
+    // An administrator has to approve a worker: the code says so, and names no worker (CWDI-328).
+    assertThat(job(id).get("waitingCode").asText()).isEqualTo("setting_missing");
 
     approve("fresh");
     assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
@@ -230,6 +232,7 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(j.get("state").asText()).isEqualTo("QUEUED");
     assertThat(j.get("errorCode").asText()).isEqualTo("server_unreachable");
     assertThat(j.get("attempts").asInt()).isZero();
+    assertThat(j.get("waitingCode").asText()).isEqualTo("server_unreachable");
     assertThat(j.get("placement").asText()).contains("asked again soon")
         .startsWith("waiting: workers can't reach the Pentaho Server since 2026-12-08T10:00:00Z; Tray gives up at 2026-12-08T10:15:00Z");
 
@@ -316,6 +319,9 @@ class ServerRunJobTest extends ApiTestSupport {
     dispatcher.dispatchOnce();
     assertThat(b.bodies.get(0).get("attempt").asInt()).isEqualTo(2);
     assertThat(job(id).get("attempts").asInt()).isEqualTo(1);
+    // A refusal keeps a worker out only for a while (CWDI-328); A is drained, so B gets the job again below.
+    mvc.perform(post("/api/v1/workers/a/drain").header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().is2xxSuccessful());
 
     // B is lost: the first attempt that counts. One is left, so the job is queued again, and then it isn't.
     for (int dispatch = 3; dispatch <= 4; dispatch++) {
@@ -461,8 +467,10 @@ class ServerRunJobTest extends ApiTestSupport {
     String refused = queued("");
     dispatcher.dispatchOnce();
     dispatcher.dispatchOnce();
-    assertThat(job(refused).get("state").asText()).isEqualTo("FAILED");
-    assertThat(job(refused).get("errorCode").asText()).isEqualTo("no_worker_left");
+    // It waits for a worker that starts it (CWDI-328); the server's own waiting limit ends it.
+    assertThat(job(refused).get("state").asText()).isEqualTo("QUEUED");
+    assertThat(job(refused).get("errorCode").asText()).isEqualTo("run_refused");
+    assertThat(job(refused).get("waitingCode").asText()).isEqualTo("workers_refused");
 
     assertThat(stored()).contains("run_failed").contains("run_rejected").doesNotContain(SECRET);
     ContractValidator.assertMatches("Job", body(adminGet("/api/v1/jobs/{id}", failed)));
@@ -477,6 +485,7 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(a.bodies).isEmpty();
     assertThat(job(id).get("state").asText()).isEqualTo("QUEUED");
     assertThat(job(id).get("placement").asText()).contains("takes runs of the Pentaho Server only");
+    assertThat(job(id).get("waitingCode").asText()).isEqualTo("no_matching_worker");
   }
 
   private int submitFrom(String address, String... forwardedProto) throws Exception {

@@ -4,6 +4,7 @@ import io.github.rmansoor.tray.config.TrayProperties;
 import io.github.rmansoor.tray.events.RunEventBuffer;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
 import io.github.rmansoor.tray.registry.WorkerRepository;
+import io.github.rmansoor.tray.registry.WorkerRest;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import io.github.rmansoor.tray.registry.WorkerState;
 import io.github.rmansoor.tray.runs.LostReason;
@@ -39,8 +40,11 @@ public class JobSupervisor {
   private final TransactionTemplate tx;
   private final RunEventBuffer eventBuffer;
 
+  private final WorkerRest rest;
+
   public JobSupervisor(JobRepository jobs, WorkerRepository workers, CarteClient carte, TrayProperties props,
-      Clock clock, TransactionTemplate tx, RunEventBuffer eventBuffer) {
+      Clock clock, TransactionTemplate tx, RunEventBuffer eventBuffer, WorkerRest rest) {
+    this.rest = rest;
     this.eventBuffer = eventBuffer;
     this.jobs = jobs;
     this.workers = workers;
@@ -95,6 +99,8 @@ public class JobSupervisor {
     });
     if (Boolean.TRUE.equals(done)) {
       audit.info("job {} {}: {}", job.jobId(), retry ? "re-queued" : "LOST", why);
+      // The worker lost the run (CWDI-335); runs lost together in one incident count once.
+      rest.failed(job.workerId(), reason.wire(), why);
       // CWDI-209: a lost run's stream ends as lost; a re-queued one stays open for the next attempt.
       if (retry) {
         eventBuffer.requeued(job.jobId(), why, reason.wire());

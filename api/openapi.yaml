@@ -203,6 +203,28 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /workers/{id}/clear-rest:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    post:
+      tags: [admin]
+      operationId: clearWorkerRest
+      summary: End a worker's rest after failed runs (CWDI-335)
+      description: |
+        After `tray.placement.rest-after` failures in a row that the worker caused (default 3), Tray rests it: no new
+        runs for `tray.placement.rest-min` (default 5 minutes), twice as long for each rest in a row, up to
+        `tray.placement.rest-max` (default 1 hour). A run that finishes well ends the count. Clearing ends the rest and
+        the count at once, so placement uses the worker again now. A worker that isn't resting is answered as it is.
+      responses:
+        '200':
+          description: The worker, without `resting`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Worker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /workers/{id}/reset-secret:
     parameters:
       - $ref: '#/components/parameters/WorkerId'
@@ -973,6 +995,14 @@ paths:
       description: |
         Tray queues the run and dispatches it to the least-used eligible worker (CWDI-188). The answer
         never echoes parameter or variable values, only their names: they can hold credentials.
+
+        Queue order (CWDI-334): higher priority first. Within one priority, owners take turns: next is the job
+        whose owner has the fewest jobs running plus queued ahead of it, then the oldest. A job held back by a
+        per-owner or per-project limit stays queued and says why in `placement`. The probable wait (`expectedWait`)
+        doesn't yet count those limits.
+
+        Allowed folders (CWDI-371): when `tray.sources.allowed.*` is set, a source outside the caller's allowed
+        folders is refused with 403 `source_not_allowed`; jobs and rows follow the same rule.
       security:
         - submitToken: []
         - adminToken: []
@@ -998,6 +1028,8 @@ paths:
               schema: { $ref: '#/components/schemas/Job' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: The source is outside the caller's allowed folders (`source_not_allowed`), or the token may not submit.
         '409':
           description: |
             For a `server` source. `run_id_used`: the `runId` belongs to a job with other contents. `server_unknown`: Tray
@@ -1036,6 +1068,86 @@ paths:
                     items: { $ref: '#/components/schemas/Job' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /rows:
+    post:
+      tags: [jobs]
+      operationId: readRows
+      summary: Run a transformation on a worker and read one step's rows
+      description: |
+        For reports and dashboards that read a transformation running on a worker (CWDI-332). Nothing is queued or
+        kept: Tray picks a worker the way it places a job, among workers whose Tray plugin offers `rows`, asks it with a
+        signed call, and relays the rows as they come. Whoever may submit a job may read rows, and the source,
+        parameters, variables and labels are checked as for a job, so reading rows never reaches further than running
+        the transformation would. That includes allowed folders (CWDI-371).
+
+        Rows are data: like run logs, Tray only asks workers whose address is https, unless
+        `tray.runs.log-allow-http=true`. The audit log says who read what, never the values.
+
+        The answer is JSON lines (`application/x-ndjson`): first `{"fields": [{"name", "type", "length",
+        "precision"}]}`, then one JSON array per row, then the end line (`RowsEnd`), which Tray writes. Integers,
+        numbers and big numbers are JSON numbers; dates and timestamps are ISO-8601 instants; binary is Base64.
+      security:
+        - submitToken: []
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RowsRequest' }
+      responses:
+        '200':
+          description: The fields, the rows and the end line, one JSON value per line.
+          headers:
+            Cache-Control:
+              schema: { type: string }
+              description: Always `no-store`.
+          content:
+            application/x-ndjson:
+              schema:
+                description: Each line is one of these, in this order.
+                oneOf:
+                  - type: object
+                    required: [fields]
+                    properties:
+                      fields:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            name: { type: string }
+                            type: { type: string, example: Integer }
+                            length: { type: integer }
+                            precision: { type: integer }
+                  - type: array
+                    description: One row; its values in the order of the fields.
+                  - $ref: '#/components/schemas/RowsEnd'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: The source is outside the caller's allowed folders (`source_not_allowed`), or the token may not submit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: The worker has no such transformation, or the transformation has no such step (`not_found`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: |
+            The worker couldn't start the transformation (`rows_start_failed`), couldn't be reached
+            (`worker_unreachable`), or refused (`rows_unavailable`, `rows_http_refused`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: |
+            No worker that offers rows can take it now (`no_worker`), or Tray is relaying `tray.rows.max-concurrent`
+            reads already (`too_many_reads`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /jobs/{jobId}:
     parameters:
@@ -1470,6 +1582,20 @@ components:
         startedAt: { type: string, format: date-time }
         endedAt: { type: string, format: date-time }
         trayJobId: { type: string, description: 'Set when Tray dispatched the run (Carte variable `TRAY_JOB_ID`).' }
+        usage: { $ref: '#/components/schemas/RunUsage' }
+
+    RunUsage:
+      type: object
+      additionalProperties: false
+      required: [cpuMs, allocatedBytes]
+      description: |
+        What an ended run used, measured by the worker from the run's own threads (CWDI-368): its steps' threads and the
+        thread that ran the job, sub-runs included. Sent with the report that the run ended, by workers that can measure
+        it. `allocatedBytes` is all the memory those threads allocated, not the most the run held at once, which a
+        shared JVM can't tell per run.
+      properties:
+        cpuMs: { type: integer, minimum: 0 }
+        allocatedBytes: { type: integer, minimum: 0 }
 
     Heartbeat:
       type: object
@@ -1515,10 +1641,11 @@ components:
         where that is allowed; see `dispatchProblem`. `run-log` (CWDI-230):
         the worker serves its runs' logs to Tray (`/kettle/trayLog/`); it needs `signed-dispatch` too. `run-details`
         (CWDI-247): the same for its runs' steps, entries and layout (`/kettle/trayDetails/`). `run-control` (CWDI-247):
-        it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`).
-        `server-runs-only`: the worker is set to refuse jobs from a file or its own repository, so it takes only runs
-        of the Pentaho Server; it needs `signed-dispatch` too, and without it the worker gets none (see `serverRuns`).
-        Unknown values are ignored.
+        it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`). `rows`
+        (CWDI-332): it runs a transformation and streams one step's rows back (`/kettle/trayRows/`), under the same
+        https rule as `run-log`. `server-runs-only`: the worker is set to refuse jobs from a file or its own repository,
+        so it takes only runs of the Pentaho Server; it needs `signed-dispatch` too, and without it the worker gets none
+        (see `serverRuns`). Unknown values are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:
@@ -1560,7 +1687,22 @@ components:
           description: |
             True while the worker is shutting down: it drained itself (CWDI-181), or refused a job for that reason. An admin can't
             resume it; it takes jobs again when it registers again. Absent otherwise.
+        resting: { $ref: '#/components/schemas/WorkerRest' }
         serverRuns: { $ref: '#/components/schemas/ServerRuns' }
+
+    WorkerRest:
+      type: object
+      additionalProperties: false
+      required: [until, failures]
+      description: |
+        The worker rests after failed runs it caused (CWDI-335): a run lost because the worker restarted, went away or
+        never reported it, or a dispatch it couldn't be reached for or answered with a server error. A run that fails
+        with a step error doesn't count. Until `until`, placement passes the worker over while any other online worker
+        has the job's labels, and uses it only when it is the only one. Absent when the worker isn't resting.
+      properties:
+        until: { type: string, format: date-time }
+        failures: { type: integer, minimum: 1, description: Failures in a row that started this rest. }
+        lastFailure: { type: [string, 'null'], description: "The last of them, in Tray's words." }
 
     WorkerEvent:
       type: object
@@ -1886,6 +2028,13 @@ components:
             `tray.server-runs.servers.<submitter>`. `path` is then only for lists.
         path: { type: string, minLength: 1, maxLength: 1024, examples: [/etl/load_dw.kjb, /public/etl/load_dw] }
         repository: { type: string, maxLength: 255, description: 'Repository name, for `repository` sources.' }
+        id:
+          type: string
+          maxLength: 255
+          description: |
+            The repository's stable id for the file, when it has one (CWDI-333). Tray keys the pipeline's run history
+            by it, so renaming or moving the file keeps what Tray learned; without it, history follows kind, source
+            type, repository and path. Not sent to the worker.
         kettle:
           type: string
           pattern: '^\d{1,3}\.\d{1,3}$'
@@ -1897,6 +2046,50 @@ components:
       maxProperties: 100
       propertyNames: { pattern: '^[A-Za-z_][A-Za-z0-9_.-]{0,127}$' }
       additionalProperties: { type: string, maxLength: 4096 }
+
+    RowsRequest:
+      type: object
+      additionalProperties: false
+      required: [source, step]
+      properties:
+        source: { $ref: '#/components/schemas/JobSource' }
+        step: { type: string, minLength: 1, maxLength: 255, description: The step whose rows are wanted. }
+        parameters: { $ref: '#/components/schemas/NamedValues' }
+        variables: { $ref: '#/components/schemas/NamedValues' }
+        requiredLabels:
+          $ref: '#/components/schemas/Labels'
+          description: Only workers with every one of these labels may run it.
+        preferredLabels: { $ref: '#/components/schemas/Labels' }
+        maxRows:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 'At most `tray.rows.max-rows` (default 100000), which is also the value when left out.'
+        maxBytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 'Bytes of row lines; at most `tray.rows.max-bytes` (default 64 MB), the value when left out.'
+        maxSeconds:
+          type: integer
+          minimum: 1
+          description: 'At most `tray.rows.max-seconds` (default 300), the value when left out.'
+
+    RowsEnd:
+      type: object
+      additionalProperties: false
+      required: [end, rows, truncated, stoppedBy, error]
+      properties:
+        end: { type: boolean, const: true }
+        rows: { type: integer, format: int64, description: The rows Tray sent. }
+        truncated: { type: boolean, description: 'True when there were more rows than were sent, or the answer broke off.' }
+        stoppedBy:
+          type: [string, 'null']
+          enum: [maxRows, maxBytes, maxSeconds, worker, null]
+          description: The limit that stopped the rows.
+        error:
+          type: [string, 'null']
+          description: Why the rows are incomplete, in Tray's words; nothing the worker wrote.
 
     JobSubmission:
       type: object
@@ -1919,6 +2112,27 @@ components:
           maximum: 5
           default: 1
           description: More than 1 lets Tray re-queue a run whose worker was lost or restarted. ETL isn't always safe to repeat.
+        preferredLabels:
+          $ref: '#/components/schemas/Labels'
+          description: |
+            Labels the job would like its worker to have, for instance the zone its data is in (CWDI-335). Never
+            required: among the workers that may run it, those with more of them win before load and memory room.
+        owner:
+          type: string
+          maxLength: 128
+          description: |
+            The person the job is for (CWDI-334); without it the job counts as the submitter's. Fair sharing works
+            per owner: within one priority, owners take turns in the queue, and `tray.fairness.max-running-per-owner`
+            limits how many of one owner's jobs run at once. Only callers with the submit-on-behalf right
+            (`tray.fairness.submit-on-behalf`, by default the admin token the Pentaho Server holds) may set it, and
+            `project`; from anyone else both are ignored, and the job is the caller's. Tray logs that.
+        project:
+          type: string
+          maxLength: 255
+          description: |
+            The project the job belongs to (CWDI-334). `tray.fairness.max-running-per-project`, or a project's own
+            `tray.fairness.projects.<name>`, limits how many of its jobs run at once. Jobs without a project have no
+            project limit.
         runId: { $ref: '#/components/schemas/ServerRunId' }
         needsAllSteps: { type: boolean, default: true, description: 'For a `server` source: the run needs a worker that allows every step.' }
         requestedBy: { $ref: '#/components/schemas/RequestedBy' }
@@ -2037,7 +2251,7 @@ components:
         endedAt: { type: [string, 'null'], format: date-time }
         placement:
           type: [string, 'null']
-          description: 'Why Tray chose this worker (CWDI-188); while queued, `waiting: ...` and why no worker can take it.'
+          description: 'Why Tray chose this worker (CWDI-188); while queued, `waiting: ...` and why it can''t go yet: no worker can take it, or a fair-sharing limit holds it back (CWDI-334).'
         error:
           type: [string, 'null']
           description: |
@@ -2045,11 +2259,83 @@ components:
             then skipped for this job). A refusal doesn't count as an attempt. Always null for a `server` source, which
             has only an `errorCode`.
         errorCode: { $ref: '#/components/schemas/ErrorCode' }
+        expected: { $ref: '#/components/schemas/Expected' }
+        expectedWait: { $ref: '#/components/schemas/ExpectedWait' }
+        preferredLabels:
+          $ref: '#/components/schemas/Labels'
+          description: The job's preferred labels (CWDI-335); absent when it has none.
+        owner: { type: string, description: 'Whom the job counts for in fair sharing (CWDI-334): its owner, else its submitter.' }
+        project: { type: string, description: The job's project (CWDI-334); absent when it has none. }
+        waitingCode: { $ref: '#/components/schemas/WaitingCode' }
         runId: { $ref: '#/components/schemas/ServerRunId' }
         needsAllSteps: { type: boolean, description: 'Only for a `server` source.' }
         requestedBy: { $ref: '#/components/schemas/RequestedBy' }
         origin: { $ref: '#/components/schemas/RunOrigin' }
         assignment: { $ref: '#/components/schemas/Assignment' }
+
+    WaitingCode:
+      type: string
+      enum: [no_worker, all_busy, no_matching_worker, held_fair_share, workers_refused, setting_missing, server_unreachable]
+      description: |
+        Why a queued job waits (CWDI-328); present only while it is queued. A job never fails for want of a worker:
+        it waits until its caller's waiting limit. Callers put the code into their own words for anyone who may see
+        the job; `placement` has the details (worker ids, settings), which are for administrators only.
+        - `no_worker`: no worker is connected.
+        - `all_busy`: every worker that could run it is busy, or resting after failed runs.
+        - `no_matching_worker`: workers are connected, but none has the job's required labels (for a run of the
+          Pentaho Server: its Kettle line).
+        - `held_fair_share`: its owner or project already has as many jobs running as allowed (CWDI-334).
+        - `workers_refused`: the workers that could run it didn't start it; after `tray.dispatch.refused-retry`
+          (2 minutes) they are asked again.
+        - `setting_missing`: Tray's settings keep it from using those workers (for example
+          `tray.workers.allowed-cidrs`), or, for a run of the Pentaho Server, no such worker is approved for it yet;
+          an administrator must act, and the job starts once they have.
+        - `server_unreachable`: a run of the Pentaho Server: the workers that could run it couldn't reach the server,
+          and are asked again after a pause; Tray gives up after `tray.server-runs.give-up-after`.
+
+    ExpectedWait:
+      type: object
+      description: |
+        How long a queued job will probably wait for a worker (CWDI-336): a range, never a promise. Only on QUEUED jobs,
+        and only when some worker could take the job. Tray plays the queue forward once over the slots of the ONLINE
+        workers: each slot comes free now or when the run it holds is expected to end, and the queued jobs, in dispatch
+        order, each take the first slot that frees on a worker whose labels they match. `minMs` uses each pipeline's
+        usual time; `maxMs` its "usually at most" time (90th percentile). A run or job ahead without history counts as
+        nothing for `minMs` and leaves `maxMs` open (null). Only the first 500 queued jobs are forecast.
+      required: [minMs, unknownAhead, basis]
+      properties:
+        minMs: { type: integer, minimum: 0 }
+        maxMs: { type: [integer, 'null'], minimum: 0, description: Null when the high end is open. }
+        unknownAhead: { type: integer, minimum: 0, description: Runs and queued jobs ahead whose time Tray can't tell yet. }
+        basis: { type: string, enum: [estimate] }
+
+    Expected:
+      type: object
+      description: |
+        What Tray expects of the job, from the last 20 runs of its pipeline (CWDI-333). Absent until 3 runs of the
+        pipeline have finished. Time is measured by Tray. Memory is an estimate: a heartbeat reports the whole worker,
+        so each run's figure is the worker's rise during the run divided by the runs it held, and runs that had the
+        worker to themselves weigh more. Processor time is the worker's own figure for each run when the worker reports
+        one (`RunDelta.usage`, CWDI-368), else estimated the same way; `cpuBasis` says which. Placement prefers workers
+        with room for `heapBytes`, and never refuses a job over it.
+      required: [durationMs, p90DurationMs, basedOnRuns, usageBasedOnRuns, basis, cpuBasedOnRuns, allocatedBasedOnRuns]
+      properties:
+        durationMs: { type: integer, minimum: 0, description: Median time of the runs that finished. }
+        p90DurationMs: { type: integer, minimum: 0, description: 'The "usually at most" time: the 90th percentile of the same runs, not the longest.' }
+        basedOnRuns: { type: integer, minimum: 3, description: Finished runs the times come from. }
+        heapBytes: { type: integer, minimum: 0, description: Estimated memory the run takes; absent with fewer than 3 measured runs. }
+        cpuMs: { type: integer, minimum: 0, description: 'Processor time the run takes; absent with fewer than 3 runs with a processor figure.' }
+        usageBasedOnRuns: { type: integer, minimum: 0, description: Finished runs with memory samples. }
+        basis: { type: string, enum: [estimate], description: Says that the memory figure is an estimate. }
+        cpuBasedOnRuns: { type: integer, minimum: 0, description: 'Finished runs with a processor figure, measured or estimated.' }
+        cpuBasis:
+          type: string
+          enum: [measured, estimate, mixed]
+          description: |
+            With `cpuMs`: `measured` when every run it rests on reported its own figure, `estimate` when none did,
+            `mixed` otherwise (for instance while a pipeline's runs move to workers that measure).
+        allocatedBytes: { type: integer, minimum: 0, description: 'Median memory a run allocated, as its workers measured it; absent with fewer than 3 such runs.' }
+        allocatedBasedOnRuns: { type: integer, minimum: 0, description: Finished runs whose worker measured their allocated memory. }
 
     Error:
       type: object

@@ -68,7 +68,8 @@ public class RunService {
           workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
           server ? null : error, code, startedAt, endedAt, now, now, sortAt));
       kept.onRun(workerId, d.carteId(), state, endedAt, now);
-      tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now);
+      tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now,
+          d.usage() == null ? null : d.usage().plausible()); // CWDI-368
     }
   }
 

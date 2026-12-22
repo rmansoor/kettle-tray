@@ -12,6 +12,9 @@ import org.springframework.stereotype.Component;
  * ({@link AdvertisedUrlPolicy}) and every time Tray connects to it ({@code WorkerDialer}):
  * <ul>
  *   <li>never a loopback, link-local (cloud metadata), wildcard or multicast address, unless Tray runs in dev mode;</li>
+ *   <li>except a loopback address inside a loopback-only range of {@code tray.workers.allowed-cidrs} (for example
+ *   127.0.0.1/32; a wide range such as 0.0.0.0/0 does not count):
+ *   the Tray and worker that come with the Pentaho Server both listen on 127.0.0.1 only (CWDI-330);</li>
  *   <li>when {@code tray.workers.allowed-cidrs} is set, only addresses inside one of those ranges (dev mode too).</li>
  * </ul>
  */
@@ -33,7 +36,9 @@ public class WorkerAddressRules {
 
   /** Why the address may not be used, or empty when it may. */
   public Optional<String> refusal(InetAddress a) {
-    if (!devMode && (a.isLoopbackAddress() || a.isLinkLocalAddress() || a.isAnyLocalAddress() || a.isMulticastAddress())) {
+    boolean namedLoopback = a.isLoopbackAddress() && allowed.stream().anyMatch(r -> r.isLoopbackOnly() && r.contains(a));
+    if (!devMode && !namedLoopback
+        && (a.isLoopbackAddress() || a.isLinkLocalAddress() || a.isAnyLocalAddress() || a.isMulticastAddress())) {
       return Optional.of("must not point to a loopback, link-local, wildcard or multicast address");
     }
     if (!allowed.isEmpty() && allowed.stream().noneMatch(r -> r.contains(a))) {
