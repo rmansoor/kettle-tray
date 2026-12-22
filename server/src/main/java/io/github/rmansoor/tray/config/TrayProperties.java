@@ -70,7 +70,7 @@ public record TrayProperties(
     placement = placement == null ? Placement.defaults() : placement;
     runs = runs == null ? new Runs(14, false, Runs.LOG_TIMEOUT, Runs.LOST_AFTER) : runs;
     carte = carte == null ? new Carte("", "", false) : carte;
-    dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2), false, Dispatch.REFUSED_RETRY) : dispatch;
+    dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2), false, Dispatch.REFUSED_RETRY, 1) : dispatch;
     submitToken = submitToken == null ? "" : submitToken.trim();
     if (!submitToken.isEmpty()) {
       if (submitToken.length() < 16) {
@@ -171,8 +171,13 @@ public record TrayProperties(
    * @param valuesAllowHttp lets parameter and variable values go to workers with an {@code http://} address, unencrypted
    * @param refusedRetry how long a worker that refused a job is left out for it (CWDI-328)
    */
+  /**
+   * @param previewSlots slots of each worker for runs of the Pentaho Server kept free for previews of its designer
+   *     (CWDI-329), so a preview doesn't wait behind long loads. Other runs leave that many slots free; previews may use
+   *     any. A worker always keeps at least one slot for other runs; other workers keep all theirs. 0 keeps none.
+   */
   public record Dispatch(@DefaultValue("2m") Duration ackTimeout, @DefaultValue("false") boolean valuesAllowHttp,
-      @DefaultValue("2m") Duration refusedRetry) {
+      @DefaultValue("2m") Duration refusedRetry, @DefaultValue("1") Integer previewSlots) {
 
     /** How long a worker that refused a job is left out for it before it is asked again (CWDI-328). */
     public static final Duration REFUSED_RETRY = Duration.ofMinutes(2);
@@ -182,6 +187,10 @@ public record TrayProperties(
         throw new IllegalArgumentException("tray.dispatch.ack-timeout must be positive");
       }
       refusedRetry = refusedRetry == null ? REFUSED_RETRY : refusedRetry;
+      previewSlots = previewSlots == null ? 1 : previewSlots;
+      if (previewSlots < 0 || previewSlots > 64) {
+        throw new IllegalArgumentException("tray.dispatch.preview-slots must be between 0 and 64");
+      }
       if (refusedRetry.isNegative() || refusedRetry.isZero()) {
         throw new IllegalArgumentException("tray.dispatch.refused-retry must be positive");
       }

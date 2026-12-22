@@ -97,7 +97,8 @@ public class Dispatcher {
 
   /** True when a worker started the job (or may have: see {@link Unknown}). */
   boolean dispatch(JobRow job) {
-    String held = overLimit(job);
+    // CWDI-329: a preview is short and someone waits for it; fair sharing doesn't hold it back.
+    String held = job.preview() ? null : overLimit(job);
     if (held != null) {
       jobs.setWaitingReason(job.jobId(), WaitReason.HELD_FAIR_SHARE, cap("waiting: " + held));
       return false;

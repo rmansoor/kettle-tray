@@ -58,7 +58,8 @@ public class JobRepository {
       String project,
       String waitingCode,
       int dispatches,
-      ServerPart server) {
+      ServerPart server,
+      boolean preview) {
 
     /** Whom the job counts for (CWDI-334): its owner, else its submitter. */
     public String ownerOrSubmitter() {
@@ -82,10 +83,13 @@ public class JobRepository {
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
       carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key,
       preferred_labels, owner_name, project_name, waiting_code, dispatches, run_id, source_kettle, needs_all_steps,
-      requested_by, origin""";
+      requested_by, origin, preview""";
 
-  /** Dispatch order without fair sharing: higher priority first, then the order of submission. */
-  static final String QUEUE_ORDER = "priority DESC, queue_seq ASC";
+  /** Previews first (CWDI-329): they are short, and someone waits for them. */
+  static final String PREVIEWS_FIRST = "COALESCE(preview, FALSE) DESC";
+
+  /** Dispatch order without fair sharing: previews, then higher priority first, then the order of submission. */
+  static final String QUEUE_ORDER = PREVIEWS_FIRST + ", priority DESC, queue_seq ASC";
 
   /** A job in one of these has ended for good. One that is lost with attempts left goes back to QUEUED instead. */
   static final Set<JobState> ENDED = EnumSet.of(JobState.FINISHED, JobState.FAILED, JobState.CANCELLED, JobState.LOST);
@@ -97,7 +101,7 @@ public class JobRepository {
   static final int BATCH = 500;
 
   /**
-   * Dispatch order with fair sharing (CWDI-334): higher priority first; within it, owners take turns. A job's turn is
+   * Dispatch order with fair sharing (CWDI-334): previews first (CWDI-329), then higher priority; within it, owners take turns. A job's turn is
    * the number of its owner's jobs running now plus those of its owner queued ahead of it at the same priority, so an
    * owner with 500 queued jobs doesn't hold up one with a single job, and an owner already running many waits.
    */
@@ -110,7 +114,7 @@ public class JobRepository {
                    WHERE state IN ('DISPATCHED', 'RUNNING') GROUP BY COALESCE(owner_name, submitted_by)) a
           ON a.who = COALESCE(q.owner_name, q.submitted_by)
         WHERE q.state = 'QUEUED') f
-      ORDER BY priority DESC, fair_turn ASC, queue_seq ASC LIMIT ?""";
+      ORDER BY COALESCE(preview, FALSE) DESC, priority DESC, fair_turn ASC, queue_seq ASC LIMIT ?""";
 
   private final JdbcClient jdbc;
   private final JdbcTemplate template;
@@ -130,13 +134,14 @@ public class JobRepository {
             INSERT INTO tray_job (job_id, state, kind, name, source_type, source_path, source_repository, parameters,
               variables, required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at,
               submitted_by, preferred_labels, owner_name, project_name, run_id, source_kettle, needs_all_steps,
-              requested_by, origin)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+              requested_by, origin, preview)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
         .params(j.jobId(), j.state().name(), j.kind(), j.name(), j.sourceType(), j.sourcePath(), j.sourceRepository(),
             j.parametersJson(), j.variablesJson(), j.requiredLabelsJson(), j.priority(), j.timeoutSeconds(),
             j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy(), j.preferredLabelsJson(), j.owner(),
             j.project(), sp == null ? null : sp.runId(), sp == null ? null : sp.kettle(),
-            sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin())
+            sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin(),
+            j.preview() ? Boolean.TRUE : null)
         .update();
   }
 
@@ -503,22 +508,28 @@ public class JobRepository {
   }
 
   /** A job Tray handed to a worker that hasn't ended yet; {@code reported} once the worker has reported its run. */
-  public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported, Long expectedHeapBytes) {
+  /** @param preview a preview of the Pentaho Server's designer (CWDI-329) */
+  public record ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported, Long expectedHeapBytes,
+      boolean preview) {
 
     public ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported) {
       this(workerId, dispatchedAt, reported, null);
+    }
+
+    public ActiveDispatch(String workerId, Instant dispatchedAt, boolean reported, Long expectedHeapBytes) {
+      this(workerId, dispatchedAt, reported, expectedHeapBytes, false);
     }
   }
 
   public List<ActiveDispatch> findActiveDispatches() {
     return jdbc.sql("""
-            SELECT worker_id, dispatched_at, state, expected_heap_bytes FROM tray_job
+            SELECT worker_id, dispatched_at, state, expected_heap_bytes, preview FROM tray_job
             WHERE state IN ('DISPATCHED', 'RUNNING') AND worker_id IS NOT NULL""")
         .query((rs, i) -> {
           long heap = rs.getLong("expected_heap_bytes");
           Long expected = rs.wasNull() ? null : heap;
           return new ActiveDispatch(rs.getString("worker_id"), instant(rs, "dispatched_at"),
-              !"DISPATCHED".equals(rs.getString("state")), expected);
+              !"DISPATCHED".equals(rs.getString("state")), expected, rs.getBoolean("preview"));
         })
         .list();
   }
@@ -547,7 +558,8 @@ public class JobRepository {
         rs.getString("pipeline_key"), rs.getString("preferred_labels"), rs.getString("owner_name"),
         rs.getString("project_name"), rs.getString("waiting_code"), rs.getInt("dispatches"),
         rs.getString("run_id") == null ? null : new ServerPart(rs.getString("run_id"), rs.getString("source_kettle"),
-            rs.getBoolean("needs_all_steps"), rs.getString("requested_by"), rs.getString("origin")));
+            rs.getBoolean("needs_all_steps"), rs.getString("requested_by"), rs.getString("origin")),
+        rs.getBoolean("preview"));
   }
 
   private static Instant instant(ResultSet rs, String column) throws SQLException {

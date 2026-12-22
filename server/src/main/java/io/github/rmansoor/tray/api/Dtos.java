@@ -393,7 +393,17 @@ public final class Dtos {
       @Pattern(regexp = "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}") String runId,
       Boolean needsAllSteps,
       @Size(max = 255) String requestedBy,
-      @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin) {
+      @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin,
+      Boolean preview) {
+
+    /** Without preview (CWDI-329). */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts, Map<String, String> preferredLabels, String owner, String project, String runId,
+        Boolean needsAllSteps, String requestedBy, String origin) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
+          preferredLabels, owner, project, runId, needsAllSteps, requestedBy, origin, null);
+    }
 
     /** Without the parts of a run of the Pentaho Server. */
     public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
@@ -453,7 +463,8 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean needsAllSteps,
       @JsonInclude(JsonInclude.Include.NON_NULL) String requestedBy,
       @JsonInclude(JsonInclude.Include.NON_NULL) String origin,
-      @JsonInclude(JsonInclude.Include.NON_NULL) Assignment assignment) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) Assignment assignment,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean preview) {}
 
   /** Who has a server run now; only for its submitter. {@code attempt} is the job's dispatch number. */
   public record Assignment(String workerId, int attempt, RunKey encryptionKey, RunKey signingKey) {}
