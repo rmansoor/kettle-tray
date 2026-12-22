@@ -10,9 +10,12 @@ import org.springframework.http.HttpStatus;
 /**
  * What a caller may ask a worker to run: the checks on a job's source, parameters, variables and labels. Submitting a
  * job (CWDI-187) and reading a transformation's rows (CWDI-332) both go through here, so reading rows never reaches
- * further than submitting. The source's own rules (type, path, repository) are on {@link JobSource}.
+ * further than submitting. The source's own rules (type, path, repository) are on {@link JobSource}; which folders a caller may run
+ * from are {@link SourceRules}.
  */
 public final class SubmissionRules {
+
+  private static final org.slf4j.Logger audit = org.slf4j.LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
 
   /** Parameter and variable names, as in the contract's NamedValues. */
   static final Pattern NAME = Pattern.compile("^[A-Za-z_][A-Za-z0-9_.-]{0,127}$");
@@ -25,9 +28,13 @@ public final class SubmissionRules {
 
   private SubmissionRules() {}
 
-  /** @throws ApiException 400 {@code invalid_request} with the reason */
+  /**
+   * @param caller who asks: {@code admin}, {@code submitter} or a named submit token
+   * @throws ApiException 400 {@code invalid_request} with the reason, or 403 {@code source_not_allowed} when the
+   *     source is outside the caller's allowed folders (CWDI-371)
+   */
   public static Checked check(JobSource source, Map<String, String> parameters, Map<String, String> variables,
-      Map<String, String> requiredLabels, Map<String, String> preferredLabels) {
+      Map<String, String> requiredLabels, Map<String, String> preferredLabels, SourceRules sources, String caller) {
     Map<String, String> p = checkNamedValues("parameters", parameters);
     Map<String, String> v = checkNamedValues("variables", variables);
     Map<String, String> labels = requiredLabels == null ? Map.of() : new TreeMap<>(requiredLabels);
@@ -40,6 +47,13 @@ public final class SubmissionRules {
     }
     if ("repository".equals(source.type()) && (source.repository() == null || source.repository().isBlank())) {
       throw invalid("source.repository is required for a repository source");
+    }
+    try {
+      sources.check(source, caller);
+    } catch (ApiException e) {
+      audit.info("{} was refused {} '{}': outside its allowed folders", caller, source.type(),
+          source.path().replaceAll("[\\r\\n\\t]", " "));
+      throw e;
     }
     return new Checked(p, v, labels, preferred);
   }

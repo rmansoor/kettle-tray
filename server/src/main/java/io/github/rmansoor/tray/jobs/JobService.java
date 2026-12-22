@@ -51,10 +51,16 @@ public class JobService {
 
   private final FairnessProperties fairness;
 
+  private final SourceRules sources;
+
   public JobService(JobRepository repo, Clock clock, JsonMapper json, PlacementService placement,
       WorkerRepository workers, CarteClient carte, TransactionTemplate tx,
       io.github.rmansoor.tray.events.RunEventBuffer eventBuffer, PipelineHistory history,
-      FairnessProperties fairness) {
+      FairnessProperties fairness, SourceRules sources) {
+    this.sources = sources == null ? SourceRules.off() : sources;
+    if (this.sources.on()) {
+      audit.info("allowed folders are on for {}", this.sources.allowed().keySet());
+    }
     this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
     this.history = history;
     this.placement = placement;
@@ -70,7 +76,7 @@ public class JobService {
   @Transactional
   public Job submit(JobSubmission s, String submittedBy) {
     SubmissionRules.Checked checked = SubmissionRules.check(s.source(), s.parameters(), s.variables(),
-        s.requiredLabels(), s.preferredLabels());
+        s.requiredLabels(), s.preferredLabels(), sources, submittedBy);
     Map<String, String> parameters = checked.parameters();
     Map<String, String> variables = checked.variables();
     Map<String, String> labels = checked.requiredLabels();
