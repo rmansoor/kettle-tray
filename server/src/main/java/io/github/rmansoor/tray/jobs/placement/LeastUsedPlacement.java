@@ -39,6 +39,8 @@ public class LeastUsedPlacement implements PlacementPolicy {
   private static final double TIE = 1e-9;
   /** The job's placement column holds 1024 characters. */
   static final int MAX_REASON = 1000;
+  /** Why a worker that refused this job is left out (CWDI-328 tells it apart from the other reasons). */
+  public static final String REFUSED = "already refused this job";
 
   private final TrayProperties.Placement weights;
 
@@ -158,7 +160,7 @@ public class LeastUsedPlacement implements PlacementPolicy {
   /** Null when the worker can take the job. */
   static String excludedBecause(WorkerLoad w, Map<String, String> requiredLabels, Set<String> excluded) {
     if (excluded.contains(w.workerId())) {
-      return "already refused this job";
+      return REFUSED;
     }
     if (w.state() != WorkerState.ONLINE) {
       return w.state().name().toLowerCase(Locale.ROOT);

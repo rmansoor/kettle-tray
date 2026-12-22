@@ -50,10 +50,20 @@ public class CarteClient {
    *
    * @param workerFault the worker itself failed: it couldn't be reached or broke while starting the run. Counts
    *     toward resting it (CWDI-335); a refusal over settings, an address or a missing file doesn't.
+   * @param setting Tray's own settings keep it from using the worker (CWDI-328): an administrator has to change them,
+   *     so the job waits for that rather than for the worker
    */
-  public record Refused(String message, boolean workerFault) implements Outcome {
+  public record Refused(String message, boolean workerFault, boolean setting) implements Outcome {
     public Refused(String message) {
-      this(message, false);
+      this(message, false, false);
+    }
+
+    public Refused(String message, boolean workerFault) {
+      this(message, workerFault, false);
+    }
+
+    static Refused bySetting(String message) {
+      return new Refused(message, false, true);
     }
   }
 
@@ -85,7 +95,11 @@ public class CarteClient {
   }
 
   /** How to authenticate to a worker: its secret's hash to sign with, or the shared login; or why neither works. */
-  private record Access(WorkerRow worker, String dialled, String signingHash, String problem) {}
+  private record Access(WorkerRow worker, String dialled, String signingHash, String problem, boolean bySetting) {
+    Access(WorkerRow worker, String dialled, String signingHash, String problem) {
+      this(worker, dialled, signingHash, problem, false);
+    }
+  }
 
   private Access access(String workerId, String advertisedUrl) {
     WorkerRow w = workers.find(workerId).orElse(null);
@@ -93,7 +107,8 @@ public class CarteClient {
       return new Access(null, advertisedUrl, null, "Tray no longer knows this worker, so it can't sign in to it");
     }
     if (!CarteLogin.signs(w)) {
-      return new Access(w, advertisedUrl, null, login.problem(w, advertisedUrl));
+      // Tray's own login settings (CWDI-236): only an administrator can change them
+      return new Access(w, advertisedUrl, null, login.problem(w, advertisedUrl), true);
     }
     // Never fall back to the login (CWDI-236): a worker that checks signatures has no use for it.
     String hash = workers.findSecretHash(workerId);
@@ -117,7 +132,7 @@ public class CarteClient {
     try {
       target = dialer.target(advertisedUrl);
     } catch (WorkerAddressRefused e) {
-      return new Refused(e.getMessage());
+      return Refused.bySetting(e.getMessage());
     }
     Map<String, Object> source = new LinkedHashMap<>();
     source.put("type", sourceType);
@@ -134,7 +149,7 @@ public class CarteClient {
 
     Access access = access(workerId, advertisedUrl);
     if (access.problem() != null) {
-      return new Refused(access.problem());
+      return access.bySetting() ? Refused.bySetting(access.problem()) : new Refused(access.problem());
     }
     byte[] bytes = json.writeValueAsString(body).getBytes(StandardCharsets.UTF_8);
     HttpPost post = new HttpPost(target.resolve(PATH));
@@ -148,7 +163,7 @@ public class CarteClient {
         return classify(status, text, access.signingHash() != null);
       });
     } catch (WorkerAddressRefused e) {
-      return new Refused(e.getMessage());
+      return Refused.bySetting(e.getMessage());
     } catch (ConnectTimeoutException | ConnectException | NoRouteToHostException
         | UnknownHostException e) {
       return new Refused("the worker can't be reached: " + e.getClass().getSimpleName(), true);

@@ -95,7 +95,7 @@ public class JobService {
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), s.timeoutSeconds(),
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
         null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred),
-        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null);
+        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null);
     repo.insert(row);
     history.assign(row.jobId(), row.kind(), row.sourceType(), row.sourceRepository(), row.sourcePath(),
         blankToNull(s.source().id()));
@@ -245,7 +245,8 @@ public class JobService {
         j.submittedAt(), j.submittedBy(), j.workerId(), j.carteId(), j.dispatchedAt(), j.startedAt(), j.endedAt(),
         j.placement(), j.error(), j.errorCode(), j.pipelineKey() == null ? null : expected.get(j.pipelineKey()),
         w == null ? null : new ExpectedWait(w.lowMs(), w.highMs(), w.unknownAhead(), "estimate"),
-        readMap(j.preferredLabelsJson()), j.ownerOrSubmitter(), j.project());
+        readMap(j.preferredLabelsJson()), j.ownerOrSubmitter(), j.project(),
+        j.state() == JobState.QUEUED ? j.waitingCode() : null);
   }
 
   Map<String, String> readMap(String text) {
