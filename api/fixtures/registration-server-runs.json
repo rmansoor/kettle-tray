@@ -20,6 +20,19 @@
     "run-control",
     "server-runs-only"
   ],
+  "plugins": [
+    {
+      "id": "cdc-plugin",
+      "version": "1.2.0",
+      "source": "plugin-manager",
+      "folder": "plugins/cdc-plugin",
+      "steps": [
+        "CdcInput",
+        "CdcOutput"
+      ],
+      "jobEntries": []
+    }
+  ],
   "runKeys": [
     {
       "kty": "EC",
