@@ -91,6 +91,7 @@ class FairSharingTest extends ApiTestSupport {
     dispatcher.dispatchOnce(); // no workers: nothing starts, but each job says what it waits for
     assertThat(jobs.get(third).state()).isEqualTo(JobState.QUEUED);
     assertThat(jobs.get(third).placement()).contains("alice has 2 jobs running").contains("(2)");
+    assertThat(jobs.get(third).waitingCode()).as("CWDI-328").isEqualTo("held_fair_share");
     assertThat(jobs.get(bobs).placement()).doesNotContain("jobs running");
   }
 

@@ -2034,6 +2034,23 @@ components:
           description: The job's preferred labels (CWDI-335); absent when it has none.
         owner: { type: string, description: 'Whom the job counts for in fair sharing (CWDI-334): its owner, else its submitter.' }
         project: { type: string, description: The job's project (CWDI-334); absent when it has none. }
+        waitingCode: { $ref: '#/components/schemas/WaitingCode' }
+
+    WaitingCode:
+      type: string
+      enum: [no_worker, all_busy, no_matching_worker, held_fair_share, workers_refused, setting_missing]
+      description: |
+        Why a queued job waits (CWDI-328); present only while it is queued. A job never fails for want of a worker:
+        it waits until its caller's waiting limit. Callers put the code into their own words for anyone who may see
+        the job; `placement` has the details (worker ids, settings), which are for administrators only.
+        - `no_worker`: no worker is connected.
+        - `all_busy`: every worker that could run it is busy, or resting after failed runs.
+        - `no_matching_worker`: workers are connected, but none has the job's required labels.
+        - `held_fair_share`: its owner or project already has as many jobs running as allowed (CWDI-334).
+        - `workers_refused`: the workers that could run it didn't start it; after `tray.dispatch.refused-retry`
+          (2 minutes) they are asked again.
+        - `setting_missing`: Tray's settings keep it from using those workers (for example
+          `tray.workers.allowed-cidrs`); an administrator must change them, and the job starts once they have.
 
     ExpectedWait:
       type: object

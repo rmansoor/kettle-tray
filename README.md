@@ -80,6 +80,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.legacy.poll-allow-http` | `TRAY_LEGACY_POLL_ALLOW_HTTP` | false: the `tray.carte.*` login is never sent to an `http://` legacy worker, so such workers aren't polled. `true` sends it unencrypted, with a warning at start-up |
 | `tray.dispatch.enabled`, `tray.dispatch.interval` | `TRAY_DISPATCH_ENABLED`, `TRAY_DISPATCH_INTERVAL` | true, 2s |
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
+| `tray.dispatch.refused-retry` | `TRAY_DISPATCH_REFUSEDRETRY` | 2m: a worker that refused a job is asked again for it after this long (CWDI-328) |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 14: runs not updated for this many days are deleted, and their kept logs with them |
 | `tray.runs.logs.key` | `TRAY_RUNS_LOGS_KEY` | empty: no logs are kept. 32 random bytes in Base64 that encrypt the kept logs. See [Kept run logs](#kept-run-logs-cwdi-250) |
 | `tray.runs.logs.key-file` | `TRAY_RUNS_LOGS_KEYFILE` | empty. Instead of the key: a file with the key in its first line and older keys in the next |
@@ -155,7 +156,11 @@ Tray Carte plugin adds (CWDI-189). Parameter and variable values go in the reque
 connects only to the address it checked (CWDI-183) and signs the call with the worker's secret
 ([CWDI-217](#signed-calls-to-workers-cwdi-217)). From then on the worker's heartbeat moves the job: `DISPATCHED → RUNNING → FINISHED` or
 `FAILED`. A worker that refuses the job or can't be reached is skipped for that job and the job goes back in the
-queue; when every worker that could run it has refused, it fails. A worker that answers that it is
+queue. After `tray.dispatch.refused-retry` (2 min) a worker that refused is asked again, since the cause may be gone
+(a setting made, a file deployed). A job never fails for want of a worker (CWDI-328): it waits, and `waitingCode`
+says why (`no_worker`, `all_busy`, `no_matching_worker`, `held_fair_share`, `workers_refused`, `setting_missing`).
+The caller decides how long it may wait and cancels it then. `placement` has the details, such as worker ids and the
+setting to change, which are for administrators. A worker that answers that it is
 shutting down isn't skipped for good: Tray marks it as drained, and it can get the job once it registers again. A job Carte rejects as invalid (400) fails at once.
 If Carte doesn't answer in time, the job stays `DISPATCHED` and the next heartbeat says whether it started, so a job
 never runs twice.

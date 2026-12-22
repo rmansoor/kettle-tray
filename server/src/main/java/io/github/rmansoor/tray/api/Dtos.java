@@ -375,7 +375,8 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) ExpectedWait expectedWait,
       @JsonInclude(JsonInclude.Include.NON_EMPTY) Map<String, String> preferredLabels,
       String owner,
-      @JsonInclude(JsonInclude.Include.NON_NULL) String project) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) String project,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String waitingCode) {}
 
   /**
    * How long a queued job will probably wait for a worker (CWDI-336): a range, never a promise. {@code maxMs} is null
