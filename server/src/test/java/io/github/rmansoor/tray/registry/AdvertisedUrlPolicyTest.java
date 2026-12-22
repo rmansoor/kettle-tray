@@ -57,6 +57,21 @@ class AdvertisedUrlPolicyTest {
   }
 
   @Test
+  void aLoopbackAddressNamedInTheAllowedRangesIsAccepted() {
+    var rules = new WorkerAddressRules(false, List.of(AddressRange.parse("127.0.0.1/32")));
+    var loopback = new AdvertisedUrlPolicy(rules, host -> new InetAddress[] {InetAddress.getByName("127.0.0.1")});
+    assertThatCode(() -> loopback.check("http://127.0.0.1:8098")).doesNotThrowAnyException();
+    // only that range: another loopback address and the metadata service stay out
+    var other = new AdvertisedUrlPolicy(rules, host -> new InetAddress[] {InetAddress.getByName("127.0.0.53")});
+    assertThatThrownBy(() -> other.check("http://sneaky.example:8098")).isInstanceOf(ApiException.class);
+    var everything = new WorkerAddressRules(false, List.of(AddressRange.parse("0.0.0.0/0")));
+    var metadata = new AdvertisedUrlPolicy(everything, host -> new InetAddress[] {InetAddress.getByName("169.254.169.254")});
+    assertThatThrownBy(() -> metadata.check("http://metadata.example")).isInstanceOf(ApiException.class);
+    var wideLoopback = new AdvertisedUrlPolicy(everything, host -> new InetAddress[] {InetAddress.getByName("127.0.0.1")});
+    assertThatThrownBy(() -> wideLoopback.check("http://127.0.0.1:8098")).isInstanceOf(ApiException.class);
+  }
+
+  @Test
   void aMulticastAddressIsRejected() {
     assertThatThrownBy(() -> resolvingTo("224.0.0.251").check("http://mdns.example:8081")).isInstanceOf(ApiException.class);
   }

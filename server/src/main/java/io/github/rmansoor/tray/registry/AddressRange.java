@@ -53,6 +53,18 @@ public final class AddressRange {
     return a.length == network.length && Arrays.equals(mask(a, prefix), network);
   }
 
+  /** Whether every address in this range is a loopback address (inside 127.0.0.0/8, or ::1/128). */
+  public boolean isLoopbackOnly() {
+    if (network.length == 4) {
+      return prefix >= 8 && (network[0] & 0xff) == 127;
+    }
+    try {
+      return prefix == 128 && InetAddress.getByAddress(network).isLoopbackAddress();
+    } catch (UnknownHostException e) {
+      return false;
+    }
+  }
+
   @Override
   public String toString() {
     return text;
