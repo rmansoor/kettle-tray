@@ -74,7 +74,8 @@ public class CarteClient {
    * fails now, and the worker isn't to blame.
    *
    * @param code the worker's reason when Tray knows it, else {@link #CANNOT_START}
-   * @param types for {@code start_connector_off} (CWBA-817): the connector types the worker took back; else empty
+   * @param types for {@code start_connector_off} (CWBA-817) and {@code start_connector_unavailable} (CWBA-818): the
+   *     connector types the worker doesn't have; else empty
    */
   public record CannotStart(String code, String message, java.util.List<String> types) implements Outcome {
     public CannotStart(String code, String message) {
@@ -82,12 +83,16 @@ public class CarteClient {
     }
   }
 
-  /** The reasons a worker gives for {@link CannotStart} (CWDI-387, CWBA-817). */
+  /** The reasons a worker gives for {@link CannotStart} (CWDI-387, CWBA-817, CWBA-818). */
   public static final java.util.Set<String> CANNOT_START_REASONS =
-      java.util.Set.of("start_missing_plugin", "start_cannot_load", "start_steps_failed", "start_connector_off");
+      java.util.Set.of("start_missing_plugin", "start_cannot_load", "start_steps_failed", "start_connector_off",
+          "start_connector_unavailable");
 
   /** The worker's reason for a connection whose connector type it took back (CWBA-817). */
   public static final String CONNECTOR_OFF = "start_connector_off";
+
+  /** The worker's reason for a connector type it lacks and couldn't fetch from the run's server (CWBA-818). */
+  public static final String CONNECTOR_UNAVAILABLE = "start_connector_unavailable";
 
   /** For a reason Tray doesn't know yet: the job still fails plainly. */
   public static final String CANNOT_START = "run_cannot_start";
@@ -322,7 +327,8 @@ public class CarteClient {
       String reason = answer.path("reason").asString(null);
       String code = reason != null && CANNOT_START_REASONS.contains(reason) ? reason : CANNOT_START;
       return new CannotStart(code, "the worker can't start the run: " + (message == null ? "HTTP 422" : message),
-          CONNECTOR_OFF.equals(code) ? connectorTypes(answer.path("types")) : java.util.List.of());
+          CONNECTOR_OFF.equals(code) || CONNECTOR_UNAVAILABLE.equals(code) ? connectorTypes(answer.path("types"))
+              : java.util.List.of());
     }
     if (status == 503 && answer != null && "shutting_down".equals(answer.path("error").asString(null))) {
       return new ShuttingDown("the worker is shutting down and takes no new jobs");
