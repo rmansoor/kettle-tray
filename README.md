@@ -282,6 +282,29 @@ registers with other keys, another address or other labels, or no longer takes s
 resets its secret, the approval ends and the worker's events say why. Registering again with the same ones, e.g. after
 lost contact, keeps it. Approving, ending and refused approvals are audit lines.
 
+### The worker installed with the Pentaho Server (CWDI-330)
+
+A Pentaho Server package can bring Tray and one worker on the same machine. Its first start makes the worker's keys
+and writes the worker id and the keys' fingerprint into Tray's settings:
+
+```properties
+tray.bundled-worker.worker-id=<the bundled worker's id>
+tray.bundled-worker.fingerprint=<fingerprint of its keys>
+tray.workers.allowed-cidrs=127.0.0.1/32
+```
+
+Tray then approves runs of the Pentaho Server on that worker by itself, with `approvedBy: bundled setup` in the
+approval and an audit line, when all of this holds:
+
+- it is that worker id, and its keys have exactly that fingerprint;
+- its address is a literal loopback address (`127.0.0.1`, `[::1]`), not a name such as `localhost`;
+- it registered from this machine, with none of the headers a proxy adds;
+- everything above for server runs holds too (two keys, server runs only).
+
+It happens **once for each fingerprint**. When the approval ends later (an administrator ends it, the keys, address or
+labels change, the secret is reset), Tray doesn't approve those keys by itself again; an administrator does, as for
+any worker. A worker that doesn't qualify gets an event saying why, and waits for an administrator.
+
 ### Passwords in a worker's output (CWDI-386)
 
 While a run of the Pentaho Server is going, the worker hides that run's passwords and its token, shown as `***`, in

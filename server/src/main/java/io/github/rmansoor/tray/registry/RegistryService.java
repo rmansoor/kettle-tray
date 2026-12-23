@@ -100,9 +100,12 @@ public class RegistryService {
    * <p>Each worker has its own secret. The first registration of an id (or the first after an admin reset)
    * stores the secret the worker sent, or issues a new one in the lease. Re-registering an id that has a secret
    * requires that secret, so holding the shared registration token isn't enough to take over another worker.
+   *
+   * <p>{@code fromThisMachine}: the worker called from this machine with no proxy in between, which the worker installed
+   * with the server needs to be approved by Tray itself.
    */
   @Transactional
-  public Lease register(Registration r, String presentedSecret, boolean privateLink) {
+  public Lease register(Registration r, String presentedSecret, boolean privateLink, boolean fromThisMachine) {
     urlPolicy.check(r.advertisedUrl());
     RunKeys.Pair offered = RunKeys.check(r.runKeys()); // refused before anything is stored
     if (offered != null && !privateLink) {
@@ -164,6 +167,7 @@ public class RegistryService {
       repo.setSecretHash(r.workerId(), newHash);
     }
     serverRuns.registered(row, runKeys);
+    serverRuns.approveBundled(row, fromThisMachine);
     secrets.proved(r.workerId(), issuedSecret != null ? issuedSecret : presentedSecret);
     audit.info("register worker={} name={} url={} state={}{}", r.workerId(), r.name(), r.advertisedUrl(), state,
         storedHash == null ? (issuedSecret != null ? " secret=issued" : " secret=worker-chosen") : "");

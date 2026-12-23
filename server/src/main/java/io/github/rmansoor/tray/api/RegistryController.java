@@ -54,7 +54,7 @@ class RegistryController {
       @Valid @RequestBody Registration registration,
       @RequestHeader(name = WorkerSecrets.HEADER, required = false) String secret,
       HttpServletRequest request) {
-    return registry.register(registration, secret, link.of(request));
+    return registry.register(registration, secret, link.of(request), link.fromThisMachine(request));
   }
 
   @PutMapping("/workers/{id}/heartbeat")

@@ -61,6 +61,7 @@ public abstract class ApiTestSupport {
     jdbc.sql("DELETE FROM tray_worker_rest").update();
     jdbc.sql("DELETE FROM tray_worker_event").update();
     jdbc.sql("DELETE FROM tray_worker").update();
+    jdbc.sql("DELETE FROM tray_bundled_approval").update();
     secrets.clear();
     clock.set(T0);
   }

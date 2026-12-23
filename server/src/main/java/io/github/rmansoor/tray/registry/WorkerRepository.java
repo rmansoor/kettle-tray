@@ -204,6 +204,20 @@ public class WorkerRepository {
         .update();
   }
 
+  /**
+   * Records that the bundled worker's keys with this fingerprint were approved by Tray itself. False when they already
+   * were once: that approval is never given again.
+   */
+  public boolean claimBundledApproval(String fingerprint, String workerId, Instant at) {
+    if (jdbc.sql("SELECT COUNT(*) FROM tray_bundled_approval WHERE fingerprint = ?").param(fingerprint)
+        .query(Long.class).single() > 0) {
+      return false;
+    }
+    return jdbc.sql("INSERT INTO tray_bundled_approval (fingerprint, worker_id, approved_at) VALUES (?, ?, ?)")
+        .params(fingerprint, workerId, OffsetDateTime.ofInstant(at, ZoneOffset.UTC))
+        .update() == 1;
+  }
+
   public void revokeSecret(String workerId) {
     jdbc.sql("UPDATE tray_worker SET revoked_secret_hash = secret_hash, secret_hash = NULL WHERE worker_id = ?"
             + " AND secret_hash IS NOT NULL")

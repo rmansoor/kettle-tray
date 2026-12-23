@@ -93,6 +93,18 @@
     </dependency>
   </dependencies>
 
+  <!-- CWDI-330: the server package takes tray-server.jar from this repository's GitHub Packages registry. -->
+  <distributionManagement>
+    <repository>
+      <id>github</id>
+      <url>https://maven.pkg.github.com/rmansoor/kettle-tray</url>
+    </repository>
+    <snapshotRepository>
+      <id>github</id>
+      <url>https://maven.pkg.github.com/rmansoor/kettle-tray</url>
+    </snapshotRepository>
+  </distributionManagement>
+
   <build>
     <plugins>
       <plugin>
