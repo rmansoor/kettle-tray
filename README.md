@@ -267,6 +267,22 @@ registers with other keys, another address or other labels, or no longer takes s
 resets its secret, the approval ends and the worker's events say why. Registering again with the same ones, e.g. after
 lost contact, keeps it. Approving, ending and refused approvals are audit lines.
 
+### Passwords in a worker's output (CWDI-386)
+
+While a run of the Pentaho Server is going, the worker hides that run's passwords and its token, shown as `***`, in
+everything it writes through Kettle's log, Java's logging (java.util.logging), log4j and the console. They stay hidden
+there for 60 seconds after the run ends, for lines that come late. A line that can't be checked is written as
+`[line withheld]` instead.
+
+Some output never passes through the worker, so it can't be checked:
+
+- trace or debug files that a JDBC driver writes by itself (for example a driver's own trace file setting);
+- output of native code, such as a native database client library;
+- a password written in pieces by different threads.
+
+So on workers that take runs of the Pentaho Server, keep driver trace and debug logging off, and don't add
+connection options that turn them on.
+
 ## Runs of the Pentaho Server
 
 The server submits a job with `source.type: server`, its own `runId`, `source.kettle` (its Kettle line, e.g. `11.1`)
