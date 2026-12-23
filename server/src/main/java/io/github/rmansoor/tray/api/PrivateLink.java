@@ -62,6 +62,15 @@ class PrivateLink {
     return sent.size() == 1 && sent.get(0).trim().equalsIgnoreCase("https") && matches(proxies, caller);
   }
 
+  /**
+   * The caller is on this machine and no proxy passed the call on: a loopback address, and none of the headers a
+   * proxy adds. https doesn't count here; it says nothing about where the caller is.
+   */
+  boolean fromThisMachine(HttpServletRequest request) {
+    return !rewritten && matches(THIS_MACHINE, request.getRemoteAddr()) && request.getHeader(HEADER) == null
+        && SIGNS.stream().allMatch(name -> request.getHeader(name) == null);
+  }
+
   private static boolean matches(List<IpAddressMatcher> addresses, String caller) {
     return addresses.stream().anyMatch(a -> a.matches(caller));
   }

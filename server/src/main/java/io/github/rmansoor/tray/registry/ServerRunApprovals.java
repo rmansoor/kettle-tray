@@ -2,6 +2,7 @@ package io.github.rmansoor.tray.registry;
 
 import io.github.rmansoor.tray.api.Dtos.RunKey;
 import io.github.rmansoor.tray.api.Dtos.ServerRuns;
+import io.github.rmansoor.tray.config.BundledWorkerProperties;
 import io.github.rmansoor.tray.registry.WorkerRepository.ServerRunsRow;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
 import java.net.InetAddress;
@@ -36,6 +37,8 @@ public class ServerRunApprovals {
   public static final String NOT_SECURE = "not_secure";
   public static final String NEEDS_APPROVAL = "needs_approval";
   public static final String APPROVED = "approved";
+  /** Who approved, in the approval and the audit line, when Tray approved the bundled worker by itself. */
+  public static final String BUNDLED_SETUP = "bundled setup";
 
   private static final Logger audit = LoggerFactory.getLogger("io.github.rmansoor.tray.audit");
   private static final TypeReference<List<RunKey>> KEYS = new TypeReference<>() {};
@@ -47,11 +50,13 @@ public class ServerRunApprovals {
   private final WorkerRepository repo;
   private final JsonMapper json;
   private final Clock clock;
+  private final BundledWorkerProperties bundled;
 
-  public ServerRunApprovals(WorkerRepository repo, JsonMapper json, Clock clock) {
+  public ServerRunApprovals(WorkerRepository repo, JsonMapper json, Clock clock, BundledWorkerProperties bundled) {
     this.repo = repo;
     this.json = json;
     this.clock = clock;
+    this.bundled = bundled;
   }
 
   /** The worker's state for server runs, for the worker list and detail. */
@@ -129,6 +134,39 @@ public class ServerRunApprovals {
     }
   }
 
+  /**
+   * After a registration: approves the worker installed with the server ({@code tray.bundled-worker.*}) by itself,
+   * once for its keys, when all of this holds: it is that worker id, it needs approval (so it offers keys and takes
+   * server runs only), it registered from this machine, its address is a literal loopback address, and its keys have
+   * exactly the fingerprint written at the first start. Anything else leaves it to an administrator, and says why.
+   */
+  void approveBundled(WorkerRow w, boolean fromThisMachine) {
+    if (!bundled.configured() || !bundled.workerId().equals(w.workerId())) {
+      return;
+    }
+    ServerRunsRow sr = repo.findServerRuns(w.workerId());
+    if (!NEEDS_APPROVAL.equals(describe(w, sr).state())) {
+      return; // already approved, or it can't be approved at all: describe() says why
+    }
+    String why = null;
+    if (!fromThisMachine) {
+      why = "it didn't register from this machine";
+    } else if (!loopbackAddress(w.advertisedUrl())) {
+      why = "its address isn't a loopback address";
+    } else if (!bundled.fingerprint().equals(normal(sr.fingerprint()))) {
+      why = "its keys aren't the ones made when the server was installed";
+    } else if (!repo.claimBundledApproval(bundled.fingerprint(), w.workerId(), clock.instant())) {
+      why = "Tray approved these keys by itself once already";
+    }
+    if (why != null) {
+      repo.insertEvent(w.workerId(), clock.instant(), w.state(), w.state(),
+          "server runs not approved by Tray itself: " + why + "; an administrator approves it", "tray");
+      audit.warn("bundled worker={} not approved automatically: {}", w.workerId(), why);
+      return;
+    }
+    approve(w, sr.fingerprint(), BUNDLED_SETUP);
+  }
+
   /** An administrator approves the keys whose fingerprint they compared with the worker's log. */
   public void approve(WorkerRow w, String fingerprint, String actor) {
     ServerRuns now = describe(w);
@@ -160,6 +198,19 @@ public class ServerRunApprovals {
     repo.insertEvent(w.workerId(), clock.instant(), w.state(), w.state(), "server runs approval ended: " + why, actor);
     audit.info("server-runs approval ended worker={} actor={}: {}", w.workerId(), actor, why);
     return true;
+  }
+
+  /** A literal loopback address, not a name: the bundled worker listens on this machine only. */
+  static boolean loopbackAddress(String url) {
+    try {
+      String host = URI.create(url).getHost();
+      if (host == null || !host.matches("[0-9.]+|\\[[0-9a-fA-F:]+\\]")) {
+        return false;
+      }
+      return InetAddress.getByName(host.replace("[", "").replace("]", "")).isLoopbackAddress();
+    } catch (Exception e) {
+      return false;
+    }
   }
 
   /** https, or loopback (the worker on the same machine). */

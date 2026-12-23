@@ -43,4 +43,25 @@ class PrivateLinkTest {
     // Spring turns it on by itself there.
     assertThat(https(new MockEnvironment().withProperty("spring.main.cloud-platform", "heroku"))).isFalse();
   }
+
+  /** CWDI-330: only a loopback caller with no proxy header is on this machine; https from elsewhere isn't. */
+  @Test
+  void fromThisMachineMeansLoopbackWithoutAProxy() {
+    PrivateLink link = new PrivateLink(new ServerRunProperties(Map.of(), Duration.ofMinutes(15), List.of("127.0.0.1")),
+        new MockEnvironment());
+    assertThat(link.fromThisMachine(new MockHttpServletRequest())).isTrue();
+    MockHttpServletRequest elsewhere = new MockHttpServletRequest();
+    elsewhere.setRemoteAddr("10.20.0.7");
+    elsewhere.setSecure(true);
+    assertThat(link.fromThisMachine(elsewhere)).isFalse();
+    for (String header : List.of("X-Forwarded-Proto", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP",
+        "Via")) {
+      MockHttpServletRequest r = new MockHttpServletRequest();
+      r.addHeader(header, "https");
+      assertThat(link.fromThisMachine(r)).as(header).isFalse();
+    }
+    PrivateLink rewritten = new PrivateLink(new ServerRunProperties(Map.of(), Duration.ofMinutes(15), List.of()),
+        new MockEnvironment().withProperty("server.forward-headers-strategy", "native"));
+    assertThat(rewritten.fromThisMachine(new MockHttpServletRequest())).isFalse();
+  }
 }
