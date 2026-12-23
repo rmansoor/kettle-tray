@@ -76,9 +76,11 @@ public class RowsService {
   private final JsonMapper json;
   private final Semaphore reads;
   private final SourceRules sources;
+  private final JobRepository jobs;
 
   RowsService(RowsProperties props, PlacementService placement, WorkerRepository workers, WorkerRunCall worker,
-      JsonMapper json, SourceRules sources) {
+      JsonMapper json, SourceRules sources, JobRepository jobs) {
+    this.jobs = jobs;
     this.sources = sources == null ? SourceRules.off() : sources;
     this.props = props == null ? RowsProperties.defaults() : props;
     this.placement = placement;
@@ -92,8 +94,8 @@ public class RowsService {
   public void read(RowsRequest r, String caller, Sink sink) {
     if (ServerRuns.SOURCE.equals(r.source().type())) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",
-          "Rows are read from file and repository sources only; previews of the Pentaho Server aren't available on "
-              + "workers yet.");
+          "Rows are read here from file and repository sources only. A preview of the Pentaho Server is a job: "
+              + "submit it with preview set, then read its rows at /api/v1/jobs/{jobId}/rows.");
     }
     SubmissionRules.Checked checked = SubmissionRules.check(r.source(), r.parameters(), r.variables(),
         r.requiredLabels(), r.preferredLabels(), sources, caller);
@@ -145,6 +147,69 @@ public class RowsService {
     } finally {
       reads.release();
     }
+  }
+
+  /**
+   * Relays the rows a preview job's run kept on its worker (CWDI-329). The worker collects them from the run itself,
+   * up to the preview's row count, and answers once the preview step is done or the run ended; Tray asks the worker
+   * the job went to, with the same signed call as for other rows. Only previews of the Pentaho Server have rows here;
+   * for any other job, or someone else's, the answer is that there is no such job.
+   *
+   * @param admin the caller has Tray's admin token; anyone else must be the run's submitter
+   * @throws ApiException before any row is sent: 404, 409 or 503
+   */
+  public void readPreview(String jobId, String caller, boolean admin, Sink sink) {
+    JobRepository.JobRow j = jobs.find(jobId).orElse(null);
+    if (j == null || !j.preview() || j.server() == null || !admin && !j.submittedBy().equals(caller)) {
+      throw new ApiException(HttpStatus.NOT_FOUND, "unknown_job", "No such preview.");
+    }
+    if (j.workerId() == null || j.carteId() == null) {
+      throw j.state() == JobState.QUEUED || j.state() == JobState.DISPATCHED
+          ? new ApiException(HttpStatus.CONFLICT, "not_started", "The preview hasn't started yet; ask again shortly.")
+          : new ApiException(HttpStatus.GONE, "no_rows", "The preview ended without a run, so it has no rows.");
+    }
+    if (!reads.tryAcquire()) {
+      throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "too_many_reads", "Tray is relaying "
+          + props.maxConcurrent() + " reads of rows already (tray.rows.max-concurrent); try again shortly.");
+    }
+    Limits limits = new Limits(props.maxRows(), props.maxBytes(), props.maxSeconds());
+    try {
+      Ready ready = worker.ready(ROWS, j.workerId());
+      Map<String, Object> ask = new LinkedHashMap<>();
+      ask.put("trayJobId", j.jobId());
+      ask.put("kept", true);
+      ask.put("maxBytes", limits.maxBytes());
+      ask.put("maxSeconds", limits.maxSeconds());
+      audit.info("preview rows of job {}: read by {} from worker {}", j.jobId(), caller, j.workerId());
+      Result result;
+      try {
+        result = worker.stream(ROWS, ready, ask, Duration.ofSeconds(limits.maxSeconds()).plus(GRACE),
+            RowsService::previewRefusal, in -> relay(in, sink, limits));
+      } catch (CallerGone e) {
+        audit.info("preview rows of job {}: the caller went away", j.jobId());
+        return;
+      }
+      audit.info("preview rows of job {}: {} rows sent{}{}", j.jobId(), result.rows(),
+          result.stoppedBy() == null ? "" : ", stopped by " + result.stoppedBy(),
+          result.error() == null ? "" : ", " + result.error());
+    } catch (ApiException e) {
+      audit.info("preview rows of job {}: {} could not read them: {}", j.jobId(), caller, e.code());
+      throw e;
+    } finally {
+      reads.release();
+    }
+  }
+
+  /** The worker's refusals for kept preview rows; nothing the worker wrote is passed on. */
+  private static ApiException previewRefusal(int status, String error) {
+    if (status == 404 && error.equals("not_found")) {
+      return new ApiException(HttpStatus.GONE, "no_rows",
+          "The worker no longer has this preview's rows: they were read already, or the run ended and they were freed.");
+    }
+    if (status == 503 && error.equals("shutting_down")) {
+      return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no_worker", "The preview's worker is shutting down.");
+    }
+    return null;
   }
 
   /** The caller's limit, or Tray's when left out; asking for more than Tray allows is an error, not quietly less. */
