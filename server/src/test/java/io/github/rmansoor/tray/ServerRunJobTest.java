@@ -248,6 +248,38 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(stored()).doesNotContain(SECRET);
   }
 
+  @Test
+  void aRunWhoseConnectorTypeTheWorkerTookBackNamesTheType() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    a.status = 422;
+    a.answer = "{\"error\":\"cannot_start\",\"reason\":\"start_connector_off\",\"message\":\"" + SECRET + "\","
+        + "\"types\":[\"CONNECTOR_POSTGRESQL\",\"../etc\",\"CONNECTOR_POSTGRESQL\",7]}";
+    String id = queued("");
+    dispatcher.dispatchOnce();
+    dispatcher.dispatchOnce();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("errorCode").asText()).isEqualTo("start_connector_off");
+    assertThat(j.get("missingPlugins")).as("CWBA-817: connector type ids only, once").hasSize(1);
+    assertThat(j.get("missingPlugins").get(0).asText()).isEqualTo("CONNECTOR_POSTGRESQL");
+    assertThat(a.bodies).hasSize(1);
+    assertThat(stored()).doesNotContain(SECRET);
+  }
+
+  @Test
+  void typesComeOnlyWithTheConnectorReason() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    a.status = 422;
+    a.answer = "{\"error\":\"cannot_start\",\"reason\":\"start_steps_failed\",\"message\":\"x\","
+        + "\"types\":[\"CONNECTOR_POSTGRESQL\"]}";
+    String id = queued("");
+    dispatcher.dispatchOnce();
+    dispatcher.dispatchOnce();
+    JsonNode j = job(id);
+    assertThat(j.get("errorCode").asText()).isEqualTo("start_steps_failed");
+    assertThat(j.get("missingPlugins")).as("absent").isNull();
+  }
+
   private static final String UNREACHABLE = "{\"error\":\"server_unreachable\",\"message\":\"" + SECRET + "\"}";
 
   @Test

@@ -191,6 +191,9 @@ public class Dispatcher {
         Why why = Why.of(c.code(), cap(c.message()));
         if (jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, clock.instant(), why)) {
           jobs.recordAttempt(job.jobId(), "REJECTED", true, clock.instant(), why);
+          if (!c.types().isEmpty()) {
+            jobs.setFailedMissing(job.jobId(), c.types()); // CWBA-817: the readers name the connector types
+          }
         }
         audit.info("job {} failed: {} can't start it: {}", job.jobId(), worker.workerId(),
             server ? why.code() : c.message());

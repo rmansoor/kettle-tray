@@ -327,6 +327,16 @@ public class JobRepository {
         .update();
   }
 
+  /**
+   * A failed job's missing plugins (CWBA-817): the connector types its worker took back. Shown like those a job
+   * waited for, so the reader can name them.
+   */
+  public void setFailedMissing(String jobId, List<String> missing) {
+    jdbc.sql("UPDATE tray_job SET missing_plugins = ? WHERE job_id = ? AND state = 'FAILED'")
+        .params(missing.isEmpty() ? null : json.writeValueAsString(missing), jobId)
+        .update();
+  }
+
   /** Queued jobs that wait because no worker has the plugins they need (CWDI-365) and have a time limit. */
   public List<JobRow> findWaitingForPlugins() {
     return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'QUEUED' AND waiting_code = ? "

@@ -2108,6 +2108,9 @@ components:
           start it, because a step or job entry has no plugin there, the pipeline couldn't be read, or steps failed to
           initialize (the worker's log says which). The job fails at once rather than going to another worker
           (CWDI-387). `run_cannot_start` is the same for a reason this Tray doesn't know.
+        * `start_connector_off`: a connection of the pipeline has a connector type the worker took back, because its
+          plugin is turned off or removed on the Pentaho Server (CWBA-817). `missingPlugins` names the types. The job
+          fails at once, like the codes above.
         * `run_refused`: a worker didn't start it. The job waits (`waitingCode`), and Tray tries another worker, or
           the same one again after `tray.dispatch.refused-retry`.
         * `no_worker_left`: no longer sent; older Trays failed a job that every worker refused. Readers may keep it.
@@ -2442,7 +2445,8 @@ components:
           items: { type: string }
           description: |
             While it waits with `missing_plugins`, or when it failed for want of them: the ids of the plugins to install,
-            those of the worker that lacks the fewest (CWDI-365). Safe to show to whoever may see the job.
+            those of the worker that lacks the fewest (CWDI-365). For a job that failed with `start_connector_off`: the
+            connector types the worker took back (CWBA-817). Safe to show to whoever may see the job.
 
     WaitingCode:
       type: string
