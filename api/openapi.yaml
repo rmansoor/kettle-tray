@@ -275,7 +275,9 @@ paths:
       tags: [admin]
       operationId: endServerRuns
       summary: End the approval of runs of the Pentaho Server on a worker
-      description: Nothing changes when there is no approval. Audited.
+      description: |
+        Nothing changes when there is no approval. Audited. The worker gets no new runs of the Pentaho Server; the ones
+        it holds go on, and `serverRuns.stillGoing` lists them (CWDI-384), read after the approval's end is saved.
       responses:
         '200':
           description: Ended.
@@ -1608,6 +1610,26 @@ components:
         fingerprint: { type: string, examples: ['3f2a 9c01 77de 0b4e 5a6c 1d2e 8f90 ab12'] }
         approvedBy: { type: string }
         approvedAt: { type: string, format: date-time }
+        stillGoing:
+          type: array
+          maxItems: 200
+          description: |
+            Only in the answer to `DELETE /workers/{id}/server-runs` (CWDI-384): the worker's runs of the Pentaho Server
+            still dispatched or running once the approval has ended, oldest first, at most 200. Ending the approval stops
+            none of them; stop one with `POST /jobs/{jobId}/cancel`. Left out when there are none.
+          items: { $ref: '#/components/schemas/StillGoing' }
+        more: { type: boolean, description: 'More runs were going than `stillGoing` lists.' }
+
+    StillGoing:
+      type: object
+      required: [jobId, state]
+      properties:
+        jobId: { type: string }
+        runId: { type: string, description: The Pentaho Server's run id. }
+        name: { type: string, description: The pipeline's name. }
+        ownerName: { type: string, description: Who started the run. }
+        state: { type: string, enum: [dispatched, running] }
+        since: { type: string, format: date-time, description: 'When it was dispatched, or started once it runs.' }
 
     Lease:
       type: object

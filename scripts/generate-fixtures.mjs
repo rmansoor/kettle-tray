@@ -268,6 +268,19 @@ const files = {
   },
   'workers.json': { workers: [...workers].sort((a, b) => a.name.localeCompare(b.name)) },
   'worker-detail.json': { ...main, events: eventsFor(main) },
+  // CWDI-384: the answer to ending the approval, with the server runs still going
+  'worker-server-runs-ended.json': {
+    ...main,
+    serverRuns: {
+      state: 'needs_approval',
+      reason: 'An administrator approves runs of the Pentaho Server on this worker after comparing the fingerprint of its keys with the worker\'s log.',
+      fingerprint: main.serverRuns.fingerprint,
+      stillGoing: [
+        { jobId: '5d1e0c2a-6a3b-4c8e-9f10-2b3c4d5e6f70', runId: '8f6d2c1e-5b7a-4e3d-9c2f-1a0b3c4d5e6f', name: 'load_dw', ownerName: 'suzy', state: 'running', since: main.registeredAt },
+        { jobId: '7a2b3c4d-1e2f-4a5b-8c9d-0e1f2a3b4c5d', runId: '1b2c3d4e-5f60-4718-92a3-b4c5d6e7f809', name: 'refresh_sales', ownerName: 'pat', state: 'dispatched', since: main.registeredAt },
+      ],
+    },
+  },
   'worker-details.json': Object.fromEntries(workers.map((w) => [w.workerId, { ...w, events: eventsFor(w) }])),
   'runs.json': { runs, nextCursor: null },
   'metrics.json': { workerId: main.workerId, step: '1m', points },

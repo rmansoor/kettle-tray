@@ -1,5 +1,7 @@
 package io.github.rmansoor.tray;
 
+import io.github.rmansoor.tray.api.Dtos;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -209,6 +211,69 @@ class ServerRunApprovalTest extends ApiTestSupport {
     mvc.perform(delete("/api/v1/workers/w1/server-runs").header("Authorization", "Bearer " + ADMIN_TOKEN))
         .andExpect(status().isOk()).andExpect(jsonPath("$.serverRuns.state").value("needs_approval"));
     assertEnded("needs_approval", "an administrator ended it");
+  }
+
+  private void job(String id, String state, String sourceType, String worker, String owner, String requestedBy, int seq)
+      throws Exception {
+    java.time.OffsetDateTime now = java.time.OffsetDateTime.now(clock);
+    jdbc.sql("""
+            INSERT INTO tray_job (job_id, state, kind, name, source_type, source_path, parameters, variables,
+              required_labels, priority, max_attempts, attempts, submitted_at, submitted_by, worker_id, dispatched_at,
+              started_at, run_id, owner_name, requested_by)
+            VALUES (?, ?, 'trans', ?, ?, '/x.ktr', '{}', '{}', '{}', 5, 1, 1, ?, 'pentaho-server', ?, ?, ?, ?, ?, ?)""")
+        .params(id, state, "p-" + id, sourceType, now, worker, now.minusSeconds(seq + 10L),
+            "RUNNING".equals(state) ? now.minusSeconds(seq) : null, "server".equals(sourceType) ? "run-" + id : null,
+            owner, requestedBy)
+        .update();
+  }
+
+  /** CWDI-384: ending the approval stops no run, so the answer lists the server runs still going there, to stop them. */
+  @Test
+  void endingTheApprovalListsTheServerRunsStillGoing() throws Exception {
+    approved(newKey(), newKey());
+    job("a", "RUNNING", "server", "w1", "suzy", "suzy", 1);
+    job("b", "DISPATCHED", "server", "w1", null, "pat", 2);
+    job("c", "RUNNING", "file", "w1", "suzy", null, 3);        // not a server run
+    job("d", "RUNNING", "server", "elsewhere", "suzy", "suzy", 4); // another worker
+    job("e", "FINISHED", "server", "w1", "suzy", "suzy", 5);  // ended
+
+    String answer = body(mvc.perform(delete("/api/v1/workers/w1/server-runs").header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.serverRuns.state").value("needs_approval"))
+        .andExpect(jsonPath("$.serverRuns.stillGoing.length()").value(2))
+        .andExpect(jsonPath("$.serverRuns.stillGoing[0].jobId").value("a"))
+        .andExpect(jsonPath("$.serverRuns.stillGoing[0].runId").value("run-a"))
+        .andExpect(jsonPath("$.serverRuns.stillGoing[0].ownerName").value("suzy"))
+        .andExpect(jsonPath("$.serverRuns.stillGoing[0].state").value("running"))
+        .andExpect(jsonPath("$.serverRuns.stillGoing[1].jobId").value("b"))
+        .andExpect(jsonPath("$.serverRuns.stillGoing[1].ownerName").value("pat"))
+        .andExpect(jsonPath("$.serverRuns.stillGoing[1].state").value("dispatched"))
+        .andExpect(jsonPath("$.serverRuns.more").doesNotExist()));
+    ContractValidator.assertMatchesResponse("/workers/{id}/server-runs", "delete", 200, answer);
+    assertThat(answer).doesNotContain("pentaho-server");
+    // Only that answer carries it.
+    assertThat(serverRuns().has("stillGoing")).isFalse();
+  }
+
+  @Test
+  void aWorkerWithNoServerRunsGoingAnswersWithoutAList() throws Exception {
+    approved(newKey(), newKey());
+    mvc.perform(delete("/api/v1/workers/w1/server-runs").header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.serverRuns.stillGoing").doesNotExist())
+        .andExpect(jsonPath("$.serverRuns.more").doesNotExist());
+  }
+
+  @Test
+  void theListStopsAtTwoHundredAndSaysThereAreMore() throws Exception {
+    approved(newKey(), newKey());
+    for (int i = 0; i < Dtos.ServerRuns.STILL_GOING_MAX + 1; i++) {
+      job("j" + i, "RUNNING", "server", "w1", "suzy", "suzy", i);
+    }
+    mvc.perform(delete("/api/v1/workers/w1/server-runs").header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.serverRuns.stillGoing.length()").value(Dtos.ServerRuns.STILL_GOING_MAX))
+        .andExpect(jsonPath("$.serverRuns.more").value(true));
   }
 
   @Test
