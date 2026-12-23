@@ -230,6 +230,24 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(b.bodies).hasSize(1);
   }
 
+  @Test
+  void aRunTheWorkerCantStartFailsWithItsReasonAndNoSentence() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    StubCarte b = worker("b", "11.1.0.0-1", true);
+    a.status = 422;
+    b.status = 422;
+    a.answer = "{\"error\":\"cannot_start\",\"reason\":\"start_steps_failed\",\"message\":\"" + SECRET + "\"}";
+    b.answer = a.answer;
+    String id = queued("");
+    dispatcher.dispatchOnce();
+    dispatcher.dispatchOnce();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("errorCode").asText()).isEqualTo("start_steps_failed");
+    assertThat(a.bodies.size() + b.bodies.size()).as("CWDI-387: one worker asked, not the next").isEqualTo(1);
+    assertThat(stored()).doesNotContain(SECRET);
+  }
+
   private static final String UNREACHABLE = "{\"error\":\"server_unreachable\",\"message\":\"" + SECRET + "\"}";
 
   @Test

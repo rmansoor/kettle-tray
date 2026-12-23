@@ -149,6 +149,9 @@ class CarteLoginTest {
   @Test
   void aCarteLoginPromptFromASigningWorkerSaysToUpgradeItsEngine() {
     CarteClient client = client(login("cluster", RANGES, false), worker(HTTPS, "signed-dispatch"), "ab".repeat(32));
+    assertThat(client.classify(422, "{\"error\":\"cannot_start\",\"reason\":\"start_steps_failed\",\"message\":\"m\"}",
+        true, true)).isEqualTo(new CarteClient.CannotStart("start_steps_failed", "the worker can't start the run: m"));
+    assertThat(client.classify(422, "{\"error\":\"other\"}", true, false)).as("only cannot_start").isInstanceOf(Refused.class);
     assertThat(((Refused) client.classify(401, "<html>", true, false)).message()).contains("Upgrade the engine");
     assertThat(((Refused) client.classify(401, "<html>", false, false)).message()).contains("check tray.carte.username");
   }
