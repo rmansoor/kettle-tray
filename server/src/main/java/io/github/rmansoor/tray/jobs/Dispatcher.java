@@ -136,7 +136,8 @@ public class Dispatcher {
       Instant since = paused.isEmpty() ? null : jobs.findUnreachable(job.jobId()).since();
       jobs.setWaitingReason(job.jobId(), why, cap("waiting: " + (since == null ? "" : "workers can't reach the Pentaho "
           + "Server since " + since.truncatedTo(ChronoUnit.SECONDS) + "; Tray gives up at "
-          + since.plus(servers.giveUpAfter()).truncatedTo(ChronoUnit.SECONDS) + ". ") + d.reason() + last));
+          + since.plus(servers.giveUpAfter()).truncatedTo(ChronoUnit.SECONDS) + ". ") + d.reason() + last),
+          why == WaitReason.MISSING_PLUGINS ? missingPlugins(d) : null);
       return false;
     }
     WorkerRow worker = workers.find(d.workerId()).orElse(null);
@@ -327,11 +328,24 @@ public class Dispatcher {
     if (because.stream().anyMatch(ServerRuns::needsAnAdministrator) || because.contains(ValueTransport.PROBLEM)) {
       return WaitReason.SETTING_MISSING;
     }
+    // CWDI-365: workers that could run it lack plugins; more useful to know than which labels the others lack.
+    if (because.stream().anyMatch(w -> w.startsWith(PluginCoverage.MISSING))) {
+      return WaitReason.MISSING_PLUGINS;
+    }
     if (because.stream().anyMatch(w -> w.startsWith("lacks label") || w.startsWith(ServerRuns.OTHER_KETTLE)
         || w.equals(ServerRuns.OTHER_JOBS))) {
       return WaitReason.NO_MATCHING_WORKER;
     }
     return WaitReason.NO_WORKER;
+  }
+
+  /**
+   * The plugins the job waits for (CWDI-365): those of the worker that lacks the fewest, so that installing them lets
+   * the job run; on a tie, the first worker by id.
+   */
+  static List<String> missingPlugins(PlacementDecision d) {
+    return d.candidates().stream().map(c -> PluginCoverage.idsIn(c.excludedBecause())).filter(m -> m != null)
+        .min(java.util.Comparator.comparingInt(List::size)).orElse(List.of());
   }
 
   /** "2 minutes", "90 seconds". */

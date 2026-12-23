@@ -59,7 +59,9 @@ public class JobRepository {
       String waitingCode,
       int dispatches,
       ServerPart server,
-      boolean preview) {
+      boolean preview,
+      String pluginsJson,
+      String missingPluginsJson) {
 
     /** Whom the job counts for (CWDI-334): its owner, else its submitter. */
     public String ownerOrSubmitter() {
@@ -83,7 +85,7 @@ public class JobRepository {
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
       carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key,
       preferred_labels, owner_name, project_name, waiting_code, dispatches, run_id, source_kettle, needs_all_steps,
-      requested_by, origin, preview""";
+      requested_by, origin, preview, plugins, missing_plugins""";
 
   /** Previews first (CWDI-329): they are short, and someone waits for them. */
   static final String PREVIEWS_FIRST = "COALESCE(preview, FALSE) DESC";
@@ -134,14 +136,14 @@ public class JobRepository {
             INSERT INTO tray_job (job_id, state, kind, name, source_type, source_path, source_repository, parameters,
               variables, required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at,
               submitted_by, preferred_labels, owner_name, project_name, run_id, source_kettle, needs_all_steps,
-              requested_by, origin, preview)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
+              requested_by, origin, preview, plugins)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""")
         .params(j.jobId(), j.state().name(), j.kind(), j.name(), j.sourceType(), j.sourcePath(), j.sourceRepository(),
             j.parametersJson(), j.variablesJson(), j.requiredLabelsJson(), j.priority(), j.timeoutSeconds(),
             j.maxAttempts(), j.attempts(), ts(j.submittedAt()), j.submittedBy(), j.preferredLabelsJson(), j.owner(),
             j.project(), sp == null ? null : sp.runId(), sp == null ? null : sp.kettle(),
             sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin(),
-            j.preview() ? Boolean.TRUE : null)
+            j.preview() ? Boolean.TRUE : null, j.pluginsJson())
         .update();
   }
 
@@ -248,7 +250,7 @@ public class JobRepository {
             UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = NULL, dispatched_at = ?,
               started_at = NULL, ended_at = NULL, attempts = attempts + 1, dispatches = dispatches + 1,
               run_keys_fingerprint = (SELECT w.run_keys_fingerprint FROM tray_worker w WHERE w.worker_id = ?),
-              placement = ?, error = NULL, error_code = NULL, expected_heap_bytes = ?, waiting_code = NULL
+              placement = ?, error = NULL, error_code = NULL, expected_heap_bytes = ?, waiting_code = NULL, missing_plugins = NULL
             WHERE job_id = ? AND state = 'QUEUED'""")
         .params(workerId, ts(at), workerId, placement, expectedHeapBytes, jobId)
         .update() == 1;
@@ -310,13 +312,26 @@ public class JobRepository {
    * administrators. Written only when either changes.
    */
   public void setWaitingReason(String jobId, WaitReason code, String reason) {
+    setWaitingReason(jobId, code, reason, null);
+  }
+
+  /** @param missingPlugins the plugins no worker has, while it waits for them (CWDI-365); else null */
+  public void setWaitingReason(String jobId, WaitReason code, String reason, List<String> missingPlugins) {
     String wire = code == null ? null : code.wire();
+    String missing = missingPlugins == null || missingPlugins.isEmpty() ? null : json.writeValueAsString(missingPlugins);
     jdbc.sql("""
-            UPDATE tray_job SET placement = ?, waiting_code = ?
+            UPDATE tray_job SET placement = ?, waiting_code = ?, missing_plugins = ?
             WHERE job_id = ? AND state = 'QUEUED'
-              AND (placement IS DISTINCT FROM ? OR waiting_code IS DISTINCT FROM ?)""")
-        .params(reason, wire, jobId, reason, wire)
+              AND (placement IS DISTINCT FROM ? OR waiting_code IS DISTINCT FROM ? OR missing_plugins IS DISTINCT FROM ?)""")
+        .params(reason, wire, missing, jobId, reason, wire, missing)
         .update();
+  }
+
+  /** Queued jobs that wait because no worker has the plugins they need (CWDI-365) and have a time limit. */
+  public List<JobRow> findWaitingForPlugins() {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'QUEUED' AND waiting_code = ? "
+            + "AND timeout_seconds IS NOT NULL")
+        .param(WaitReason.MISSING_PLUGINS.wire()).query(JobRepository::map).list();
   }
 
   /** Workers that couldn't reach the server for a job, and since when none of them could. */
@@ -559,7 +574,7 @@ public class JobRepository {
         rs.getString("project_name"), rs.getString("waiting_code"), rs.getInt("dispatches"),
         rs.getString("run_id") == null ? null : new ServerPart(rs.getString("run_id"), rs.getString("source_kettle"),
             rs.getBoolean("needs_all_steps"), rs.getString("requested_by"), rs.getString("origin")),
-        rs.getBoolean("preview"));
+        rs.getBoolean("preview"), rs.getString("plugins"), rs.getString("missing_plugins"));
   }
 
   private static Instant instant(ResultSet rs, String column) throws SQLException {

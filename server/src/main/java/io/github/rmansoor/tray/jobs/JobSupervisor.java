@@ -24,6 +24,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>still DISPATCHED after {@code tray.dispatch.ack-timeout} without its worker reporting the run: lost too;</li>
  *   <li>past its {@code timeoutSeconds}: Tray asks Carte to stop the run and the job FAILS (timeout).</li>
  * </ul>
+ * A queued job that waits because no worker has the plugins it needs (CWDI-365) FAILS once its {@code timeoutSeconds}
+ * have passed since it was submitted: no worker would have run it. Other queued jobs wait as long as their caller lets
+ * them.
  * A STALE worker is not lost yet: it usually comes back with its runs still going, and running the job again
  * elsewhere meanwhile would run it twice. Its lease ending (OFFLINE) is the point where Tray gives up on it.
  */
@@ -72,7 +75,27 @@ public class JobSupervisor {
         changed += timeOut(job, worker.orElse(null), now) ? 1 : 0;
       }
     }
+    for (JobRow job : jobs.findWaitingForPlugins()) {
+      changed += noPlugins(job, clock.instant()) ? 1 : 0;
+    }
     return changed;
+  }
+
+  /** CWDI-365: FAILED once its time limit has passed since it was submitted, still without a worker that has the plugins. */
+  boolean noPlugins(JobRow job, Instant now) {
+    if (job.submittedAt().plusSeconds(job.timeoutSeconds()).isAfter(now)) {
+      return false;
+    }
+    String missing = job.missingPluginsJson() == null ? "" : ": " + job.missingPluginsJson().replaceAll("[\\[\\]\"]", "")
+        .replace(",", ", ");
+    String error = "no worker had the plugins it needs within " + human(Duration.ofSeconds(job.timeoutSeconds())) + missing;
+    Why why = Why.of(Why.MISSING_PLUGINS, error);
+    if (!jobs.compareAndSetState(job.jobId(), JobState.QUEUED, JobState.FAILED, now, why)) {
+      return false; // dispatched or cancelled meanwhile
+    }
+    audit.info("job {} failed: {}", job.jobId(), job.server() != null ? Why.MISSING_PLUGINS : error);
+    eventBuffer.finalise(job.jobId(), "failed", error);
+    return true;
   }
 
   static boolean timedOut(JobRow job, Instant now) {

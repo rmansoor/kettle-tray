@@ -14,6 +14,11 @@ public enum WaitReason {
   ALL_BUSY,
   /** Workers are connected, but none has what the job needs (labels, such as the Kettle line). */
   NO_MATCHING_WORKER,
+  /**
+   * Workers that could run it lack plugins it needs (CWDI-365); the job names them. With a time limit, it fails once
+   * the limit has passed since it was submitted.
+   */
+  MISSING_PLUGINS,
   /** Fair sharing holds it back: its owner or project already has as many jobs running as allowed (CWDI-334). */
   HELD_FAIR_SHARE,
   /** The workers that could run it didn't start it; they are asked again after a pause. */
