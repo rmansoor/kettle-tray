@@ -74,12 +74,20 @@ public class CarteClient {
    * fails now, and the worker isn't to blame.
    *
    * @param code the worker's reason when Tray knows it, else {@link #CANNOT_START}
+   * @param types for {@code start_connector_off} (CWBA-817): the connector types the worker took back; else empty
    */
-  public record CannotStart(String code, String message) implements Outcome {}
+  public record CannotStart(String code, String message, java.util.List<String> types) implements Outcome {
+    public CannotStart(String code, String message) {
+      this(code, message, java.util.List.of());
+    }
+  }
 
-  /** The reasons a worker gives for {@link CannotStart} (CWDI-387). */
+  /** The reasons a worker gives for {@link CannotStart} (CWDI-387, CWBA-817). */
   public static final java.util.Set<String> CANNOT_START_REASONS =
-      java.util.Set.of("start_missing_plugin", "start_cannot_load", "start_steps_failed");
+      java.util.Set.of("start_missing_plugin", "start_cannot_load", "start_steps_failed", "start_connector_off");
+
+  /** The worker's reason for a connection whose connector type it took back (CWBA-817). */
+  public static final String CONNECTOR_OFF = "start_connector_off";
 
   /** For a reason Tray doesn't know yet: the job still fails plainly. */
   public static final String CANNOT_START = "run_cannot_start";
@@ -287,6 +295,17 @@ public class CarteClient {
     }
   }
 
+  /** The connector types a worker names (CWBA-817): ids of the form CONNECTOR_X only, at most 16. */
+  static java.util.List<String> connectorTypes(JsonNode types) {
+    java.util.List<String> out = new java.util.ArrayList<>();
+    for (JsonNode t : types) {
+      if (t.isString() && t.asString().matches("CONNECTOR_[A-Z0-9_]{1,64}") && !out.contains(t.asString()) && out.size() < 16) {
+        out.add(t.asString());
+      }
+    }
+    return java.util.List.copyOf(out);
+  }
+
   Outcome classify(int status, String text, boolean signed, boolean serverRun) {
     JsonNode answer = parse(text);
     String message = answer != null && answer.path("message").isString() ? answer.path("message").asString() : null;
@@ -301,8 +320,9 @@ public class CarteClient {
     }
     if (status == 422 && answer != null && "cannot_start".equals(answer.path("error").asString(null))) {
       String reason = answer.path("reason").asString(null);
-      return new CannotStart(reason != null && CANNOT_START_REASONS.contains(reason) ? reason : CANNOT_START,
-          "the worker can't start the run: " + (message == null ? "HTTP 422" : message));
+      String code = reason != null && CANNOT_START_REASONS.contains(reason) ? reason : CANNOT_START;
+      return new CannotStart(code, "the worker can't start the run: " + (message == null ? "HTTP 422" : message),
+          CONNECTOR_OFF.equals(code) ? connectorTypes(answer.path("types")) : java.util.List.of());
     }
     if (status == 503 && answer != null && "shutting_down".equals(answer.path("error").asString(null))) {
       return new ShuttingDown("the worker is shutting down and takes no new jobs");
