@@ -185,6 +185,16 @@ public class Dispatcher {
         audit.info("job {} failed: {} rejected it: {}", job.jobId(), worker.workerId(), server ? why.code() : r.message());
         yield false;
       }
+      case CarteClient.CannotStart c -> {
+        // CWDI-387: another worker would fail the same way; not the worker's fault, so it isn't rested.
+        Why why = Why.of(c.code(), cap(c.message()));
+        if (jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, clock.instant(), why)) {
+          jobs.recordAttempt(job.jobId(), "REJECTED", true, clock.instant(), why);
+        }
+        audit.info("job {} failed: {} can't start it: {}", job.jobId(), worker.workerId(),
+            server ? why.code() : c.message());
+        yield false;
+      }
       case Refused r -> {
         if (r.workerFault()) {
           rest.failed(worker.workerId(), "dispatch", r.message());

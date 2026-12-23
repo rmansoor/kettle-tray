@@ -69,6 +69,22 @@ public class CarteClient {
   }
 
   /**
+   * The worker read the pipeline and can't start it (422 {@code cannot_start}, CWDI-387): a step plugin is missing, it
+   * doesn't parse, or its steps failed to initialize. Another worker would most likely fail the same way, so the job
+   * fails now, and the worker isn't to blame.
+   *
+   * @param code the worker's reason when Tray knows it, else {@link #CANNOT_START}
+   */
+  public record CannotStart(String code, String message) implements Outcome {}
+
+  /** The reasons a worker gives for {@link CannotStart} (CWDI-387). */
+  public static final java.util.Set<String> CANNOT_START_REASONS =
+      java.util.Set.of("start_missing_plugin", "start_cannot_load", "start_steps_failed");
+
+  /** For a reason Tray doesn't know yet: the job still fails plainly. */
+  public static final String CANNOT_START = "run_cannot_start";
+
+  /**
    * The worker is shutting down and takes no new jobs (503 {@code shutting_down}, CWDI-181). Nothing is wrong with
    * the job or the worker, so unlike {@link Refused} the worker may be given the job again once it is back.
    */
@@ -282,6 +298,11 @@ public class CarteClient {
     }
     if (status == 400) {
       return new Rejected("the worker refused the job as invalid: " + (message == null ? "HTTP 400" : message));
+    }
+    if (status == 422 && answer != null && "cannot_start".equals(answer.path("error").asString(null))) {
+      String reason = answer.path("reason").asString(null);
+      return new CannotStart(reason != null && CANNOT_START_REASONS.contains(reason) ? reason : CANNOT_START,
+          "the worker can't start the run: " + (message == null ? "HTTP 422" : message));
     }
     if (status == 503 && answer != null && "shutting_down".equals(answer.path("error").asString(null))) {
       return new ShuttingDown("the worker is shutting down and takes no new jobs");

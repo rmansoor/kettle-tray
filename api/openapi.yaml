@@ -2024,6 +2024,10 @@ components:
         * `run_failed`: the run ended with errors; its log says which.
         * `run_stopped`: it was stopped on the worker.
         * `run_rejected`: the worker found the job invalid.
+        * `start_missing_plugin`, `start_cannot_load`, `start_steps_failed`: the worker read the pipeline and couldn't
+          start it, because a step or job entry has no plugin there, the pipeline couldn't be read, or steps failed to
+          initialize (the worker's log says which). The job fails at once rather than going to another worker
+          (CWDI-387). `run_cannot_start` is the same for a reason this Tray doesn't know.
         * `run_refused`: a worker didn't start it. The job waits (`waitingCode`), and Tray tries another worker, or
           the same one again after `tray.dispatch.refused-retry`.
         * `no_worker_left`: no longer sent; older Trays failed a job that every worker refused. Readers may keep it.

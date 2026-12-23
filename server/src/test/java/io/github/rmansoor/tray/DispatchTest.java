@@ -586,6 +586,52 @@ class DispatchTest extends ApiTestSupport {
     assertThat(job(id).get("attempts").asInt()).isEqualTo(1);
   }
 
+  // ---- CWDI-387: a pipeline the worker read and can't start fails at once.
+
+  @Test
+  void aPipelineTheWorkerCantStartFailsAtOnceAndTheWorkerIsntRested() throws Exception {
+    StubCarte cant = worker("a", 0);
+    StubCarte other = worker("b", 1);
+    cant.status = 422;
+    cant.answer = "{\"error\":\"cannot_start\",\"reason\":\"start_missing_plugin\","
+        + "\"message\":\"step 'Fancy' has no plugin here\"}";
+    String id = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    dispatcher.dispatchOnce();
+
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("error").asText()).contains("has no plugin here");
+    JsonNode a = attempts(id);
+    assertThat(a).hasSize(1);
+    assertThat(a.get(0).get("outcome").asText()).isEqualTo("REJECTED");
+    assertThat(other.bodies).as("no other worker is tried").isEmpty();
+    assertThat(failStreak("a")).as("not the worker's fault").isZero();
+  }
+
+  @Test
+  void aReasonTrayDoesntKnowStillFailsPlainly() throws Exception {
+    StubCarte cant = worker("a", 0);
+    cant.status = 422;
+    cant.answer = "{\"error\":\"cannot_start\",\"reason\":\"start_some_day\",\"message\":\"no\"}";
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    assertThat(job(id).get("state").asText()).isEqualTo("FAILED");
+    assertThat(job(id).get("error").asText()).isEqualTo("the worker can't start the run: no");
+  }
+
+  @Test
+  void aWorkerFaultWhileStartingStillGoesBackInTheQueue() throws Exception {
+    StubCarte broke = worker("a", 0);
+    broke.status = 500;
+    broke.answer = "{\"error\":\"start_failed\",\"message\":\"no temp folder\"}";
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    assertThat(job(id).get("state").asText()).isEqualTo("QUEUED");
+    assertThat(job(id).get("waitingCode").asText()).isEqualTo("workers_refused");
+    assertThat(failStreak("a")).isEqualTo(1);
+  }
+
   // ---- CWDI-181: a worker that refuses a job because it is shutting down. Its own drain never reached Tray here.
 
   private static void shuttingDown(StubCarte c) {
