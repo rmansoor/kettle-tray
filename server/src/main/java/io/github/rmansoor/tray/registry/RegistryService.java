@@ -5,7 +5,9 @@ import io.github.rmansoor.tray.api.Dtos.Heartbeat;
 import io.github.rmansoor.tray.api.Dtos.HeartbeatAck;
 import io.github.rmansoor.tray.api.Dtos.Lease;
 import io.github.rmansoor.tray.api.Dtos.Registration;
+import io.github.rmansoor.tray.api.Dtos.ServerRuns;
 import io.github.rmansoor.tray.api.Dtos.Slots;
+import io.github.rmansoor.tray.api.Dtos.StillGoing;
 import io.github.rmansoor.tray.api.Dtos.Worker;
 import io.github.rmansoor.tray.api.Dtos.WorkerDetail;
 import io.github.rmansoor.tray.api.Dtos.WorkerEvent;
@@ -591,6 +593,31 @@ public class RegistryService {
     WorkerRow w = repo.findForUpdate(workerId).orElseThrow(() -> ApiException.unknownWorker(workerId));
     serverRuns.end(w, "an administrator ended it", actor);
     return toWorker(w);
+  }
+
+  /**
+   * The worker as {@link #endServerRuns} answered, with its server runs still going (CWDI-384). Called once that has
+   * committed: a dispatch at the same moment is then either in this list or refused for the ended approval.
+   */
+  public Worker withServerRunsStillGoing(Worker w) {
+    if (w.serverRuns() == null) {
+      return w;
+    }
+    List<JobRepository.JobRow> rows = jobs.serverRunsGoingOn(w.workerId(), ServerRuns.STILL_GOING_MAX + 1);
+    boolean more = rows.size() > ServerRuns.STILL_GOING_MAX;
+    List<StillGoing> going = rows.stream().limit(ServerRuns.STILL_GOING_MAX).map(r -> new StillGoing(r.jobId(),
+        r.server() == null ? null : r.server().runId(), r.name(),
+        r.owner() != null ? r.owner() : r.server() == null ? null : r.server().requestedBy(),
+        r.state().name().toLowerCase(java.util.Locale.ROOT),
+        r.state() == io.github.rmansoor.tray.jobs.JobState.RUNNING && r.startedAt() != null ? r.startedAt() : r.dispatchedAt()))
+        .toList();
+    if (!going.isEmpty()) {
+      audit.info("server-runs approval ended worker={}: {}{} server runs still going", w.workerId(), going.size(), more ? "+" : "");
+    }
+    return new Worker(w.workerId(), w.name(), w.advertisedUrl(), w.state(), w.legacy(), w.pdiVersion(), w.javaVersion(),
+        w.os(), w.cpuCores(), w.maxHeapBytes(), w.slots(), w.labels(), w.capabilities(), w.plugins(), w.startedAt(),
+        w.registeredAt(), w.lastHeartbeatAt(), w.leaseExpiresAt(), w.heartbeatSeconds(), w.snapshot(), w.dispatchProblem(),
+        w.shuttingDown(), w.resting(), w.serverRuns().withStillGoing(going, more));
   }
 
   /** The worker drained itself and hasn't registered again; an ONLINE worker never has, so it costs no lookup. */

@@ -420,6 +420,16 @@ public class JobRepository {
         .list();
   }
 
+  /** The worker's runs of the Pentaho Server dispatched or running, oldest first, at most {@code limit} (CWDI-384). */
+  public List<JobRow> serverRunsGoingOn(String workerId, int limit) {
+    return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE source_type = 'server' AND state IN ('DISPATCHED', 'RUNNING')"
+            + " AND worker_id = ? ORDER BY queue_seq LIMIT ?")
+        .param(workerId)
+        .param(limit)
+        .query(JobRepository::map)
+        .list();
+  }
+
   public List<JobRow> findRunningForUpdate(String workerId) {
     return jdbc.sql("SELECT " + COLUMNS + " FROM tray_job WHERE state = 'RUNNING' AND worker_id = ? ORDER BY queue_seq FOR UPDATE")
         .param(workerId)

@@ -128,7 +128,8 @@ class RegistryController {
   /** Admin: end the approval of server runs on a worker. */
   @DeleteMapping("/workers/{id}/server-runs")
   Worker endServerRuns(@PathVariable String id) {
-    return registry.endServerRuns(id, "admin");
+    // The list is read after the approval's end has committed (CWDI-384).
+    return registry.withServerRunsStillGoing(registry.endServerRuns(id, "admin"));
   }
 
   @GetMapping("/workers")

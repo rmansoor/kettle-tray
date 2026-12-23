@@ -30,6 +30,7 @@ const map = {
   'environment.json': ref('Environment'),
   'workers.json': responseSchema('/workers', 'get'),
   'worker-detail.json': ref('WorkerDetail'),
+  'worker-server-runs-ended.json': responseSchema('/workers/{id}/server-runs', 'delete'),
   'worker-details.json': { type: 'object', additionalProperties: ref('WorkerDetail') },
   'runs.json': responseSchema('/runs', 'get'),
   'metrics.json': responseSchema('/workers/{id}/metrics', 'get'),

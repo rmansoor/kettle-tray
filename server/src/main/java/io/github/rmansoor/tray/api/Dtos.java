@@ -75,7 +75,29 @@ public final class Dtos {
       String reason,
       String fingerprint,
       String approvedBy,
-      Instant approvedAt) {}
+      Instant approvedAt,
+      /** Only in the answer to ending the approval (CWDI-384): its server runs still going, at most {@link #STILL_GOING_MAX}. */
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<StillGoing> stillGoing,
+      /** More were going than are listed. */
+      Boolean more) {
+
+    public static final int STILL_GOING_MAX = 200;
+
+    public ServerRuns(String state, String reason, String fingerprint, String approvedBy, Instant approvedAt) {
+      this(state, reason, fingerprint, approvedBy, approvedAt, null, null);
+    }
+
+    public ServerRuns withStillGoing(List<StillGoing> going, boolean more) {
+      return new ServerRuns(state, reason, fingerprint, approvedBy, approvedAt, going, more ? Boolean.TRUE : null);
+    }
+  }
+
+  /**
+   * A run of the Pentaho Server still going on a worker when its approval ended (CWDI-384): ending the approval stops no
+   * run, so an administrator can stop these with {@code POST /jobs/{jobId}/cancel}. {@code ownerName}: the person who
+   * started it. {@code state}: {@code dispatched} or {@code running}; {@code since}: when it got there.
+   */
+  public record StillGoing(String jobId, String runId, String name, String ownerName, String state, Instant since) {}
 
   /**
    * A plugin a job needs (CWDI-365), as its submitter read it from the pipeline and the pipelines it calls: the plugin's
