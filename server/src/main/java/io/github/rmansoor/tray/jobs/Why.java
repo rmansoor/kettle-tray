@@ -18,6 +18,8 @@ public record Why(String text, String code, boolean lost) {
   public static final String SERVER_UNREACHABLE = "server_unreachable";
   public static final String TIMED_OUT = "timed_out";
   public static final String CANCELLED = "cancelled";
+  /** No worker had the plugins the job needs within its time limit (CWDI-365). */
+  public static final String MISSING_PLUGINS = "missing_plugins";
 
   /** Nothing went wrong. */
   public static final Why NONE = new Why(null, null, false);

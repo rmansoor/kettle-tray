@@ -77,6 +77,18 @@ public final class Dtos {
       String approvedBy,
       Instant approvedAt) {}
 
+  /**
+   * A plugin a job needs (CWDI-365), as its submitter read it from the pipeline and the pipelines it calls: the plugin's
+   * id and the Kettle ids of the steps and job entries it uses from it. Steps native to Kettle are left out. Tray sends
+   * the job only to a worker whose reported plugins (CWDI-364) provide each of them; a plugin with no step and no job
+   * entry listed is matched by its id.
+   */
+  @JsonInclude(JsonInclude.Include.NON_EMPTY)
+  public record JobPlugin(
+      @NotBlank @Size(max = 128) @Pattern(regexp = "[A-Za-z0-9][A-Za-z0-9._-]*") String id,
+      @Size(max = 128) List<@NotBlank @Size(max = 128) String> steps,
+      @Size(max = 128) List<@NotBlank @Size(max = 128) String> jobEntries) {}
+
   /** An administrator approves server runs for the keys whose fingerprint they compared with the worker's log. */
   public record ServerRunsApproval(@NotBlank @Size(max = 64) String fingerprint) {}
 
@@ -394,7 +406,17 @@ public final class Dtos {
       Boolean needsAllSteps,
       @Size(max = 255) String requestedBy,
       @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin,
-      Boolean preview) {
+      Boolean preview,
+      @Size(max = 64) List<@NotNull @Valid JobPlugin> plugins) {
+
+    /** Without plugins (CWDI-365). */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts, Map<String, String> preferredLabels, String owner, String project, String runId,
+        Boolean needsAllSteps, String requestedBy, String origin, Boolean preview) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
+          preferredLabels, owner, project, runId, needsAllSteps, requestedBy, origin, preview, null);
+    }
 
     /** Without preview (CWDI-329). */
     public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
@@ -464,7 +486,9 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) String requestedBy,
       @JsonInclude(JsonInclude.Include.NON_NULL) String origin,
       @JsonInclude(JsonInclude.Include.NON_NULL) Assignment assignment,
-      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean preview) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean preview,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<JobPlugin> plugins,
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> missingPlugins) {}
 
   /** Who has a server run now; only for its submitter. {@code attempt} is the job's dispatch number. */
   public record Assignment(String workerId, int attempt, RunKey encryptionKey, RunKey signingKey) {}

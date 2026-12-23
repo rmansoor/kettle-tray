@@ -1,5 +1,6 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.api.Dtos;
 import io.github.rmansoor.tray.api.Dtos.Assignment;
 import io.github.rmansoor.tray.api.Dtos.Expected;
 import io.github.rmansoor.tray.api.Dtos.ExpectedWait;
@@ -121,7 +122,8 @@ public class JobService {
         json.writeValueAsString(labels), s.priority() == null ? DEFAULT_PRIORITY : s.priority(), timeout,
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
         null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred),
-        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null, 0, server, preview);
+        onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null, 0, server, preview,
+        s.plugins() == null || s.plugins().isEmpty() ? null : json.writeValueAsString(s.plugins()), null);
     JobRow first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
     if (first == null) {
       try {
@@ -385,7 +387,9 @@ public class JobService {
   /** @param assignment only for the submitter of a server run, from {@link #getByRunId} */
   Job toJob(JobRow j, Map<String, Expected> expected, Map<String, WaitForecast.Wait> waits, Assignment assignment) {
     ServerPart sp = j.server();
-    WaitForecast.Wait w = j.state() == JobState.QUEUED ? waits.get(j.jobId()) : null;
+    // No forecast while no worker has the plugins it needs (CWDI-365): the forecast knows labels only.
+    WaitForecast.Wait w = j.state() == JobState.QUEUED && !WaitReason.MISSING_PLUGINS.wire().equals(j.waitingCode())
+        ? waits.get(j.jobId()) : null;
     return new Job(
         j.jobId(), j.state(), j.kind(), j.name(),
         new JobSource(j.sourceType(), j.sourcePath(), j.sourceRepository(), j.sourceId(), sp == null ? null : sp.kettle()),
@@ -397,10 +401,19 @@ public class JobService {
         readMap(j.preferredLabelsJson()), j.ownerOrSubmitter(), j.project(),
         j.state() == JobState.QUEUED ? j.waitingCode() : null, sp == null ? null : sp.runId(),
         sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin(),
-        assignment, j.preview() ? Boolean.TRUE : null);
+        assignment, j.preview() ? Boolean.TRUE : null, plugins(j.pluginsJson()),
+        j.state() == JobState.QUEUED || j.state() == JobState.FAILED ? strings(j.missingPluginsJson()) : null);
   }
 
-  Map<String, String> readMap(String text) {
+  private List<Dtos.JobPlugin> plugins(String text) {
+    return text == null || text.isBlank() ? null : List.of(json.readValue(text, Dtos.JobPlugin[].class));
+  }
+
+  private List<String> strings(String text) {
+    return text == null || text.isBlank() ? null : List.of(json.readValue(text, String[].class));
+  }
+
+    Map<String, String> readMap(String text) {
     return text == null || text.isBlank() ? Map.of() : new TreeMap<>(json.readValue(text, MAP));
   }
 

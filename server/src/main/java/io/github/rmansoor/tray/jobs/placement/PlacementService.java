@@ -1,5 +1,9 @@
 package io.github.rmansoor.tray.jobs.placement;
 
+import io.github.rmansoor.tray.api.Dtos.JobPlugin;
+import io.github.rmansoor.tray.api.Dtos.WorkerPlugin;
+import io.github.rmansoor.tray.jobs.PluginCoverage;
+
 import io.github.rmansoor.tray.api.Dtos.Metrics;
 import io.github.rmansoor.tray.api.Dtos.WorkerSnapshot;
 import io.github.rmansoor.tray.jobs.JobRepository;
@@ -140,6 +144,20 @@ public class PlacementService {
 
   /** Why this worker can't get this job, beyond labels, state and slots; null when it can. */
   public String problem(JobRow job, WorkerRow w) {
+    String why = otherProblem(job, w);
+    return why != null ? why : PluginCoverage.reason(missingPlugins(job, w));
+  }
+
+  /** The plugins the job needs that this worker lacks (CWDI-365); empty when none or the worker reported none. */
+  public List<String> missingPlugins(JobRow job, WorkerRow w) {
+    if (job.pluginsJson() == null || w.pluginsJson() == null) {
+      return List.of();
+    }
+    return PluginCoverage.missing(List.of(json.readValue(job.pluginsJson(), JobPlugin[].class)),
+        List.of(json.readValue(w.pluginsJson(), WorkerPlugin[].class)));
+  }
+
+  private String otherProblem(JobRow job, WorkerRow w) {
     if (job.server() != null) {
       return serverRuns.problem(w, job.server().kettle());
     }

@@ -2248,6 +2248,33 @@ components:
             for them (`tray.dispatch.preview-slots`, 1 by default); other runs leave those slots free. A preview runs
             at most `tray.dispatch.preview-max-seconds` (120 by default): without `timeoutSeconds` it gets that, and
             asking for more is a `400`.
+        plugins:
+          type: array
+          maxItems: 64
+          items: { $ref: '#/components/schemas/JobPlugin' }
+          description: |
+            The plugins the job needs (CWDI-365), as the submitter read them from the pipeline and the pipelines it
+            calls; steps native to Kettle are left out. Tray sends the job only to a worker whose reported plugins
+            provide every step and job entry listed (a plugin listed without any is matched by its id). Workers that
+            report no plugins (older than CWDI-364) aren't checked. While no worker has them the job waits with
+            `missing_plugins`; with `timeoutSeconds`, it fails once that time has passed since it was submitted.
+
+    JobPlugin:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: { type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]*$', description: The plugin's id. }
+        steps:
+          type: array
+          maxItems: 128
+          items: { type: string, minLength: 1, maxLength: 128 }
+          description: Kettle ids of the steps the job uses from it.
+        jobEntries:
+          type: array
+          maxItems: 128
+          items: { type: string, minLength: 1, maxLength: 128 }
+          description: Kettle ids of the job entries the job uses from it.
 
     JobLog:
       type: object
@@ -2384,10 +2411,20 @@ components:
         origin: { $ref: '#/components/schemas/RunOrigin' }
         assignment: { $ref: '#/components/schemas/Assignment' }
         preview: { type: boolean, description: 'A preview (CWDI-329); absent for every other job.' }
+        plugins:
+          type: array
+          items: { $ref: '#/components/schemas/JobPlugin' }
+          description: The plugins the job declared it needs (CWDI-365); absent when it declared none.
+        missingPlugins:
+          type: array
+          items: { type: string }
+          description: |
+            While it waits with `missing_plugins`, or when it failed for want of them: the ids of the plugins to install,
+            those of the worker that lacks the fewest (CWDI-365). Safe to show to whoever may see the job.
 
     WaitingCode:
       type: string
-      enum: [no_worker, all_busy, no_matching_worker, held_fair_share, workers_refused, setting_missing, server_unreachable]
+      enum: [no_worker, all_busy, no_matching_worker, missing_plugins, held_fair_share, workers_refused, setting_missing, server_unreachable]
       description: |
         Why a queued job waits (CWDI-328); present only while it is queued. A job never fails for want of a worker:
         it waits until its caller's waiting limit. Callers put the code into their own words for anyone who may see
@@ -2396,6 +2433,9 @@ components:
         - `all_busy`: every worker that could run it is busy, or resting after failed runs.
         - `no_matching_worker`: workers are connected, but none has the job's required labels (for a run of the
           Pentaho Server: its Kettle line).
+        - `missing_plugins`: the workers that could run it lack plugins it needs (CWDI-365); `missingPlugins` names
+          them. Unlike the other codes, a job with `timeoutSeconds` fails (`error` says why) once that time has passed
+          since it was submitted.
         - `held_fair_share`: its owner or project already has as many jobs running as allowed (CWDI-334).
         - `workers_refused`: the workers that could run it didn't start it; after `tray.dispatch.refused-retry`
           (2 minutes) they are asked again.

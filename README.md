@@ -154,6 +154,20 @@ A job may also name `preferredLabels`, for instance the zone its data is in. The
 workers that may run the job, those with more of them win before load and memory room, and the reason names the
 matches. The forecast uses `requiredLabels` only.
 
+A job may also declare the `plugins` it needs (CWDI-365): `[{"id":"cdc-plugin","steps":["CdcInput"]}]`, with the
+Kettle ids of the steps and job entries it uses from each, as its submitter read them from the pipeline and the
+pipelines it calls (Kettle's own steps left out). Tray sends it only to workers whose reported plugins (CWDI-364)
+provide every one of them, matched by step and job-entry id, so a plugin packaged under another id still counts; a
+plugin declared without steps or job entries is matched by its id. While no worker that could run it has them, it
+waits with `missing_plugins`, and `missingPlugins` names the plugins to install (those of the worker that lacks the
+fewest); that list is safe to show to whoever may see the job. Unlike the other waits, a job with `timeoutSeconds`
+fails once that time has passed since it was submitted, still without such a worker; its `error` names the plugins.
+
+**Upgrading to CWDI-365:** workers whose Tray plugin is older than CWDI-364 report no plugins, and Tray doesn't check
+them: it can't know what they have. If one gets a job and lacks a plugin, the run fails as it starts, as before
+(CWDI-387). Upgrade the Tray plugin on every worker to have Tray place by plugins everywhere. A worker that reports an
+empty list has no plugins and gets no job that declares any. Submitters that send no `plugins` are placed as before.
+
 Every `tray.dispatch.interval` (2 s), and at once after a heartbeat that frees a slot (CWDI-341), Tray sends queued
 jobs to their workers with `POST /kettle/trayRun`, which the
 Tray Carte plugin adds (CWDI-189). Parameter and variable values go in the request body, never in a URL. Tray
@@ -162,7 +176,8 @@ connects only to the address it checked (CWDI-183) and signs the call with the w
 `FAILED`. A worker that refuses the job or can't be reached is skipped for that job and the job goes back in the
 queue. After `tray.dispatch.refused-retry` (2 min) a worker that refused is asked again, since the cause may be gone
 (a setting made, a file deployed). A job never fails for want of a worker (CWDI-328): it waits, and `waitingCode`
-says why (`no_worker`, `all_busy`, `no_matching_worker`, `held_fair_share`, `workers_refused`, `setting_missing`).
+says why (`no_worker`, `all_busy`, `no_matching_worker`, `missing_plugins`, `held_fair_share`, `workers_refused`,
+`setting_missing`).
 The caller decides how long it may wait and cancels it then. `placement` has the details, such as worker ids and the
 setting to change, which are for administrators. A worker that answers that it is
 shutting down isn't skipped for good: Tray marks it as drained, and it can get the job once it registers again. A job Carte rejects as invalid (400) fails at once.
