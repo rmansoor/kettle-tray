@@ -1,0 +1,482 @@
+# Tray administrator guide
+
+For administrators who run Tray and its Carte workers.
+
+**Tray** is the service that keeps the list of workers for Helix and sends each pipeline run (a transformation or a job) to one of them. **Workers** are Carte servers with the Tray plugin installed. They register with Tray by themselves, send a heartbeat every 15 seconds, and run what Tray sends them.
+
+A Helix server comes with Tray and one worker on the same machine (see "Install guide: the Tray and worker that come with the server", `docs/bundled-tray.md` in pentaho-platform). This guide is for everything beyond that: Tray on a machine of its own, more workers, and every setting.
+
+For the console's Tray page (workers, queue, runs, logs, approvals), see "The Tray page" (`docs/tray-page-guide.md` in pentaho-platform).
+
+**Contents**
+
+- [How the parts fit](#how-the-parts-fit)
+- [Run Tray](#run-tray)
+- [Connect a Helix server](#connect-a-helix-server)
+- [Add Carte workers](#add-carte-workers)
+- [Registration, secrets and approval](#registration-secrets-and-approval)
+- [Workers for runs of the Helix server](#workers-for-runs-of-the-helix-server)
+- [Labels and plugins](#labels-and-plugins)
+- [How Tray places runs](#how-tray-places-runs)
+- [Fair sharing](#fair-sharing)
+- [Allowed folders](#allowed-folders)
+- [Reading rows](#reading-rows)
+- [Run history, logs and kept logs](#run-history-logs-and-kept-logs)
+- [Metrics and health](#metrics-and-health)
+- [https and http](#https-and-http)
+- [Older Carte workers](#older-carte-workers)
+- [Settings reference](#settings-reference)
+- [Troubleshooting and FAQ](#troubleshooting-and-faq)
+- [Screenshots to add](#screenshots-to-add)
+
+## How the parts fit
+
+| Part | Talks to | With |
+|---|---|---|
+| Carte worker | Tray: registers, heartbeats, reports runs | The **registration token** (one per environment) and the worker's own **secret** |
+| Tray | Each worker: starts, stops and reads runs | Calls signed with that worker's secret |
+| Helix server | Tray: sends runs, shows the Tray page | A **submit token** for runs, the **admin token** for the Tray page |
+| Worker | Helix server: fetches each run's pipeline | Keys an administrator approved |
+| Browser | Helix server only | The user's session. The Tray page needs Administer Security |
+
+Users never talk to Tray directly. Everything a user sees about Tray comes through the Helix server.
+
+## Run Tray
+
+Tray is a Java 21 application (`tray-server.jar`). It listens on port **8070** by default.
+
+```sh
+java -jar tray-server.jar
+```
+
+Set its settings in any of these ways (later ones win):
+
+- an `application.properties` file next to the jar, or in a `config/` folder beside it;
+- environment variables: upper case, dots and dashes become underscores (`tray.admin-token` → `TRAY_ADMIN_TOKEN`);
+- command-line options: `--tray.admin-token=...`.
+
+### Tokens: required
+
+Tray won't start without two tokens. Make each with a secure random generator, for example `openssl rand -base64 32`, and keep them in a secrets store, not in a file others can read.
+
+| Setting | What it is for |
+|---|---|
+| `tray.registration-token` | Every worker in this environment presents it to register. At least 16 characters |
+| `tray.admin-token` | The Helix server presents it for the Tray page. Full control over Tray. At least 16 characters, different from the registration token |
+| `tray.submit-token` | Optional. Can submit runs, and read and cancel its own, nothing else. Empty: only the admin token can submit |
+| `tray.submitters.<name>` | Optional named submit tokens. Give each caller its own, such as `tray.submitters.studio-pipelines` for a Helix server. Tray records the name as the submitter of its runs. Names: 1–32 lower-case letters, digits and dashes, not `admin` or `submitter` |
+
+All tokens must differ from each other. Tray refuses to start otherwise, and says which.
+
+### Database
+
+Tray keeps workers, the queue, run history, metrics and kept logs in a database.
+
+- Default: a local H2 file, `./data/tray` (relative to where Tray starts). Fine for one machine and tests.
+- Production: PostgreSQL. Set `spring.datasource.url=jdbc:postgresql://db.internal:5432/tray`, `spring.datasource.username` and `spring.datasource.password` (as an environment variable, `SPRING_DATASOURCE_PASSWORD`).
+
+Tray creates and upgrades its tables by itself at start-up. Back the database up. It holds the queue, so it survives a restart of Tray.
+
+### Approval: turn it on in production
+
+```properties
+tray.approval-required=true
+tray.workers.allowed-cidrs=10.20.0.0/16
+```
+
+- With approval on, a new worker waits in **Pending** until an administrator approves it on the Tray page. Approval survives restarts and re-registration.
+- `tray.workers.allowed-cidrs` lists the address ranges your workers use. Tray only accepts and connects to workers in those ranges, and checks again on every connection. Empty (the default): any address except loopback, link-local, wildcard and multicast.
+
+## Connect a Helix server
+
+On Tray, give the server a named submit token and the server's address:
+
+```properties
+tray.submitters.studio-pipelines=<a new random token>
+tray.server-runs.servers.studio-pipelines=https://helix.internal:8443/pentaho
+```
+
+The address must be https, or an address of Tray's own machine. Workers fetch runs only from this address, never from an address in a run.
+
+On the Helix server:
+
+1. **The Tray page:** in `pentaho-solutions/system/helix-tray/tray.properties` set `tray.enabled=true`, `tray.url=https://tray.internal:8443` and `tray.adminToken` (Tray's `tray.admin-token`, stored encrypted). No restart is needed.
+2. **Runs:** in `pentaho-solutions/system/studio-pipelines/settings.xml` set `tray-url`, `tray-submit-token` (the named token above) and `server-runs-enabled` to `true`. Restart the server.
+3. If the server also had the bundled Tray, set `mode=external` in its `tray/bundled.properties`.
+
+Keep `tray.runs.log-timeout` (4 s) below the server's `tray.timeoutMs` (5000 ms), so the server shows Tray's reason instead of giving up first.
+
+## Add Carte workers
+
+### 1. Install the plugin
+
+1. Use a Carte from the same Helix release as your server, so steps and plugins match. The plugin needs the Carte engine it was built with; a newer plugin on an older engine can't show logs or steps.
+2. Unzip `pentaho-tray-plugin-<version>.zip` into the Carte's `plugins` folder (`data-integration/plugins/pentaho-tray-plugin`).
+3. Install the other plugins your pipelines need, and the database drivers (in `lib`).
+
+### 2. Configure it
+
+Each setting can be an environment variable or an element of a `<tray>` block in Carte's `carte-config.xml`. The environment variable wins. Registration is off until a Tray URL is set.
+
+```xml
+<slave_config>
+  <slaveserver>
+    <name>worker-01</name>
+    <hostname>0.0.0.0</hostname>
+    <port>8081</port>
+  </slaveserver>
+  <tray>
+    <url>https://tray.internal:8443</url>
+    <token>Encrypted ...</token>
+    <advertised_url>https://worker-01.internal:8081</advertised_url>
+    <slots>4</slots>
+    <labels>region=eu-west,tier=heavy</labels>
+  </tray>
+</slave_config>
+```
+
+`Encrypted ...` above is a placeholder. Encrypt the real token with the `encr` tool that comes with Carte (`encr.sh -kettle <token>`) and paste the result, or set `TRAY_TOKEN` in the environment.
+
+| Element | Environment variable | Default | What it does |
+|---|---|---|---|
+| `enabled` | `TRAY_ENABLED` | on when `url` is set | `Y` or `N` |
+| `url` | `TRAY_URL` | none | Tray's address. Required |
+| `token` | `TRAY_TOKEN` | none | The registration token. Plain or `Encrypted ...`. Required |
+| `advertised_url` | `TRAY_ADVERTISED_URL` | built from the Carte's host name and port (`https` when Carte uses SSL). A wildcard host (`0.0.0.0`) is replaced by the machine's name | The address Tray uses to reach this worker. Set it when Tray reaches the worker under another name, for instance behind NAT or in a container |
+| `worker_id` | `TRAY_WORKER_ID` | made once and kept in `$KETTLE_HOME/.kettle/tray-worker-id` | The worker's id: 1–128 letters, digits, `.`, `_` or `-`. In Kubernetes, set it to the pod name |
+| `worker_secret` | `TRAY_WORKER_SECRET` | issued by Tray at the first registration, kept in `$KETTLE_HOME/.kettle/tray-worker-secret` | The worker's own secret, 16–256 characters. Set it only if you manage secrets yourself |
+| `slots` | `TRAY_SLOTS` | the number of processor cores | How many runs at once |
+| `labels` | `TRAY_LABELS` | none | `key=value` pairs, separated by commas |
+| `heartbeat_seconds` | `TRAY_HEARTBEAT_SECONDS` | `15` | The first heartbeat interval. Tray may change it |
+| `fail_on_error` | `TRAY_FAIL_ON_ERROR` | `N` | `Y`: Carte exits when the first registration fails. `N`: Carte keeps running and keeps trying |
+| `log_allow_http` | `TRAY_LOG_ALLOW_HTTP` | `N` | `Y` lets this worker send run logs and steps over plain http. Tray must allow it too |
+| `shutdown_wait_seconds` | `TRAY_SHUTDOWN_WAIT_SECONDS` | `0` (stop at once) | When Carte is told to stop (SIGTERM), it takes no new runs and lets running ones finish for up to this long |
+| `server_runs_only` | `TRAY_SERVER_RUNS_ONLY` | `N` | `Y`: this worker takes only runs of a Helix server, and refuses runs of files or repositories. See [below](#workers-for-runs-of-the-helix-server) |
+| `pentaho_servers` | `TRAY_PENTAHO_SERVERS` | none | The Helix servers this worker fetches runs from, comma-separated, each https or on this machine. Required with `server_runs_only` |
+
+Values `Y`, `YES`, `TRUE`, `N`, `NO` and `FALSE` are all accepted. If a setting is wrong, Carte logs "Invalid Tray configuration: …" listing every problem, and runs without registering.
+
+### 3. Start Carte
+
+Start Carte as usual. Its log says:
+
+- "Registering with Tray at {url} as {id} ({address})"
+- "Tray issued this worker its secret; saved in …" (first time only)
+- "Registered with Tray: state ONLINE, heartbeat every 15 s" (or `PENDING` with approval on)
+
+The worker shows on the Tray page within seconds.
+
+### Several workers on one machine
+
+Give each its own port and its own `KETTLE_HOME`. The worker id and secret are kept in files there, so two workers sharing one `KETTLE_HOME` would get in each other's way.
+
+### Stopping a worker
+
+For planned maintenance, **Drain** the worker on the Tray page, wait until it runs nothing, then stop it. With `shutdown_wait_seconds` set, a plain SIGTERM does the same by itself: the worker drains itself, waits for its runs, reports them to Tray, deregisters and stops. Without it, runs that were going end as Lost. If Java is started with `-Xrs`, Carte can't catch SIGTERM and logs that it stops at once.
+
+## Registration, secrets and approval
+
+- **Registration token:** one per environment. Every worker has it, so it only lets a worker ask to join.
+- **Worker secret:** at the first registration, Tray issues each worker its own secret. The worker keeps it in `$KETTLE_HOME/.kettle/tray-worker-secret` (readable only by its account). Heartbeats, deregistering and every call Tray makes to the worker are checked with it, so one worker can't act as another. Tray's database keeps only a value to check it with.
+- **Lost secret:** a worker whose secret file was lost (a rebuilt machine, a new volume) is refused: "Worker {id} is registered with a different secret …". Reset it, then restart the worker:
+
+  ```sh
+  curl -X POST https://tray.internal:8443/api/v1/workers/<worker-id>/reset-secret \
+    -H "Authorization: Bearer $TRAY_ADMIN_TOKEN"
+  ```
+
+  Resetting also ends the worker's approval for runs of a Helix server.
+- **Approval:** with `tray.approval-required=true`, new workers wait in **Pending**. Approve or reject them on the Tray page. A rejected worker that keeps running registers again and waits again.
+- **Clocks:** signed calls allow 60 seconds of difference. Keep the clocks of Tray and every worker in sync (NTP).
+
+## Workers for runs of the Helix server
+
+Schedules, "Run" on a file and Studio Pipelines send **runs of the Helix server**. The worker fetches the pipeline from the server, not from its own disk. Such runs only go to a worker when all of this holds:
+
+1. **It takes server runs only:** `server_runs_only=Y` and `pentaho_servers` names the server.
+2. **Its connections are secure:** its `advertised_url` and Tray's `url` are https (or on the same machine).
+3. **It has keys:** with `server_runs_only=Y` the worker makes a pair of keys once, kept in `$KETTLE_HOME/.kettle/tray-run-keys-<worker-id>`, and logs: "Fingerprint of its keys, to compare in Tray before approving it: …".
+4. **An administrator approved it:** on the Tray page, under **Runs of the Pentaho Server**, compare the fingerprint, paste it and press **Approve server runs**.
+
+The approval ends when the worker comes back with other keys, another address or other labels, stops taking server runs only, or its secret is reset. Approve it again then.
+
+Tray behind a proxy that ends https: list the proxy in `tray.server-runs.trusted-proxies` and let it set `X-Forwarded-Proto`. Leave `server.forward-headers-strategy` off.
+
+While a server run is going, the worker hides that run's passwords as `***` in its logs. Some output can't be checked, such as a database driver's own trace files. Keep driver trace and debug logging off on these workers.
+
+If a worker can't reach the server, Tray tries again after 30 seconds, then longer, and fails the run after `tray.server-runs.give-up-after` (15 minutes).
+
+## Labels and plugins
+
+**Labels** describe a worker: `region=eu-west`, `tier=heavy`, `zone=dmz`. A run can require labels (only workers with all of them may take it) or prefer them (those with more of them win). Runs of a Helix server go only to workers with the same engine line (such as 11.1) as the server.
+
+Changing a worker's labels ends its approval for server runs.
+
+**Plugins:** each worker reports the plugins it has at registration: those installed by the Plugin Manager and those in its plugin folders, with their step and job entry ids. Built-in steps aren't listed. A run that needs a plugin only goes to a worker that has it; until one has it, the run waits with `missing_plugins`, and the Tray page names the plugin. Plugins are read only when Carte starts: restart the worker after installing one.
+
+A worker whose plugin is too old to report plugins shows "Not reported", and Tray doesn't check it.
+
+## How Tray places runs
+
+Every 2 seconds (`tray.dispatch.interval`), and at once when a slot comes free, Tray sends queued runs to workers.
+
+1. **Order:** higher priority (0–9, default 5) first. Within one priority, owners take turns (see [Fair sharing](#fair-sharing)), then first come, first served. Previews from the designer go first.
+2. **Eligible workers:** **Online**, all required labels, the plugins the run needs, a free slot, and allowed by the settings (https for runs with parameter values, approval for server runs).
+3. **Best worker:** a score from free slots (weight 1), load per core (0.5) and free heap (0.25). Preferred labels win before the score. A worker with room for the run's expected memory (learned from earlier runs) is preferred. On a tie, the one that waited longest since its last run.
+
+A run never fails because no worker is free: it waits, and the Tray page says why:
+
+| Waiting code | What it means | What to do |
+|---|---|---|
+| `no_worker` | No worker is online | Start or approve a worker |
+| `all_busy` | Every worker that can run it is busy, or resting | Wait, or add slots or workers |
+| `no_matching_worker` | Workers are online, but none has the labels or engine line it needs | Add a worker with those labels |
+| `missing_plugins` | No worker has the plugins it needs | Install them on a worker and restart it |
+| `held_fair_share` | Its owner or project already has as many runs going as allowed | Wait, or raise the limit |
+| `workers_refused` | The workers that could run it refused; they are asked again after 2 minutes | See each worker's log |
+| `setting_missing` | Tray may not use those workers until a setting changes or a worker is approved for server runs | See **Placement** on the Tray page |
+| `server_unreachable` | Workers can't reach the Helix server | Check the network and the server's certificate |
+
+**Resting:** a worker that fails 3 runs in a row through its own fault (restart, gone, unreachable) rests for 5 minutes, then twice as long each time, up to 1 hour. While it rests, it gets runs only when no other worker can take them. A run that finishes there ends the rest. Errors in the pipeline itself don't count.
+
+**Lost runs:** a worker that is offline or deregisters loses its runs, and so does one that restarts. A run Tray sent but the worker didn't report within 2 minutes (`tray.dispatch.ack-timeout`) is lost too. A lost run is queued again only if it allows more attempts (1 by default, since ETL isn't always safe to repeat). The runs of a worker that stays offline end as Lost after 24 hours (`tray.runs.lost-after`).
+
+**Preview slots:** on workers for server runs, `tray.dispatch.preview-slots` (1) slots are kept free for previews from the designer, so a preview doesn't wait behind long loads. A preview may run at most `tray.dispatch.preview-max-seconds` (120 seconds).
+
+## Fair sharing
+
+Fair sharing stops one person or project from filling all workers.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `tray.fairness.fair-order` | `true` | Within one priority, the next run is the one whose owner has the fewest runs going or ahead. `false`: first come, first served |
+| `tray.fairness.max-running-per-owner` | `0` (no limit) | The most runs one owner may have sent or running at once |
+| `tray.fairness.max-running-per-project` | `0` (no limit) | The same for one project. Runs without a project have no project limit |
+| `tray.fairness.projects.<name>` | none | A limit for one project, instead of the general one. `0`: no limit |
+| `tray.fairness.submit-on-behalf` | `admin` | Who may name a run's owner and project: `admin`, `submitter`, or a named submit token, comma-separated. From anyone else these are ignored, and the run counts as the caller's |
+
+A run's owner is the person the submitter names in the run, or else the submitter itself. A run held back waits with `held_fair_share`, and its owner sees "other runs for the same person or project go first". Previews aren't held back.
+
+Runs from a Helix server are sent under the server's own submitter name and name no owner, so Tray counts all of one server's runs as one owner. A per-owner limit therefore limits that whole server.
+
+## Allowed folders
+
+Allowed folders limit which files and repository folders each caller may run, for runs and for [reading rows](#reading-rows). They are **off** until you set any `tray.sources.allowed.*`. Then every caller is limited.
+
+```properties
+tray.sources.allowed.admin=any
+tray.sources.allowed.etl-scheduler=file:/etl/finance,repository:prod:/public/finance
+tray.sources.allowed.default=file:/etl/shared,repository:/public/shared
+```
+
+- The caller is `admin` (the admin token), `submitter` (the default submit token), or the name of a named submit token.
+- `tray.sources.allowed.default` is for callers without their own entry. A caller with neither may run nothing.
+- Entries, separated by commas:
+  - `file:/etl/finance`: files in that folder and below;
+  - `repository:/public/finance`: that repository folder and below, in any repository;
+  - `repository:prod:/public/finance`: the same, only in the repository named `prod`;
+  - `any`: everything.
+- With the rules on, a file must be an absolute local path (no URLs, VFS or `zip:` paths), and no path may hold `.` or `..`. Letter case counts, also for Windows paths.
+- Tray compares paths as written; it can't see links on the worker's disk. Keep allowed folders free of links to places outside them.
+- A wrong entry stops Tray at start-up, with the entry named.
+
+A refused run gets HTTP 403 `source_not_allowed`: "Not allowed: this file isn't in a folder {caller} may run (tray.sources.allowed.{caller})." The refusal is in the audit log.
+
+Runs of a Helix server are never limited by allowed folders: they come from the server's repository, which checks its own permissions.
+
+## Reading rows
+
+Reports and dashboards can read rows from a transformation that runs on a worker (`POST /api/v1/rows`). Tray picks a worker as it does for a run, asks it, and passes the rows on. Nothing is queued or kept. Whoever may submit a run may read rows, with the same checks, including allowed folders.
+
+| Setting | Default | Limit | What it does |
+|---|---|---|---|
+| `tray.rows.max-rows` | `100000` | 1 to 10,000,000 | The most rows one read sends |
+| `tray.rows.max-bytes` | `67108864` (64 MB) | up to 2 GB | The most bytes one read sends |
+| `tray.rows.max-seconds` | `300` | 1 to 3600 | The most time one read may take |
+| `tray.rows.max-concurrent` | `4` | at least 1 | Reads at once. More get 503 `too_many_reads` |
+
+A caller can ask for less than these, not more. Rows only come from https workers unless Tray allows http (`tray.runs.log-allow-http`).
+
+## Run history, logs and kept logs
+
+- **Run history:** Tray keeps every run and ended job for 14 days (`tray.runs.retention-days`). Worker state history is kept 90 days (`tray.event-retention`).
+- **Logs:** Tray asks the worker for a run's log each time someone reads it on the Tray page. Only the admin token can read logs, and each reading is written to the audit log. Logs only come from https workers unless both Tray and the worker allow http. At most 256 KB and `tray.runs.log-timeout` (4 s) per request.
+- **Kept logs:** a worker keeps a finished run only for a while. To read logs later, give Tray a key. Tray then keeps the log, the final figures and the diagram of every ended run, compressed and encrypted.
+
+  ```sh
+  openssl rand -base64 32 > /etc/tray/run-log-key && chmod 600 /etc/tray/run-log-key
+  export TRAY_RUNS_LOGS_KEYFILE=/etc/tray/run-log-key   # then restart Tray
+  ```
+
+  - **Back the key up, apart from the database.** Without it, nobody can read the kept logs.
+  - **To change the key,** put the new one in the first line of the key file and the old one in the next line (or in `tray.runs.logs.old-keys`), for as long as logs are kept.
+  - Tray fetches a log when the run ends. If that fails, it tries again for 24 hours.
+  - Kept logs are deleted after 14 days (`tray.runs.logs.retention-days`), and the oldest go first when they take more than 2 GB (`tray.runs.logs.total-size`). A log over 5 MB of text (`tray.runs.logs.max-size`) keeps its first fifth and its end.
+  - Kept logs are only shown when the reading can be written to the audit log. Keep the logger `io.github.rmansoor.tray.audit` on.
+
+## Metrics and health
+
+- Each heartbeat adds the worker's load, heap, slots in use and threads to 1-minute figures (kept 7 days) and 1-hour figures (kept 90 days). The Tray page shows them under **Over time**.
+- Health: `/actuator/health`, `/actuator/health/liveness` and `/actuator/health/readiness`. They need no token; use them for load balancers and container probes.
+- Audit: approvals, refusals, log readings, stops and cancels are written to the logger `io.github.rmansoor.tray.audit`. Send it to a file of its own if you need to keep it.
+
+## https and http
+
+Tray itself serves plain http unless you give it a certificate. For production, either:
+
+- put a proxy that ends https in front of Tray (and list it in `tray.server-runs.trusted-proxies`), or
+- give Tray its own certificate with the standard Spring Boot settings `server.ssl.*`.
+
+Give workers https addresses too (Carte's SSL settings). Over plain http, Tray holds back what could be read on the way:
+
+| Over http | Allowed when | Setting |
+|---|---|---|
+| Run logs and steps | Both sides allow it | `tray.runs.log-allow-http=true` on Tray and `log_allow_http=Y` on the worker |
+| Rows | Tray allows it | `tray.runs.log-allow-http=true` |
+| Runs with parameter or variable values | Tray allows it | `tray.dispatch.values-allow-http=true` |
+| Runs of a Helix server | Never, except on the same machine | |
+| The shared Carte account for older workers | Tray allows it | `tray.carte.allow-http=true` |
+
+Each of these settings writes a warning when Tray starts. Use them only on a network you trust.
+
+## Older Carte workers
+
+- **Workers with an older Tray plugin** can't check Tray's signatures. Tray then needs a shared Carte account (`tray.carte.username`, `tray.carte.password`) to start runs on them. Tray sends it only when `tray.workers.allowed-cidrs` is set, only over https (unless `tray.carte.allow-http=true`), and never to a worker that checks signatures. Such workers show **Shared login** on the Tray page. Upgrade them, then clear the shared account.
+- **Carte 9.x and 10.0** can register through the old `<masters>` setting when `tray.legacy.username` and `tray.legacy.password` are set. They show as **Legacy**, with no live figures, and never get runs. With `tray.legacy.poll-interval` (for example `30s`), Tray asks them for their status to fill in their figures. Polling needs `tray.carte.username` and stays off until `tray.workers.allowed-cidrs` is set. With approval on, a legacy worker isn't polled before it is approved.
+
+## Settings reference
+
+Every setting can be an environment variable: upper case, with `.` and `-` replaced by `_`.
+
+### Tokens and access
+
+| Setting | Default | What it does |
+|---|---|---|
+| `tray.registration-token` | none (required) | Token workers register with. 16+ characters |
+| `tray.admin-token` | none (required) | Token for the Tray page and administration. 16+ characters |
+| `tray.submit-token` | empty | Token that can submit and manage its own runs |
+| `tray.submitters.<name>` | none | Named submit tokens |
+| `tray.approval-required` | `false` | New workers wait for approval. Turn on in production |
+| `tray.dev-mode` | `false` | Allows loopback worker addresses. Only for local tests |
+| `tray.workers.allowed-cidrs` | empty | Address ranges of workers, comma-separated |
+| `tray.workers.connect-timeout` | `5s` | How long Tray waits to connect to a worker |
+| `tray.workers.read-timeout` | `30s` | How long Tray waits for a worker's answer |
+| `tray.bundled-worker.worker-id`, `tray.bundled-worker.fingerprint` | empty | Set by a Helix server for its bundled worker. Leave them empty otherwise |
+
+### Heartbeats and states
+
+| Setting | Default | What it does |
+|---|---|---|
+| `tray.heartbeat-seconds` | `15` | Heartbeat interval given to workers |
+| `tray.lease-seconds` | `60` | A worker silent this long goes **Offline** |
+| `tray.stale-after-missed-heartbeats` | `3` | A worker that missed this many goes **Stale** |
+| `tray.reaper.enabled`, `tray.reaper.interval` | `true`, `10s` | How often Tray checks for silent workers |
+| `tray.event-retention` | `90d` | How long worker state history is kept |
+
+### Placement and dispatch
+
+| Setting | Default | What it does |
+|---|---|---|
+| `tray.dispatch.enabled` | `true` | Sends queued runs to workers |
+| `tray.dispatch.interval` | `2s` | How often |
+| `tray.dispatch.ack-timeout` | `2m` | A sent run its worker hasn't reported by then is lost |
+| `tray.dispatch.refused-retry` | `2m` | A worker that refused a run is asked again after this |
+| `tray.dispatch.values-allow-http` | `false` | Sends parameter values to http workers |
+| `tray.dispatch.preview-slots` | `1` | Slots kept for previews on server-run workers (0–64) |
+| `tray.dispatch.preview-max-seconds` | `120` | Longest a preview may run (1–3600) |
+| `tray.placement.slots-weight` | `1.0` | Weight of free slots in the score |
+| `tray.placement.load-weight` | `0.5` | Weight of load per core |
+| `tray.placement.heap-weight` | `0.25` | Weight of free heap |
+| `tray.placement.rest-after` | `3` | Failures in a row before a worker rests |
+| `tray.placement.rest-min`, `tray.placement.rest-max` | `5m`, `1h` | First and longest rest |
+| `tray.history.prune-interval` | `1h` | How often run-time history of pipelines not run for 90 days is dropped |
+
+### Fair sharing, allowed folders, rows
+
+See [Fair sharing](#fair-sharing), [Allowed folders](#allowed-folders) and [Reading rows](#reading-rows).
+
+### Runs of a Helix server
+
+| Setting | Default | What it does |
+|---|---|---|
+| `tray.server-runs.servers.<submitter>` | none | The server address for a named submitter. https or this machine |
+| `tray.server-runs.give-up-after` | `15m` | How long a run is retried while no worker can reach the server |
+| `tray.server-runs.trusted-proxies` | empty | Proxies that end https in front of Tray |
+
+### Run history and logs
+
+| Setting | Default | What it does |
+|---|---|---|
+| `tray.runs.retention-days` | `14` | Days runs and ended jobs are kept |
+| `tray.runs.lost-after` | `24h` | Runs of a worker offline this long end as lost |
+| `tray.runs.log-allow-http` | `false` | Fetches logs, steps and rows from http workers |
+| `tray.runs.log-timeout` | `4s` | Longest a worker may take over one log request |
+| `tray.runs.logs.key` | empty | Key for kept logs (32 bytes, Base64). Empty: no logs kept |
+| `tray.runs.logs.key-file` | empty | A file with the key, and older keys in the next lines |
+| `tray.runs.logs.old-keys` | empty | Older keys, comma-separated |
+| `tray.runs.logs.retention-days` | `14` | Days kept logs are kept |
+| `tray.runs.logs.max-size` | `5MB` | Most text kept of one log (64 KB–50 MB) |
+| `tray.runs.logs.total-size` | `2GB` | Most space for all kept logs |
+| `tray.runs.logs.fetch-enabled`, `tray.runs.logs.fetch-interval` | `true`, `5s` | Fetching logs of ended runs |
+| `tray.runs.logs.clean-interval` | `1h` | How often expired logs are deleted |
+| `tray.metrics.prune-interval` | `1h` | How often expired metrics are deleted |
+
+### Older workers
+
+| Setting | Default | What it does |
+|---|---|---|
+| `tray.carte.username`, `tray.carte.password` | empty | Shared Carte account for older plugins |
+| `tray.carte.allow-http` | `false` | Sends that account over http |
+| `tray.legacy.username`, `tray.legacy.password` | empty | Login of old Cartes' `<masters>` entry. Empty: off |
+| `tray.legacy.poll-interval` | unset | How often legacy workers are polled |
+| `tray.legacy.poll-allow-http` | `false` | Polls http legacy workers |
+
+### Other
+
+| Setting | Default | What it does |
+|---|---|---|
+| `server.port` | `8070` | Tray's port |
+| `spring.datasource.url` | `jdbc:h2:file:./data/tray` | Tray's database |
+
+## Troubleshooting and FAQ
+
+| What you see | Why | What to do |
+|---|---|---|
+| Tray doesn't start: "must be at least 16 characters" or "must be different" | A token is missing, short, or reused | Set distinct tokens of 16+ characters |
+| Tray doesn't start: "tray.sources.allowed.… entry … must start with file: or repository:" | A wrong allowed-folder entry | Correct it |
+| Carte log: "Invalid Tray configuration: …. Carte is running but is not registered with Tray." | A worker setting is wrong | Fix what it lists and restart Carte |
+| Carte log: "… (retrying)" or "… Carte keeps running and will retry" | Tray can't be reached, or refused | Check the URL, the token, the network and Tray's log |
+| Registration refused with `advertised_url_rejected` | The worker's address is loopback, link-local, or outside `tray.workers.allowed-cidrs` | Set `advertised_url` to an address Tray may use, or widen the ranges |
+| "Worker {id} is registered with a different secret …" | The worker lost its secret file | Reset the secret (see [Registration](#registration-secrets-and-approval)) |
+| The worker stays **Pending** | Approval is on | Approve it on the Tray page |
+| The worker is **Stale** or **Offline** | Its heartbeats don't arrive | Check the machine, the network and Carte's log |
+| **No jobs** on the Tray page | An older plugin, and no shared account, no ranges, or http | Upgrade the plugin and Carte |
+| Runs wait with `setting_missing` | A worker for server runs isn't approved, or isn't https | Approve it; check its addresses |
+| Runs wait with `missing_plugins` | No worker has a needed plugin | Install it on a worker and restart Carte |
+| Runs wait with `workers_refused` | Workers turned the run down | Read the workers' logs; the reason is also under **Placement** |
+| Logs: "The log isn't sent over plain http" | Worker is http | Use https, or allow http on both sides |
+| Logs: "the two clocks may differ" | Signed calls are more than 60 s off | Sync clocks with NTP; use the same Carte release as the plugin |
+| Carte log: "shutdown_wait_seconds is set, but this Java doesn't let Carte handle SIGTERM" | Java runs with `-Xrs` | Remove `-Xrs` |
+| Carte log: "This worker can't take runs of the Pentaho Server: its Kettle can't hide passwords in logs" | The Carte engine doesn't match the plugin | Use the Carte from the same Helix release |
+| Rows: 503 `too_many_reads` | `tray.rows.max-concurrent` reached | Try again, or raise it |
+
+**How many slots should a worker have?** Start with one per processor core (the default), and fewer if pipelines use much memory. Watch **Heap used** under **Over time**.
+
+**Can I run Tray twice for high availability?** Run one Tray per database: Tray keeps some things in memory, such as live run events and the keys for signed calls. Workers keep running their runs while Tray restarts, and report them when it is back.
+
+**What happens to queued runs when Tray restarts?** They stay in the database and are sent after the restart, once workers have sent a heartbeat.
+
+**Do workers need access to the Helix repository?** For runs of a Helix server, no: they fetch each run from the server. For runs of files or a repository, the worker needs that file or repository itself.
+
+## Screenshots to add
+
+None of these are in the guide yet. Take them with a test Tray and two test workers, never with real tokens on screen.
+
+1. A Carte log right after start, showing "Registering with Tray …" and "Registered with Tray: state ONLINE". File: `docs/images/admin-guide/carte-registered-log.png`.
+2. A Carte log of a worker with `server_runs_only=Y`, showing the fingerprint line (blur nothing else secret). File: `docs/images/admin-guide/carte-fingerprint-log.png`.
+3. The console's Tray page with the new worker **Pending** and the **Approve** button. File: `docs/images/admin-guide/worker-pending.png`.
+4. The Tray page's **Queue** with a run waiting under fair sharing (**Placement** shows the owner limit). File: `docs/images/admin-guide/queue-fair-share.png`.
+5. A worker's **Plugins** list. File: `docs/images/admin-guide/worker-plugins.png`.
+6. A run's **Kept logs** with "Kept by Tray until …". File: `docs/images/admin-guide/kept-log.png`.
+
+<!-- ![A worker waiting for approval](images/admin-guide/worker-pending.png) -->

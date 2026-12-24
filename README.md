@@ -8,6 +8,8 @@ Tray is a worker registry and dispatcher for Kettle (Pentaho Data Integration) C
 
 Older Carte versions (9.x, 10.0) can still register through the legacy `<masters>` call and show up as legacy workers.
 
+**Running Tray or adding Carte workers?** Start with the [administrator guide](docs/admin-guide.md): installing Tray and the Carte plugin, registration and approval, labels and plugins, fair sharing, allowed folders, every `tray.*` setting with its default, and troubleshooting.
+
 ## Status
 
 Phase 1 is in progress.
