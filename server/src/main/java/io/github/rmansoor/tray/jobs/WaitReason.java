@@ -29,7 +29,12 @@ public enum WaitReason {
    */
   SETTING_MISSING,
   /** A run of the Pentaho Server: the workers couldn't reach the server, and are asked again after a pause. */
-  SERVER_UNREACHABLE;
+  SERVER_UNREACHABLE,
+  /**
+   * The workers that could run it have high memory and take no new runs for now (CWDI-445); they are asked again
+   * after a short pause.
+   */
+  MEMORY_HIGH;
 
   public String wire() {
     return name().toLowerCase(Locale.ROOT);
