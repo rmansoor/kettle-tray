@@ -44,6 +44,15 @@ class DispatchTest extends ApiTestSupport {
   @Autowired io.github.rmansoor.tray.jobs.JobSupervisor supervisor;
   @Autowired io.github.rmansoor.tray.registry.Reaper reaper;
   @Autowired io.github.rmansoor.tray.registry.WorkerSecrets workerSecrets;
+  @Autowired io.github.rmansoor.tray.registry.WorkerRepository workerRepo;
+  @Autowired io.github.rmansoor.tray.config.TrayProperties props;
+  @Autowired io.github.rmansoor.tray.runs.RunService runService;
+  @Autowired io.github.rmansoor.tray.events.RunEventBuffer eventBuffer;
+  @Autowired io.github.rmansoor.tray.jobs.JobRepository jobRepo;
+  @Autowired io.github.rmansoor.tray.jobs.CarteClient carteClient;
+  @Autowired org.springframework.transaction.support.TransactionTemplate txTemplate;
+  @Autowired io.github.rmansoor.tray.registry.WorkerRest workerRest;
+  @Autowired io.github.rmansoor.tray.jobs.StrayRuns strayRuns;
 
   /** A Carte that answers /kettle/trayRun as told, and keeps what it was sent. */
   static final class StubCarte {
@@ -567,6 +576,74 @@ class DispatchTest extends ApiTestSupport {
     assertThat(j.get("state").asText()).isEqualTo("DISPATCHED");
     assertThat(attempts(id).get(0).get("error").asText())
         .endsWith("this run had ended FINISHED at 2026-12-08T10:01:20Z, so the pipeline may have run twice");
+  }
+
+  /**
+   * CWDI-433: Tray is down longer than a lease while a worker runs a job, and the job ends meanwhile. The worker keeps
+   * it and reports it when Tray is back; a restarted Tray must not judge the worker on the silence of its own outage.
+   */
+  @Test
+  void aRunThatEndsWhileTrayIsDownIsReportedNotLost() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+
+    // Tray is down for 70 s (more than the 60 s lease), then a new Tray process starts on the same database
+    clock.advance(Duration.ofSeconds(70));
+    io.github.rmansoor.tray.registry.Reaper restarted =
+        new io.github.rmansoor.tray.registry.Reaper(workerRepo, props, clock, runService, eventBuffer);
+    assertThat(restarted.run()).as("no worker is judged on the outage").isZero();
+    assertThat(supervisor.superviseOnce()).isZero();
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("ONLINE"));
+
+    // the worker's backed-off heartbeat arrives 30 s after the restart, reporting the run it finished meanwhile
+    clock.advance(Duration.ofSeconds(30));
+    assertThat(restarted.run()).isZero();
+    assertThat(supervisor.superviseOnce()).isZero();
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:00:40Z"));
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FINISHED");
+    assertThat(j.get("error").isNull()).isTrue();
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("ONLINE"));
+  }
+
+  /** CWDI-433: a job sent just before Tray went down is waited for after the restart, not lost as unreported. */
+  @Test
+  void aJobSentJustBeforeTrayWentDownIsWaitedForAfterTheRestart() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    clock.advance(props.dispatch().ackTimeout().plusSeconds(30));
+    io.github.rmansoor.tray.jobs.JobSupervisor restarted = new io.github.rmansoor.tray.jobs.JobSupervisor(jobRepo, workerRepo,
+        carteClient, props, clock, txTemplate, eventBuffer, workerRest, strayRuns);
+    new io.github.rmansoor.tray.registry.Reaper(workerRepo, props, clock, runService, eventBuffer).run();
+    assertThat(restarted.superviseOnce()).as("the worker couldn't report it while Tray was down").isZero();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+  }
+
+  /** CWDI-433: the grace after a restart is one lease; a worker that never comes back is still given up on. */
+  @Test
+  void aWorkerThatDoesntComeBackAfterARestartGoesOfflineOneLeaseLater() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    clock.advance(Duration.ofSeconds(70));
+    io.github.rmansoor.tray.registry.Reaper restarted =
+        new io.github.rmansoor.tray.registry.Reaper(workerRepo, props, clock, runService, eventBuffer);
+
+    clock.advance(Duration.ofSeconds(45));
+    restarted.run();
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("STALE"));
+    assertThat(supervisor.superviseOnce()).isZero();
+
+    clock.advance(Duration.ofSeconds(15));
+    restarted.run();
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("OFFLINE"));
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    assertThat(job(id).get("state").asText()).isEqualTo("LOST");
   }
 
   private int failStreak(String workerId) {

@@ -45,6 +45,11 @@ public class JobSupervisor {
 
   private final WorkerRest rest;
   private final StrayRuns strays;
+  /**
+   * When this Tray started (CWDI-433): a job sent before an outage is waited for at least the ack timeout past the
+   * start, as its worker couldn't report the run while Tray was down.
+   */
+  private final Instant startedAt;
 
   public JobSupervisor(JobRepository jobs, WorkerRepository workers, CarteClient carte, TrayProperties props,
       Clock clock, TransactionTemplate tx, RunEventBuffer eventBuffer, WorkerRest rest, StrayRuns strays) {
@@ -57,6 +62,7 @@ public class JobSupervisor {
     this.props = props;
     this.clock = clock;
     this.tx = tx;
+    this.startedAt = clock.instant();
   }
 
   /** One pass; returns how many jobs it lost, re-queued or timed out. */
@@ -70,7 +76,7 @@ public class JobSupervisor {
         changed += lose(job, "worker " + job.workerId() + " went " + ws + " while it held the job",
             LostReason.WORKER_GONE, now) ? 1 : 0;
       } else if (job.state() == JobState.DISPATCHED && job.dispatchedAt() != null
-          && !job.dispatchedAt().plus(props.dispatch().ackTimeout()).isAfter(now)) {
+          && !later(job.dispatchedAt(), startedAt).plus(props.dispatch().ackTimeout()).isAfter(now)) {
         changed += lose(job, "worker " + job.workerId() + " didn't report the run within "
             + human(props.dispatch().ackTimeout()), LostReason.NOT_REPORTED, now) ? 1 : 0;
       } else if (timedOut(job, now) && !worker.map(carte::mustWaitFor).orElse(false)) { // or the run would go on
@@ -114,6 +120,10 @@ public class JobSupervisor {
     audit.info("job {} failed: {}", job.jobId(), job.server() != null ? Why.MISSING_PLUGINS : error);
     eventBuffer.finalise(job.jobId(), "failed", error);
     return true;
+  }
+
+  private static Instant later(Instant a, Instant b) {
+    return a.isAfter(b) ? a : b;
   }
 
   static boolean timedOut(JobRow job, Instant now) {

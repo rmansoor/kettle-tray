@@ -77,6 +77,8 @@ Tray keeps workers, the queue, run history, metrics and kept logs in a database.
 
 Tray creates and upgrades its tables by itself at start-up. Back the database up. It holds the queue, so it survives a restart of Tray.
 
+**Restarting Tray:** workers keep running their runs while Tray is down and report them when it is back, including runs that ended meanwhile. After a start, Tray judges no worker on the silence of its own outage: a worker goes STALE only after `tray.stale-after-missed-heartbeats` missed beats counted from the start, and OFFLINE only one lease (`tray.lease-seconds`) after it. A job sent just before the outage is likewise waited for `tray.dispatch.ack-timeout` from the start. A worker that doesn't come back is given up on then, and its runs are lost by the usual rules.
+
 ### Approval: turn it on in production
 
 ```properties
