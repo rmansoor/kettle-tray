@@ -62,12 +62,15 @@ public class Dispatcher {
   private final WorkerRest rest;
   private final FairnessProperties fairness;
   private final Duration refusedRetry;
+  /** The memory limit of a job that names none, in MB; 0 for none (CWDI-444). */
+  private final int defaultMemoryLimitMb;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
       RegistryService registry, Clock clock, JsonMapper json, ServerRunProperties servers, PipelineHistory history,
       WorkerRest rest, FairnessProperties fairness, TrayProperties props) {
     this.servers = servers;
     this.refusedRetry = props == null ? TrayProperties.Dispatch.REFUSED_RETRY : props.dispatch().refusedRetry();
+    this.defaultMemoryLimitMb = props == null ? 0 : props.runs().memoryLimitMb();
     this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
     this.rest = rest;
     this.history = history;
@@ -177,7 +180,8 @@ public class Dispatcher {
 
     Outcome outcome = carte.start(worker.workerId(), worker.advertisedUrl(), job.jobId(), job.kind(), job.sourceType(), job.sourcePath(),
         job.sourceRepository(), parameters, variables, server ? new CarteClient.ServerStart(job.server().runId(),
-            jobs.find(job.jobId()).orElseThrow().dispatches(), servers.servers().get(job.submittedBy())) : null);
+            jobs.find(job.jobId()).orElseThrow().dispatches(), servers.servers().get(job.submittedBy())) : null,
+        jobs.memoryLimitMb(job.jobId()).orElse(defaultMemoryLimitMb));
     return switch (outcome) {
       case Started s -> {
         if (!pauses.isEmpty()) {

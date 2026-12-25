@@ -170,6 +170,13 @@ The worker shows on the Tray page within seconds.
 
 **Out of memory:** start Carte with `-XX:+ExitOnOutOfMemoryError`, for example in `PENTAHO_DI_JAVA_OPTIONS` next to its `-Xmx`, and have something start it again when it ends (systemd `Restart=always`, a container's restart policy, Kubernetes). Without it, a worker that runs out of memory can stay up with its heartbeats stopped. Tray then takes it offline and loses every run on it, its neighbours' too, and the worker never comes back. With it, the worker ends and starts again, registers as a new process, and Tray queues its runs again if they allow more attempts. A run that needs more memory than one worker has fails again each time: give the worker more memory or fewer slots. The bundled worker of a Helix server already starts this way.
 
+**Memory guard:** one run can't take its neighbours down by filling the worker's memory. All runs on a worker share one Java heap, and Java can't tell how much of it each run holds, so the worker looks at two figures every 2 seconds:
+
+- **A run's own limit:** a job may have a memory limit (`memoryLimitMb`, or `tray.runs.memory-limit-mb` on Tray for jobs without one; no limit by default). A run whose estimated memory goes over its limit is stopped.
+- **The worker's heap:** when the heap is `TRAY_MEMORY_GUARD_PERCENT` full after garbage collection (85 by default; set it in the worker's environment, 0 turns the guard off), the run most over its limit is stopped. If no run is over a limit, the run holding the most is stopped, to protect the others. Its message says that it wasn't over a limit of its own.
+
+The estimate counts the rows waiting between steps and the rows kept by Sort rows (before it writes to disk), Memory group by, Stream lookup, Database lookup's cache and Join rows (cartesian product). Other memory a step keeps isn't in the estimate, but the heap figure still sees it. The guard stops at most one run every 10 seconds. A stopped run fails with `memory_guard`, and its error gives the figures, for example "The run was stopped: it held about 1.3 GB, over its memory limit of 1.0 GB." The job isn't queued again. Each stop is a line in the worker's log, starting with "WARN memory guard:", with the job id, the estimate, the limit and the heap: use these lines to tune the limits and the percentage. Exiting on out of memory (above) stays as the last resort.
+
 ### Several workers on one machine
 
 Give each its own port and its own `KETTLE_HOME`. The worker id and secret are kept in files there, so two workers sharing one `KETTLE_HOME` would get in each other's way.
@@ -420,6 +427,7 @@ See [Fair sharing](#fair-sharing), [Allowed folders](#allowed-folders) and [Read
 | `tray.runs.lost-after` | `24h` | Runs of a worker offline this long end as lost |
 | `tray.runs.log-allow-http` | `false` | Fetches logs, steps and rows from http workers |
 | `tray.runs.log-timeout` | `4s` | Longest a worker may take over one log request |
+| `tray.runs.memory-limit-mb` | `0` | Memory limit in MB of a job that names none (`memoryLimitMb`). 0: no limit. See "Memory guard" |
 | `tray.runs.logs.key` | empty | Key for kept logs (32 bytes, Base64). Empty: no logs kept |
 | `tray.runs.logs.key-file` | empty | A file with the key, and older keys in the next lines |
 | `tray.runs.logs.old-keys` | empty | Older keys, comma-separated |

@@ -158,11 +158,18 @@ public final class Dtos {
       Instant startedAt,
       Instant endedAt,
       String trayJobId,
-      RunUsage usage) {
+      RunUsage usage,
+      @Size(max = 64) String errorCode) {
 
     public RunDelta(String carteId, String kind, String name, String status, String error, Instant startedAt,
         Instant endedAt, String trayJobId) {
       this(carteId, kind, name, status, error, startedAt, endedAt, trayJobId, null);
+    }
+
+    /** Without an error code (CWDI-444). */
+    public RunDelta(String carteId, String kind, String name, String status, String error, Instant startedAt,
+        Instant endedAt, String trayJobId, RunUsage usage) {
+      this(carteId, kind, name, status, error, startedAt, endedAt, trayJobId, usage, null);
     }
   }
 
@@ -429,7 +436,17 @@ public final class Dtos {
       @Size(max = 255) String requestedBy,
       @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin,
       Boolean preview,
-      @Size(max = 64) List<@NotNull @Valid JobPlugin> plugins) {
+      @Size(max = 64) List<@NotNull @Valid JobPlugin> plugins,
+      @Min(0) @Max(1_048_576) Integer memoryLimitMb) {
+
+    /** Without a memory limit (CWDI-444). */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts, Map<String, String> preferredLabels, String owner, String project, String runId,
+        Boolean needsAllSteps, String requestedBy, String origin, Boolean preview, List<JobPlugin> plugins) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
+          preferredLabels, owner, project, runId, needsAllSteps, requestedBy, origin, preview, plugins, null);
+    }
 
     /** Without plugins (CWDI-365). */
     public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,

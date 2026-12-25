@@ -56,6 +56,12 @@ public class JobTracker {
   /** As above, with what the run used when the worker measured it (CWDI-368). */
   public void onRun(String workerId, String trayJobId, String carteId, String carteName, RunState state,
       String error, Instant startedAt, Instant endedAt, Instant now, RunUsage usage) {
+    onRun(workerId, trayJobId, carteId, carteName, state, error, startedAt, endedAt, now, usage, Why.RUN_FAILED);
+  }
+
+  /** @param failure the code of a failure: {@link Why#RUN_FAILED}, or {@link Why#MEMORY_GUARD} (CWDI-444) */
+  public void onRun(String workerId, String trayJobId, String carteId, String carteName, RunState state,
+      String error, Instant startedAt, Instant endedAt, Instant now, RunUsage usage, String failure) {
     if (trayJobId == null) {
       return;
     }
@@ -75,6 +81,7 @@ public class JobTracker {
             ? "stopped on the worker"
             : state == RunState.FAILED ? (error == null ? "the run failed on the worker" : error) : null;
         Why reason = why == null ? Why.NONE
+            : state == RunState.FAILED && Why.MEMORY_GUARD.equals(failure) ? Why.forEveryJob(Why.MEMORY_GUARD, why)
             : Why.of(state == RunState.STOPPED ? Why.RUN_STOPPED : Why.RUN_FAILED, why);
         Instant ended = endedAt != null ? endedAt : now;
         if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, reason)

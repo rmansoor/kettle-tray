@@ -63,13 +63,15 @@ public class RunService {
       String trayJobId = jobId(d.trayJobId());
       // Only a code of a server run is stored: the text can quote a value. The state was read from it above.
       boolean server = serverOnly || tracker.isServerRun(workerId, d.carteId(), trayJobId);
-      String code = server && state == RunState.FAILED ? Why.RUN_FAILED : null;
+      // CWDI-444: the worker's memory guard says so with a code of its own; any other code isn't taken from a worker
+      String failure = state == RunState.FAILED && Why.MEMORY_GUARD.equals(d.errorCode()) ? Why.MEMORY_GUARD : Why.RUN_FAILED;
+      String code = server && state == RunState.FAILED ? failure : null;
       repo.upsert(new RunRow(
           workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
           server ? null : error, code, startedAt, endedAt, now, now, sortAt));
       kept.onRun(workerId, d.carteId(), state, endedAt, now);
       tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now,
-          d.usage() == null ? null : d.usage().plausible()); // CWDI-368
+          d.usage() == null ? null : d.usage().plausible(), failure); // CWDI-368, CWDI-444
     }
   }
 
