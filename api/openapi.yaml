@@ -2308,7 +2308,7 @@ components:
             `memory_guard`, when its estimated memory goes over it. The estimate counts the rows waiting between steps
             and the rows kept by Sort rows, Memory group by, Stream lookup, Database lookup's cache and Join rows; other
             memory a step keeps isn't counted. Without it, `tray.runs.memory-limit-mb` applies; 0 is no limit. Workers
-            without the guard ignore it.
+            without the guard (a Tray plugin older than CWDI-444) ignore it.
 
     JobPlugin:
       type: object

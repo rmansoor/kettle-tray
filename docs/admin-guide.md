@@ -177,6 +177,8 @@ The worker shows on the Tray page within seconds.
 
 The estimate counts the rows waiting between steps and the rows kept by Sort rows (before it writes to disk), Memory group by, Stream lookup, Database lookup's cache and Join rows (cartesian product). Other memory a step keeps isn't in the estimate, but the heap figure still sees it. The guard stops at most one run every 10 seconds. A stopped run fails with `memory_guard`, and its error gives the figures, for example "The run was stopped: it held about 1.3 GB, over its memory limit of 1.0 GB." The job isn't queued again. Each stop is a line in the worker's log, starting with "WARN memory guard:", with the job id, the estimate, the limit and the heap: use these lines to tune the limits and the percentage. Exiting on out of memory (above) stays as the last resort.
 
+The guard runs on the worker, so it needs a worker whose Tray plugin has it: built from helix/11.1 or 10.1-spark with CWDI-444 or later. Such a worker's log says at start "The memory guard stops a run over its own memory limit…" (or that it is off). An older worker ignores `memoryLimitMb` and stops nothing, so set limits only once your workers are updated.
+
 ### Several workers on one machine
 
 Give each its own port and its own `KETTLE_HOME`. The worker id and secret are kept in files there, so two workers sharing one `KETTLE_HOME` would get in each other's way.
