@@ -20,6 +20,8 @@ public record Why(String text, String code, boolean lost) {
   public static final String SERVER_UNREACHABLE = "server_unreachable";
   /** The Pentaho Server was over its limit and said when to ask again (CWDI-435). */
   public static final String SERVER_BUSY = "server_busy";
+  /** The worker's memory was high and it took no new runs (CWDI-445). The job waits; nothing is wrong with it. */
+  public static final String MEMORY_HIGH = "memory_high";
   public static final String TIMED_OUT = "timed_out";
   public static final String CANCELLED = "cancelled";
   /** No worker had the plugins the job needs within its time limit (CWDI-365). */

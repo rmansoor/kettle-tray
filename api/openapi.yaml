@@ -2129,6 +2129,8 @@ components:
         * `server_busy`: the Pentaho Server was over its limit and asked to try again later (CWDI-435). The job waits
           (`waitingCode` `all_busy`) and the worker is asked again after the server's Retry-After. Nothing is down, so
           `tray.server-runs.give-up-after` doesn't apply.
+        * `memory_high`: a worker's memory was high and it didn't start the run (CWDI-445). Only on an attempt: the
+          job waits (`waitingCode` `memory_high`) and isn't counted as tried.
         * `timed_out`: it took longer than `timeoutSeconds`.
         * `memory_guard`: the worker's memory guard stopped the run (CWDI-444), for any job. Either its estimated memory
           went over its limit (`memoryLimitMb`, or `tray.runs.memory-limit-mb`), or the worker's memory was nearly full
@@ -2477,7 +2479,7 @@ components:
 
     WaitingCode:
       type: string
-      enum: [no_worker, all_busy, no_matching_worker, missing_plugins, held_fair_share, workers_refused, setting_missing, server_unreachable]
+      enum: [no_worker, all_busy, no_matching_worker, missing_plugins, held_fair_share, workers_refused, setting_missing, server_unreachable, memory_high]
       description: |
         Why a queued job waits (CWDI-328); present only while it is queued. A job never fails for want of a worker:
         it waits until its caller's waiting limit. Callers put the code into their own words for anyone who may see
@@ -2497,6 +2499,8 @@ components:
           an administrator must act, and the job starts once they have.
         - `server_unreachable`: a run of the Pentaho Server: the workers that could run it couldn't reach the server,
           and are asked again after a pause; Tray gives up after `tray.server-runs.give-up-after`.
+        - `memory_high`: the workers that could run it have high memory and take no new runs for now (CWDI-445). Each
+          is asked again after the pause it gave (15 s). A job never fails for this.
 
     ExpectedWait:
       type: object

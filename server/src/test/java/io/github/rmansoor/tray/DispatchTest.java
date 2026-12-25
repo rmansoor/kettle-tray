@@ -884,6 +884,54 @@ class DispatchTest extends ApiTestSupport {
     assertThat(failStreak("a")).isEqualTo(1);
   }
 
+  // ---- CWDI-445: a worker whose memory is high refuses new runs for a while.
+
+  private static void memoryHigh(StubCarte c, int retryAfterSeconds) {
+    c.status = 503;
+    c.answer = "{\"error\":\"memory_high\",\"message\":\"this worker's memory is 91% full after garbage collection\","
+        + "\"retryAfterSeconds\":" + retryAfterSeconds + "}";
+  }
+
+  @Test
+  void aWorkerWithHighMemoryIsLeftAloneForAWhileAndTheJobGoesElsewhere() throws Exception {
+    StubCarte full = worker("full", 0);
+    StubCarte roomy = worker("roomy", 1);
+    memoryHigh(full, 20);
+    String first = submit(null);
+
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(first);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("attempts").asInt()).as("not an attempt").isZero();
+    assertThat(failStreak("full")).as("nothing is wrong with the worker").isZero();
+
+    // The next pass, and a second job, go to the other worker: the full one isn't asked while its pause lasts.
+    String second = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(2);
+    assertThat(full.bodies).as("asked once").hasSize(1);
+    assertThat(roomy.bodies).hasSize(2);
+    assertThat(job(second).get("workerId").asText()).isEqualTo("roomy");
+  }
+
+  @Test
+  void withOnlyWorkersWithHighMemoryTheJobWaitsWithMemoryHighAndTriesAgainAfterThePause() throws Exception {
+    StubCarte full = worker("full-alone", 0); // its own id: the dispatcher remembers pauses across tests
+    memoryHigh(full, 20);
+    String id = submit(null);
+
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("waitingCode").asText()).isEqualTo("memory_high");
+    assertThat(full.bodies).as("not asked again during the pause").hasSize(1);
+
+    up(full);
+    clock.advance(Duration.ofSeconds(21));
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
+  }
+
   // ---- CWDI-181: a worker that refuses a job because it is shutting down. Its own drain never reached Tray here.
 
   private static void shuttingDown(StubCarte c) {

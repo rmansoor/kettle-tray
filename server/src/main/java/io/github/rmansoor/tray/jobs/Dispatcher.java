@@ -62,6 +62,10 @@ public class Dispatcher {
   private final WorkerRest rest;
   private final FairnessProperties fairness;
   private final Duration refusedRetry;
+  /** Workers whose memory was high, and until when they are left alone (CWDI-445). Not kept: a pause is short. */
+  private final Map<String, Instant> memoryHighUntil = new java.util.concurrent.ConcurrentHashMap<>();
+  /** How a worker left alone for high memory is shown to placement (CWDI-445). */
+  static final String MEMORY_HIGH = "its memory is high; it takes no new runs for now";
   /** The memory limit of a job that names none, in MB; 0 for none (CWDI-444). */
   private final int defaultMemoryLimitMb;
 
@@ -135,6 +139,9 @@ public class Dispatcher {
     boolean server = job.server() != null;
     Map<String, Pause> pauses = server ? pauses(job.jobId()) : Map.of();
     Map<String, String> paused = new TreeMap<>();
+    Instant at = clock.instant();
+    memoryHighUntil.entrySet().removeIf(e -> !at.isBefore(e.getValue()));
+    memoryHighUntil.keySet().forEach(worker -> paused.put(worker, MEMORY_HIGH));
     pauses.forEach((worker, p) -> {
       if (clock.instant().isBefore(p.until())) {
         paused.put(worker, ServerRuns.PAUSED);
@@ -152,7 +159,7 @@ public class Dispatcher {
           ? (job.error() == null ? "" : "; last refusal: " + job.error() + "; asked again " + human(refusedRetry)
               + " after it")
           : "";
-      Instant since = paused.isEmpty() ? null : jobs.findUnreachable(job.jobId()).since();
+      Instant since = paused.containsValue(ServerRuns.PAUSED) ? jobs.findUnreachable(job.jobId()).since() : null;
       jobs.setWaitingReason(job.jobId(), why, cap("waiting: " + (since == null ? "" : "workers can't reach the Pentaho "
           + "Server since " + since.truncatedTo(ChronoUnit.SECONDS) + "; Tray gives up at "
           + since.plus(servers.giveUpAfter()).truncatedTo(ChronoUnit.SECONDS) + ". ") + d.reason() + last),
@@ -235,6 +242,13 @@ public class Dispatcher {
       }
       case CarteClient.ServerBusy b -> {
         serverBusy(job, worker.workerId(), excluded, pauses, b.retryAfterSeconds());
+        yield false;
+      }
+      case CarteClient.MemoryHigh m -> {
+        // CWDI-445: not the worker's fault and not an attempt; it is left alone for a while, for every job.
+        memoryHighUntil.put(worker.workerId(), clock.instant().plusSeconds(m.retryAfterSeconds()));
+        backInTheQueue(job, worker.workerId(), excluded, Why.MEMORY_HIGH, m.message() + "; asked again in "
+            + m.retryAfterSeconds() + " s", WaitReason.MEMORY_HIGH);
         yield false;
       }
       case CarteClient.ShuttingDown s -> {
@@ -359,6 +373,9 @@ public class Dispatcher {
     }
     if (because.stream().anyMatch(w -> w.startsWith("no free slot") || w.startsWith("resting"))) {
       return WaitReason.ALL_BUSY;
+    }
+    if (because.contains(MEMORY_HIGH)) {
+      return WaitReason.MEMORY_HIGH;
     }
     if (because.contains(ServerRuns.PAUSED)) {
       return WaitReason.SERVER_UNREACHABLE;

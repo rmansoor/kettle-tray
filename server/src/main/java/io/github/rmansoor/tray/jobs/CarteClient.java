@@ -117,6 +117,12 @@ public class CarteClient {
   public record ServerBusy(int retryAfterSeconds) implements Outcome {}
 
   /**
+   * The worker's memory is high, and it takes no new runs for now (503 {@code memory_high}, CWDI-445). Nothing is wrong
+   * with the job or the worker: Tray leaves the worker alone for {@code retryAfterSeconds} and doesn't count the try.
+   */
+  public record MemoryHigh(int retryAfterSeconds, String message) implements Outcome {}
+
+  /**
    * No answer in time after the request was sent: the worker may have started it. Tray keeps the job dispatched
    * and learns the truth from the worker's heartbeat, rather than risk running it twice.
    */
@@ -346,6 +352,10 @@ public class CarteClient {
       return new CannotStart(code, "the worker can't start the run: " + (message == null ? "HTTP 422" : message),
           CONNECTOR_OFF.equals(code) || CONNECTOR_UNAVAILABLE.equals(code) ? connectorTypes(answer.path("types"))
               : java.util.List.of());
+    }
+    if (status == 503 && answer != null && "memory_high".equals(answer.path("error").asString(null))) {
+      return new MemoryHigh(Math.max(1, Math.min(300, answer.path("retryAfterSeconds").asInt(15))),
+          message == null ? "the worker's memory is high" : message);
     }
     if (status == 503 && answer != null && "shutting_down".equals(answer.path("error").asString(null))) {
       return new ShuttingDown("the worker is shutting down and takes no new jobs");
