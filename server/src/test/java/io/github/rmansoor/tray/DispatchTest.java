@@ -35,12 +35,14 @@ import org.springframework.test.context.TestPropertySource;
     "tray.carte.allow-http=true",
     "tray.workers.allowed-cidrs=127.0.0.0/8,192.0.2.0/24",
     "tray.workers.connect-timeout=300ms",
-    "tray.workers.read-timeout=1s"})
+    "tray.workers.read-timeout=1s",
+    "tray.fairness.submit-on-behalf=pentaho"})
 class DispatchTest extends ApiTestSupport {
 
   private static final ObjectMapper JSON = new ObjectMapper();
 
   @Autowired Dispatcher dispatcher;
+  @Autowired io.github.rmansoor.tray.jobs.JobService jobService;
   @Autowired io.github.rmansoor.tray.jobs.JobSupervisor supervisor;
   @Autowired io.github.rmansoor.tray.registry.Reaper reaper;
   @Autowired io.github.rmansoor.tray.registry.WorkerSecrets workerSecrets;
@@ -205,6 +207,34 @@ class DispatchTest extends ApiTestSupport {
         .andExpect(status().isCreated()))).get("jobId").asText();
     dispatcher.dispatchOnce();
     assertThat(JSON.readTree(body(adminGet("/api/v1/jobs/{id}/attempts", id))).toString()).as("Tray tried it").contains("\"far\"");
+  }
+
+  private String submitFor(String owner, String name) {
+    return jobService.submit(new io.github.rmansoor.tray.api.Dtos.JobSubmission("trans",
+        new io.github.rmansoor.tray.api.Dtos.JobSource("file", "/etl/" + name + ".ktr", null), name, null, null, null, null,
+        null, null, null, owner, null), "pentaho").job().jobId();
+  }
+
+  /**
+   * CWDI-432: the stress test's case. Owners take turns within one priority, also for a job queued while a dispatch
+   * pass is starting others: each start takes the head of the queue as it is then, not a snapshot from the pass's start.
+   */
+  @Test
+  void aSecondOwnersJobQueuedDuringAPassGoesNext() throws Exception {
+    StubCarte w = worker("w1", 0);
+    w.numbered = true;
+    String a1 = submitFor("team-a", "a1");
+    String a2 = submitFor("team-a", "a2");
+    String a3 = submitFor("team-a", "a3");
+    String[] b1 = new String[1];
+    w.whileAnswering = () -> {
+      if (b1[0] == null) {
+        b1[0] = submitFor("team-b", "b1"); // arrives while Tray starts a1
+      }
+    };
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(4);
+    assertThat(w.failure).isNull();
+    assertThat(w.bodies).extracting(b -> b.get("trayJobId").asText()).containsExactly(a1, b1[0], a2, a3);
   }
 
   @Test
