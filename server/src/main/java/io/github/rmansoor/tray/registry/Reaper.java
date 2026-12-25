@@ -16,6 +16,11 @@ import org.springframework.transaction.annotation.Transactional;
  * Applies the lease rules. A live worker whose lease has ended goes OFFLINE; an ONLINE or DRAINING
  * worker that missed {@code staleAfterMissedHeartbeats} beats goes STALE. Each move is a
  * compare-and-set on the state, so a heartbeat that lands at the same moment wins.
+ *
+ * <p>After Tray starts, no worker is judged on silence from before the start (CWDI-433): while Tray was down its
+ * workers kept their runs but couldn't beat, so their last heartbeat and lease are as old as the outage. Their silence
+ * counts from Tray's start, and their lease lasts at least one lease past it; a worker that doesn't come back is still
+ * STALE and then OFFLINE that long after the start.
  */
 @Component
 public class Reaper {
@@ -27,6 +32,8 @@ public class Reaper {
   private final Clock clock;
   private final RunService runs;
   private final RunEventBuffer eventBuffer;
+  /** When this Tray started: the earliest moment a worker's silence counts from. */
+  private final Instant startedAt;
 
   public Reaper(WorkerRepository repo, TrayProperties props, Clock clock, RunService runs,
       RunEventBuffer eventBuffer) {
@@ -35,6 +42,7 @@ public class Reaper {
     this.props = props;
     this.clock = clock;
     this.eventBuffer = eventBuffer;
+    this.startedAt = clock.instant();
   }
 
   /** One pass; returns the number of workers moved. */
@@ -48,10 +56,12 @@ public class Reaper {
       if (w.legacy() && w.leaseExpiresAt() == null) {
         continue; // a <masters> registration with no status polling (CWDI-180): nothing to time out
       }
-      if (w.leaseExpiresAt() != null && !w.leaseExpiresAt().isAfter(now)) {
+      Instant leaseEnd = w.leaseExpiresAt() == null ? null : later(w.leaseExpiresAt(), startedAt.plus(props.lease()));
+      Instant lastSeen = later(w.lastSeenAt(), startedAt);
+      if (leaseEnd != null && !leaseEnd.isAfter(now)) {
         moved += move(w, WorkerState.OFFLINE, "lease expired", now);
       } else if ((w.state() == WorkerState.ONLINE || w.state() == WorkerState.DRAINING)
-          && !w.lastSeenAt().plus(props.staleAfter()).isAfter(now)) {
+          && !lastSeen.plus(props.staleAfter()).isAfter(now)) {
         moved += move(w, WorkerState.STALE, "missed " + props.staleAfterMissedHeartbeats() + " heartbeats", now);
       }
     }
@@ -67,6 +77,10 @@ public class Reaper {
     // Expire event buffers for finished runs (CWDI-209).
     eventBuffer.evictExpired(now);
     return moved;
+  }
+
+  private static Instant later(Instant a, Instant b) {
+    return a.isAfter(b) ? a : b;
   }
 
   private int move(WorkerRow w, WorkerState to, String reason, Instant now) {
