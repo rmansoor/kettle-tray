@@ -14,6 +14,13 @@ public record Why(String text, String code, boolean lost) {
   public static final String RUN_FAILED = "run_failed";
   /** The worker's memory guard stopped the run (CWDI-444). */
   public static final String MEMORY_GUARD = "memory_guard";
+  /** The worker's memory guard stopped a run without a limit for holding more than its share (CWDI-450). */
+  public static final String MEMORY_SHARE = "memory_share";
+
+  /** Whether a worker's failure code is one Tray takes from it (CWDI-444, CWDI-450). */
+  public static boolean fromMemoryGuard(String code) {
+    return MEMORY_GUARD.equals(code) || MEMORY_SHARE.equals(code);
+  }
   public static final String RUN_STOPPED = "run_stopped";
   public static final String RUN_REJECTED = "run_rejected";
   public static final String RUN_REFUSED = "run_refused";
