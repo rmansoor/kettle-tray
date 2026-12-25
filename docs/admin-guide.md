@@ -168,6 +168,8 @@ Start Carte as usual. Its log says:
 
 The worker shows on the Tray page within seconds.
 
+**Out of memory:** start Carte with `-XX:+ExitOnOutOfMemoryError`, for example in `PENTAHO_DI_JAVA_OPTIONS` next to its `-Xmx`, and have something start it again when it ends (systemd `Restart=always`, a container's restart policy, Kubernetes). Without it, a worker that runs out of memory can stay up with its heartbeats stopped. Tray then takes it offline and loses every run on it, its neighbours' too, and the worker never comes back. With it, the worker ends and starts again, registers as a new process, and Tray queues its runs again if they allow more attempts. A run that needs more memory than one worker has fails again each time: give the worker more memory or fewer slots. The bundled worker of a Helix server already starts this way.
+
 ### Several workers on one machine
 
 Give each its own port and its own `KETTLE_HOME`. The worker id and secret are kept in files there, so two workers sharing one `KETTLE_HOME` would get in each other's way.
