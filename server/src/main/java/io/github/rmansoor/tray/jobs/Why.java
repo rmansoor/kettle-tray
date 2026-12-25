@@ -16,6 +16,8 @@ public record Why(String text, String code, boolean lost) {
   public static final String RUN_REJECTED = "run_rejected";
   public static final String RUN_REFUSED = "run_refused";
   public static final String SERVER_UNREACHABLE = "server_unreachable";
+  /** The Pentaho Server was over its limit and said when to ask again (CWDI-435). */
+  public static final String SERVER_BUSY = "server_busy";
   public static final String TIMED_OUT = "timed_out";
   public static final String CANCELLED = "cancelled";
   /** No worker had the plugins the job needs within its time limit (CWDI-365). */

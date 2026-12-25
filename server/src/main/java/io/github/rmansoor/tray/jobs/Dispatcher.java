@@ -219,6 +219,10 @@ public class Dispatcher {
         serverUnreachable(job, worker.workerId(), excluded, pauses);
         yield false;
       }
+      case CarteClient.ServerBusy b -> {
+        serverBusy(job, worker.workerId(), excluded, pauses, b.retryAfterSeconds());
+        yield false;
+      }
       case CarteClient.ShuttingDown s -> {
         try {
           registry.refusedWhileShuttingDown(worker.workerId(), worker.registeredAt());
@@ -253,6 +257,20 @@ public class Dispatcher {
     next.put(workerId, Pause.after(pauses.get(workerId), now, end));
     jobs.setUnreachable(job.jobId(), json.writeValueAsString(next), since);
     backInTheQueue(job, workerId, excluded, Why.SERVER_UNREACHABLE, message, WaitReason.SERVER_UNREACHABLE);
+  }
+
+  /**
+   * The server was busy (CWDI-435): the worker is asked again after the server's Retry-After, and isn't excluded. Unlike
+   * an unreachable server this doesn't start or move the give-up clock, nor make the next pause longer.
+   */
+  private void serverBusy(JobRow job, String workerId, Set<String> excluded, Map<String, Pause> pauses, int seconds) {
+    Instant now = clock.instant();
+    Pause last = pauses.get(workerId);
+    Map<String, Pause> next = new TreeMap<>(pauses);
+    next.put(workerId, new Pause(now.plusSeconds(seconds), last == null ? 0 : last.times()));
+    jobs.setUnreachable(job.jobId(), json.writeValueAsString(next), jobs.findUnreachable(job.jobId()).since());
+    backInTheQueue(job, workerId, excluded, Why.SERVER_BUSY,
+        "the Pentaho Server is busy; the worker is asked again in " + seconds + " s", WaitReason.ALL_BUSY);
   }
 
   /** 30 s, then twice as long each time, at most 5 minutes; never past the moment Tray gives up. */
