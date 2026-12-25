@@ -44,6 +44,7 @@ public class JobSupervisor {
   private final RunEventBuffer eventBuffer;
 
   private final WorkerRest rest;
+  private final StrayRuns strays;
   /**
    * When this Tray started (CWDI-433): a job sent before an outage is waited for at least the ack timeout past the
    * start, as its worker couldn't report the run while Tray was down.
@@ -51,8 +52,9 @@ public class JobSupervisor {
   private final Instant startedAt;
 
   public JobSupervisor(JobRepository jobs, WorkerRepository workers, CarteClient carte, TrayProperties props,
-      Clock clock, TransactionTemplate tx, RunEventBuffer eventBuffer, WorkerRest rest) {
+      Clock clock, TransactionTemplate tx, RunEventBuffer eventBuffer, WorkerRest rest, StrayRuns strays) {
     this.rest = rest;
+    this.strays = strays;
     this.eventBuffer = eventBuffer;
     this.jobs = jobs;
     this.workers = workers;
@@ -84,7 +86,23 @@ public class JobSupervisor {
     for (JobRow job : jobs.findWaitingForPlugins()) {
       changed += noPlugins(job, clock.instant()) ? 1 : 0;
     }
+    stopStrays();
     return changed;
+  }
+
+  /** Asks returning workers to stop the runs of attempts Tray gave up on and sent again (CWDI-434). Best effort. */
+  void stopStrays() {
+    for (StrayRuns.Stray s : strays.drain()) {
+      String problem = workers.find(s.workerId())
+          .map(w -> carte.stop(w.workerId(), w.advertisedUrl(), s.kind(), s.carteName(), s.carteId()))
+          .orElse("the worker is gone");
+      if (problem == null) {
+        audit.info("job {}: stopped the run {} on {} that Tray had given up on", s.jobId(), s.carteId(), s.workerId());
+      } else {
+        audit.warn("job {}: couldn't stop the run {} on {} that Tray had given up on: {}", s.jobId(), s.carteId(),
+            s.workerId(), problem);
+      }
+    }
   }
 
   /** CWDI-365: FAILED once its time limit has passed since it was submitted, still without a worker that has the plugins. */

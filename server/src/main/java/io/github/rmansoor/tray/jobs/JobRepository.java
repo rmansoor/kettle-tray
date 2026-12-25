@@ -400,6 +400,76 @@ public class JobRepository {
         .update();
   }
 
+  // ---- A worker that comes back with a run Tray gave up on (CWDI-434).
+
+  /** A lost attempt whose run may still be going: not one whose worker process restarted (its runs died with it). */
+  private static final String MAY_STILL_RUN = "(error_code IS NULL OR error_code <> '" + io.github.rmansoor.tray.runs.LostReason.WORKER_RESTARTED.wire() + "')";
+
+  /** An attempt Tray recorded as lost, with the row id to note it by. */
+  public record LostAttempt(long id, int attempt, Integer dispatch, Instant dispatchedAt, Instant startedAt) {}
+
+  /**
+   * The latest attempt of the job that Tray recorded as LOST on this worker, for this Carte run (or for a run whose
+   * Carte id Tray never learnt). Empty when there is none.
+   */
+  public Optional<LostAttempt> findLostAttempt(String jobId, String workerId, String carteId) {
+    return jdbc.sql("""
+            SELECT id, attempt, dispatch, dispatched_at, started_at FROM tray_job_attempt
+            WHERE job_id = ? AND worker_id = ? AND outcome = 'LOST' AND (carte_id IS NULL OR carte_id = ?)
+              AND """ + MAY_STILL_RUN + """
+            ORDER BY id DESC FETCH FIRST 1 ROWS ONLY""")
+        .params(jobId, workerId, carteId)
+        .query((rs, n) -> new LostAttempt(rs.getLong("id"), rs.getInt("attempt"), (Integer) rs.getObject("dispatch"),
+            instant(rs, "dispatched_at"), instant(rs, "started_at")))
+        .optional();
+  }
+
+  /**
+   * Gives a queued job back to the run of a lost attempt that turned out to be still going: the job is that attempt
+   * again, on its worker and Carte run. Only while nothing has been dispatched since, so the attempt is still the
+   * job's latest. False if the job is no longer queued or was sent again meanwhile.
+   */
+  public boolean resumeLostAttempt(String jobId, String workerId, String carteId, LostAttempt lost) {
+    return jdbc.sql("""
+            UPDATE tray_job SET state = 'DISPATCHED', worker_id = ?, carte_id = ?, dispatched_at = ?, started_at = ?,
+              ended_at = NULL, error = NULL, error_code = NULL, waiting_code = NULL, missing_plugins = NULL
+            WHERE job_id = ? AND state = 'QUEUED' AND attempts = ?
+              AND NOT EXISTS (SELECT 1 FROM tray_job_attempt a WHERE a.job_id = ? AND a.id > ?)""")
+        .params(workerId, carteId, ts(lost.dispatchedAt()), ts(lost.startedAt()), jobId, lost.attempt(), jobId, lost.id())
+        .update() == 1;
+  }
+
+  /**
+   * Adds what Tray learnt later to a lost attempt's record, once, and makes it not count toward the job's attempts
+   * when it {@code uncount}s. A server run's attempt keeps its text empty, as everywhere.
+   */
+  public void noteLostAttempt(long attemptId, String note, boolean uncount) {
+    jdbc.sql("""
+            UPDATE tray_job_attempt SET
+              error = CASE WHEN (SELECT j.source_type FROM tray_job j WHERE j.job_id = tray_job_attempt.job_id) = 'server'
+                THEN error ELSE CONCAT(COALESCE(error, ''), CAST(? AS TEXT)) END,
+              counted = CASE WHEN ? THEN FALSE ELSE counted END
+            WHERE id = ? AND (error IS NULL OR POSITION(CAST(? AS TEXT) IN error) = 0)""")
+        .params(note, uncount, attemptId, note)
+        .update();
+  }
+
+  /**
+   * True while the job waits for a worker that came back (CWDI-434): its latest attempt was lost on a worker that has
+   * registered again since and hasn't sent its first heartbeat yet. That heartbeat reports every run the worker holds,
+   * so Tray learns whether the lost attempt is still going before it sends the job anywhere.
+   */
+  public boolean waitsForReturningWorker(String jobId) {
+    return jdbc.sql("""
+            SELECT COUNT(*) FROM tray_job_attempt a JOIN tray_worker w ON w.worker_id = a.worker_id
+            WHERE a.id = (SELECT MAX(b.id) FROM tray_job_attempt b WHERE b.job_id = ?)
+              AND a.outcome = 'LOST' AND """ + MAY_STILL_RUN.replace("error_code", "a.error_code") + """
+              AND w.state IN ('ONLINE', 'DRAINING') AND w.last_seq < 0
+              AND w.registered_at >= a.ended_at""")
+        .param(jobId)
+        .query(Integer.class).single() > 0;
+  }
+
   public List<AttemptRow> findAttempts(String jobId) {
     return jdbc.sql("""
             SELECT attempt, dispatch, counted, worker_id, carte_id, dispatched_at, started_at, ended_at, outcome, error, error_code

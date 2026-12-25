@@ -243,6 +243,11 @@ A run never fails because no worker is free: it waits, and the Tray page says wh
 
 **Lost runs:** a worker that is offline or deregisters loses its runs, and so does one that restarts. A run Tray sent but the worker didn't report within 2 minutes (`tray.dispatch.ack-timeout`) is lost too. A lost run is queued again only if it allows more attempts (1 by default, since ETL isn't always safe to repeat). The runs of a worker that stays offline end as Lost after 24 hours (`tray.runs.lost-after`).
 
+**A worker that comes back:** a worker that was cut off (not restarted) may still have the run Tray gave up on. When it registers again, a job lost on it waits for its first heartbeat:
+- If the job hasn't been sent anywhere else, Tray follows the worker's run again. The lost attempt stays in the history, not counted.
+- If the job was already sent again and the old run is still going, Tray asks the worker to stop it.
+- If the old run had already ended, its attempt says the pipeline may have run twice.
+
 **Preview slots:** on workers for server runs, `tray.dispatch.preview-slots` (1) slots are kept free for previews from the designer, so a preview doesn't wait behind long loads. A preview may run at most `tray.dispatch.preview-max-seconds` (120 seconds).
 
 ## Fair sharing

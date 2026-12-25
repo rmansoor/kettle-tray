@@ -33,9 +33,12 @@ public class JobTracker {
   private final RunEventBuffer eventBuffer;
   private final PipelineHistory history;
   private final WorkerRest rest;
+  private final StrayRuns strays;
 
-  public JobTracker(JobRepository jobs, RunEventBuffer eventBuffer, PipelineHistory history, WorkerRest rest) {
+  public JobTracker(JobRepository jobs, RunEventBuffer eventBuffer, PipelineHistory history, WorkerRest rest,
+      StrayRuns strays) {
     this.rest = rest;
+    this.strays = strays;
     this.jobs = jobs;
     this.eventBuffer = eventBuffer;
     this.history = history;
@@ -59,7 +62,9 @@ public class JobTracker {
     Instant started = startedAt != null ? startedAt : now;
     switch (state) {
       case WAITING, RUNNING, PAUSED -> {
-        if (jobs.markRunning(trayJobId, workerId, carteId, started)) {
+        if (jobs.markRunning(trayJobId, workerId, carteId, started)
+            || returned(trayJobId, workerId, carteId, carteName, state, endedAt, now)
+            && jobs.markRunning(trayJobId, workerId, carteId, started)) {
           jobs.setCarteName(trayJobId, carteName);
           audit.info("job {} running on {} ({})", trayJobId, workerId, carteId);
         }
@@ -72,7 +77,9 @@ public class JobTracker {
         Why reason = why == null ? Why.NONE
             : Why.of(state == RunState.STOPPED ? Why.RUN_STOPPED : Why.RUN_FAILED, why);
         Instant ended = endedAt != null ? endedAt : now;
-        if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, reason)) {
+        if (jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, reason)
+            || returned(trayJobId, workerId, carteId, carteName, state, ended, now)
+            && jobs.markEnded(trayJobId, workerId, carteId, to, started, ended, reason)) {
           jobs.recordAttempt(trayJobId, to.name(), true, ended, reason);
           history.ended(trayJobId, to.name(), usage); // what the next run of this pipeline can expect (CWDI-333)
           if (to == JobState.FINISHED) {
@@ -88,6 +95,49 @@ public class JobTracker {
       }
       case LOST -> { } // a worker doesn't report this; see onWorkerRestarted
     }
+  }
+
+  /**
+   * A report the job didn't take: is it the run of an attempt Tray recorded as lost, from a worker that came back
+   * (CWDI-434)? Then the run went on while Tray couldn't hear from the worker:
+   * <ul>
+   *   <li>the job is still queued, not sent again: it is that attempt again, and the report moves it (true);</li>
+   *   <li>the job was sent again and the run is still going: Tray asks the worker to stop it, so the pipeline doesn't
+   *       run twice to the end;</li>
+   *   <li>the job was sent again and the run had already ended: the lost attempt's record says so, as the pipeline
+   *       may have run twice.</li>
+   * </ul>
+   */
+  private boolean returned(String jobId, String workerId, String carteId, String carteName, RunState state,
+      Instant endedAt, Instant now) {
+    JobRepository.LostAttempt lost = jobs.findLostAttempt(jobId, workerId, carteId).orElse(null);
+    if (lost == null) {
+      return false;
+    }
+    JobRepository.JobRow job = jobs.find(jobId).orElse(null);
+    if (job == null) {
+      return false;
+    }
+    if (job.state() == JobState.QUEUED && jobs.resumeLostAttempt(jobId, workerId, carteId, lost)) {
+      jobs.noteLostAttempt(lost.id(), "; the worker came back with this run still going, so Tray followed it again",
+          true);
+      audit.info("job {}: worker {} came back with attempt {} ({}); following it again", jobId, workerId,
+          lost.attempt(), carteId);
+      return true;
+    }
+    if (state.isFinal()) {
+      jobs.noteLostAttempt(lost.id(), "; the worker came back: this run had ended " + state.name() + " at "
+          + endedAt + ", so the pipeline may have run twice", false);
+      audit.warn("job {}: attempt {} on {} ({}) ended {} after Tray had sent the job again; it may have run twice",
+          jobId, lost.attempt(), workerId, carteId, state);
+    } else {
+      strays.add(new StrayRuns.Stray(jobId, workerId, job.kind(), carteName, carteId));
+      jobs.noteLostAttempt(lost.id(), "; the worker came back with this run still going after the job was sent again, "
+          + "so Tray stopped it", false);
+      audit.warn("job {}: worker {} came back with attempt {} ({}) still going after the job was sent again; stopping it",
+          jobId, workerId, lost.attempt(), carteId);
+    }
+    return false;
   }
 
   /**
