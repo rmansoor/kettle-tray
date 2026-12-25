@@ -2120,6 +2120,9 @@ components:
         * `no_worker_left`: no longer sent; older Trays failed a job that every worker refused. Readers may keep it.
         * `server_unreachable`: no worker could reach the Pentaho Server. While the job is queued, Tray tries again after a
           pause; it fails after `tray.server-runs.give-up-after` (15 minutes).
+        * `server_busy`: the Pentaho Server was over its limit and asked to try again later (CWDI-435). The job waits
+          (`waitingCode` `all_busy`) and the worker is asked again after the server's Retry-After. Nothing is down, so
+          `tray.server-runs.give-up-after` doesn't apply.
         * `timed_out`: it took longer than `timeoutSeconds`.
         * `cancelled`: somebody cancelled the job.
       examples: [worker_restarted, worker_gone, not_reported, run_failed]

@@ -328,6 +328,52 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(stored()).doesNotContain(SECRET);
   }
 
+  private static final String BUSY = "{\"error\":\"server_unreachable\",\"busy\":true,\"retryAfterSeconds\":40,"
+      + "\"message\":\"" + SECRET + "\"}";
+
+  /**
+   * CWDI-435: a server over its claim limit answers 429 with Retry-After, and the worker passes that on. It is busy,
+   * not unreachable: the worker is asked again after Retry-After, and Tray's give-up clock doesn't start.
+   */
+  @Test
+  void aBusyServerIsAskedAgainAfterItsRetryAfterAndIsntUnreachable() throws Exception {
+    StubCarte a = worker("a", "11.1.0.0-1", true);
+    a.status = 503;
+    a.answer = BUSY;
+    String id = queued("");
+    dispatcher.dispatchOnce();
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("QUEUED");
+    assertThat(j.get("errorCode").asText()).isEqualTo("server_busy");
+    assertThat(j.get("waitingCode").asText()).isEqualTo("all_busy");
+    assertThat(j.get("placement").asText()).contains("the Pentaho Server is busy").doesNotContain("can't reach");
+    assertThat(jdbc.sql("SELECT COUNT(*) FROM tray_job WHERE server_unreachable_since IS NULL").query(Integer.class)
+        .single()).as("no give-up clock").isEqualTo(1);
+
+    clock.advance(java.time.Duration.ofSeconds(39));
+    beatRuns("a", "");
+    dispatcher.dispatchOnce();
+    assertThat(a.bodies).as("not before Retry-After").hasSize(1);
+    clock.advance(java.time.Duration.ofSeconds(2));
+    beatRuns("a", "");
+    dispatcher.dispatchOnce();
+    assertThat(a.bodies).hasSize(2);
+
+    // busy for longer than tray.server-runs.give-up-after: still waiting, not failed
+    for (int i = 0; i < 30; i++) {
+      clock.advance(java.time.Duration.ofSeconds(41));
+      beatRuns("a", "");
+      dispatcher.dispatchOnce();
+    }
+    assertThat(job(id).get("state").asText()).isEqualTo("QUEUED");
+    a.status = 200;
+    a.answer = "{\"carteId\":\"a-1\",\"name\":\"load\"}";
+    clock.advance(java.time.Duration.ofSeconds(41));
+    beatRuns("a", "");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(stored()).doesNotContain(SECRET);
+  }
+
   @Test
   void anotherWorkerIsTriedAtOnce() throws Exception {
     StubCarte a = worker("a", "11.1.0.0-1", true);

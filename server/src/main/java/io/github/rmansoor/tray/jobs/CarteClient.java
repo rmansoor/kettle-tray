@@ -110,6 +110,13 @@ public class CarteClient {
   public record ServerUnreachable() implements Outcome {}
 
   /**
+   * The Pentaho Server was busy (CWDI-435): over its limit, it asked to try again after {@code retryAfterSeconds}. The
+   * worker says so in its 503 {@code server_unreachable} answer with {@code busy: true}, which older Trays read as
+   * unreachable. Nothing is down, so this starts no give-up clock.
+   */
+  public record ServerBusy(int retryAfterSeconds) implements Outcome {}
+
+  /**
    * No answer in time after the request was sent: the worker may have started it. Tray keeps the job dispatched
    * and learns the truth from the worker's heartbeat, rather than risk running it twice.
    */
@@ -334,6 +341,9 @@ public class CarteClient {
       return new ShuttingDown("the worker is shutting down and takes no new jobs");
     }
     if (status == 503 && serverRun && answer != null && "server_unreachable".equals(answer.path("error").asString(null))) {
+      if (answer.path("busy").asBoolean(false)) {
+        return new ServerBusy(Math.max(1, Math.min(300, answer.path("retryAfterSeconds").asInt(30))));
+      }
       return new ServerUnreachable();
     }
     if (status == 401 || status == 403) {
