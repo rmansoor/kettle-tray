@@ -68,7 +68,7 @@ public record TrayProperties(
           "tray.registration-token and tray.admin-token must be different; with one value every worker would be an admin");
     }
     placement = placement == null ? Placement.defaults() : placement;
-    runs = runs == null ? new Runs(14, false, Runs.LOG_TIMEOUT, Runs.LOST_AFTER) : runs;
+    runs = runs == null ? new Runs(14, false, Runs.LOG_TIMEOUT, Runs.LOST_AFTER, 0) : runs;
     carte = carte == null ? new Carte("", "", false) : carte;
     dispatch = dispatch == null ? new Dispatch(Duration.ofMinutes(2), false, Dispatch.REFUSED_RETRY, 1, 120) : dispatch;
     submitToken = submitToken == null ? "" : submitToken.trim();
@@ -212,9 +212,13 @@ public record TrayProperties(
    *     limit (tray.workers.connect-timeout). Shorter than the 5 s the Pentaho Server proxy waits by default, so the
    *     reason reaches the page
    * @param lostAfter the unfinished runs of a worker that has been offline this long end as lost (CWDI-340)
+   * @param memoryLimitMb the memory limit, in MB, of a job that names none (CWDI-444): the worker's memory guard stops
+   *     a run whose estimated memory goes over it. 0, the default, is no limit
    */
   public record Runs(@DefaultValue("14") int retentionDays, @DefaultValue("false") boolean logAllowHttp,
-      @DefaultValue("4s") Duration logTimeout, @DefaultValue("24h") Duration lostAfter) {
+      @DefaultValue("4s") Duration logTimeout, @DefaultValue("24h") Duration lostAfter,
+      @DefaultValue("0") int memoryLimitMb) {
+
 
     static final Duration LOG_TIMEOUT = Duration.ofSeconds(4);
     static final Duration LOST_AFTER = Duration.ofHours(24);
@@ -230,6 +234,9 @@ public record TrayProperties(
       }
       if (retentionDays < 1) {
         throw new IllegalArgumentException("tray.runs.retention-days must be at least 1");
+      }
+      if (memoryLimitMb < 0) {
+        throw new IllegalArgumentException("tray.runs.memory-limit-mb must be 0 (no limit) or more");
       }
     }
 

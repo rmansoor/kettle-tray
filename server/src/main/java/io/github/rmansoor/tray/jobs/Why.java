@@ -12,6 +12,8 @@ import io.github.rmansoor.tray.runs.LostReason;
 public record Why(String text, String code, boolean lost) {
 
   public static final String RUN_FAILED = "run_failed";
+  /** The worker's memory guard stopped the run (CWDI-444). */
+  public static final String MEMORY_GUARD = "memory_guard";
   public static final String RUN_STOPPED = "run_stopped";
   public static final String RUN_REJECTED = "run_rejected";
   public static final String RUN_REFUSED = "run_refused";
@@ -28,6 +30,11 @@ public record Why(String text, String code, boolean lost) {
 
   public static Why of(String code, String text) {
     return new Why(text, code, false);
+  }
+
+  /** A code that counts for every job, not only a server run (CWDI-444: memory_guard). */
+  public static Why forEveryJob(String code, String text) {
+    return new Why(text, code, true);
   }
 
   public static Why lost(LostReason reason, String text) {

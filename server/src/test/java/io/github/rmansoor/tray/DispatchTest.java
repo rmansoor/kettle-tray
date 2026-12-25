@@ -310,6 +310,46 @@ class DispatchTest extends ApiTestSupport {
     assertThat(j.get("error").asText()).isEqualTo("Table output: duplicate key");
   }
 
+  /** CWDI-444: a job's memory limit goes to the worker with the run; a job without one sends none. */
+  @Test
+  void aJobsMemoryLimitGoesToTheWorker() throws Exception {
+    StubCarte w = worker("w1", 0);
+    w.numbered = true;
+    String limited = submit("\"memoryLimitMb\":512");
+    String plain = submit(null);
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(2);
+    JsonNode first = w.bodies.stream().filter(b -> b.get("trayJobId").asText().equals(limited)).findFirst().orElseThrow();
+    JsonNode second = w.bodies.stream().filter(b -> b.get("trayJobId").asText().equals(plain)).findFirst().orElseThrow();
+    assertThat(first.get("memoryLimitMb").asInt()).isEqualTo(512);
+    assertThat(second.has("memoryLimitMb")).as("no limit: none sent").isFalse();
+    mvc.perform(post("/api/v1/jobs").header("Authorization", "Bearer " + SUBMIT_TOKEN).contentType(MediaType.APPLICATION_JSON)
+        .content("{\"kind\":\"trans\",\"source\":{\"type\":\"file\",\"path\":\"/etl/a.ktr\"},\"memoryLimitMb\":-1}"))
+        .andExpect(status().isBadRequest());
+  }
+
+  /** CWDI-444: a run the worker's memory guard stopped fails the job with memory_guard and the guard's words. */
+  @Test
+  void aRunTheMemoryGuardStoppedFailsWithItsCode() throws Exception {
+    worker("w1", 0);
+    String id = submit("\"memoryLimitMb\":1");
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 0, run("carte-1", id, "Finished (with errors)", "2026-12-08T10:00:07Z").replace("}",
+        ",\"error\":\"The run was stopped: it held about 3 MB, over its memory limit of 1 MB.\",\"errorCode\":\"memory_guard\"}"));
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FAILED");
+    assertThat(j.get("errorCode").asText()).isEqualTo("memory_guard");
+    assertThat(j.get("error").asText()).isEqualTo("The run was stopped: it held about 3 MB, over its memory limit of 1 MB.");
+    assertThat(j.get("attempts").asInt()).isEqualTo(1);
+
+    // Any other code from a worker isn't taken: an ordinary failure has no code for a job that isn't a server run.
+    String other = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 0, run("carte-1", other, "Finished (with errors)", "2026-12-08T10:00:09Z").replace("}",
+        ",\"error\":\"Table output: duplicate key\",\"errorCode\":\"admin_said_so\"}"));
+    assertThat(job(other).get("state").asText()).isEqualTo("FAILED");
+    assertThat(job(other).has("errorCode")).isFalse();
+  }
+
   @Test
   void aRefusingWorkerIsSkippedAndTheJobGoesElsewhere() throws Exception {
     StubCarte first = worker("a-first", 0);

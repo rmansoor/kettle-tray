@@ -128,6 +128,9 @@ public class JobService {
     if (first == null) {
       try {
         repo.insert(row);
+        if (s.memoryLimitMb() != null) {
+          repo.setMemoryLimit(row.jobId(), s.memoryLimitMb()); // CWDI-444
+        }
       } catch (DuplicateKeyException race) {
         first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
         if (first == null) {

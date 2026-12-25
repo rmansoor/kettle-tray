@@ -482,6 +482,20 @@ public class JobRepository {
         .list();
   }
 
+  /** The job's own memory limit in MB (CWDI-444); null keeps Tray's default. */
+  public void setMemoryLimit(String jobId, Integer memoryLimitMb) {
+    jdbc.sql("UPDATE tray_job SET memory_limit_mb = ? WHERE job_id = ?").params(memoryLimitMb, jobId).update();
+  }
+
+  /** The job's own memory limit in MB, if it named one (CWDI-444). */
+  public Optional<Integer> memoryLimitMb(String jobId) {
+    return jdbc.sql("SELECT memory_limit_mb FROM tray_job WHERE job_id = ?").param(jobId)
+        .query((rs, n) -> {
+          int v = rs.getInt(1);
+          return rs.wasNull() ? null : v;
+        }).optional();
+  }
+
   public void setCarteName(String jobId, String carteName) {
     jdbc.sql("UPDATE tray_job SET carte_name = ? WHERE job_id = ? AND carte_name IS NULL")
         .params(carteName, jobId)

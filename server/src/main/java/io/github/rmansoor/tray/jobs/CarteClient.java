@@ -187,6 +187,13 @@ public class CarteClient {
 
   public Outcome start(String workerId, String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
       String repository, Map<String, String> parameters, Map<String, String> variables, ServerStart server) {
+    return start(workerId, advertisedUrl, trayJobId, kind, sourceType, path, repository, parameters, variables, server, 0);
+  }
+
+  /** @param memoryLimitMb the run's memory limit for the worker's memory guard (CWDI-444); 0 for none */
+  public Outcome start(String workerId, String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
+      String repository, Map<String, String> parameters, Map<String, String> variables, ServerStart server,
+      int memoryLimitMb) {
     WorkerTarget target;
     try {
       target = dialer.target(advertisedUrl);
@@ -212,6 +219,9 @@ public class CarteClient {
       body.put("runId", server.runId());
       body.put("attempt", server.attempt());
       body.put("serverUrl", server.serverUrl());
+    }
+    if (memoryLimitMb > 0) {
+      body.put("memoryLimitMb", memoryLimitMb); // a worker without the guard ignores it
     }
 
     Access access = access(workerId, advertisedUrl);

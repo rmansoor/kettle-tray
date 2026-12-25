@@ -1670,6 +1670,12 @@ components:
         endedAt: { type: string, format: date-time }
         trayJobId: { type: string, description: 'Set when Tray dispatched the run (Carte variable `TRAY_JOB_ID`).' }
         usage: { $ref: '#/components/schemas/RunUsage' }
+        errorCode:
+          type: string
+          maxLength: 64
+          description: |
+            Why a failed run failed, as a code (CWDI-444). Tray takes only `memory_guard`: the worker's memory guard
+            stopped the run. Any other value is ignored.
 
     RunUsage:
       type: object
@@ -2124,6 +2130,9 @@ components:
           (`waitingCode` `all_busy`) and the worker is asked again after the server's Retry-After. Nothing is down, so
           `tray.server-runs.give-up-after` doesn't apply.
         * `timed_out`: it took longer than `timeoutSeconds`.
+        * `memory_guard`: the worker's memory guard stopped the run (CWDI-444), for any job. Either its estimated memory
+          went over its limit (`memoryLimitMb`, or `tray.runs.memory-limit-mb`), or the worker's memory was nearly full
+          and this run held the most; `error` says which. The job isn't queued again: it would do the same again.
         * `cancelled`: somebody cancelled the job.
       examples: [worker_restarted, worker_gone, not_reported, run_failed]
 
@@ -2290,6 +2299,16 @@ components:
             provide every step and job entry listed (a plugin listed without any is matched by its id). Workers that
             report no plugins (older than CWDI-364) aren't checked. While no worker has them the job waits with
             `missing_plugins`; with `timeoutSeconds`, it fails once that time has passed since it was submitted.
+        memoryLimitMb:
+          type: integer
+          minimum: 0
+          maximum: 1048576
+          description: |
+            The run's memory limit in MB (CWDI-444). The worker's memory guard stops the run, failing the job with
+            `memory_guard`, when its estimated memory goes over it. The estimate counts the rows waiting between steps
+            and the rows kept by Sort rows, Memory group by, Stream lookup, Database lookup's cache and Join rows; other
+            memory a step keeps isn't counted. Without it, `tray.runs.memory-limit-mb` applies; 0 is no limit. Workers
+            without the guard (a Tray plugin older than CWDI-444) ignore it.
 
     JobPlugin:
       type: object
