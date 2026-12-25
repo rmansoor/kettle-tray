@@ -97,6 +97,12 @@ public class Dispatcher {
 
   /** True when a worker started the job (or may have: see {@link Unknown}). */
   boolean dispatch(JobRow job) {
+    if (jobs.waitsForReturningWorker(job.jobId())) {
+      // CWDI-434: its last attempt was lost on a worker that has just come back; that worker's first heartbeat says
+      // whether the run is still going there. Sending the job now could run it twice.
+      log.debug("job {} waits for the first heartbeat of the worker it was lost on", job.jobId());
+      return false;
+    }
     // CWDI-329: a preview is short and someone waits for it; fair sharing doesn't hold it back.
     String held = job.preview() ? null : overLimit(job);
     if (held != null) {

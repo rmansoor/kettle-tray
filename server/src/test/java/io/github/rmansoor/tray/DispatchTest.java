@@ -464,6 +464,111 @@ class DispatchTest extends ApiTestSupport {
     assertThat(failStreak("w1")).as("a lost run counts toward resting its worker (CWDI-335)").isEqualTo(1);
   }
 
+  /** Loses w1's run of a 2-attempt job: w1 goes OFFLINE while it runs carte-1 and the job goes back in the queue. */
+  private String loseRunOnW1(String... alive) throws Exception {
+    String id = submit("\"maxAttempts\":2");
+    dispatcher.dispatchOnce();
+    assertThat(job(id).get("workerId").asText()).isEqualTo("w1");
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    silence("w1", Duration.ofSeconds(46), alive);
+    silence("w1", Duration.ofSeconds(15), alive);
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    assertThat(job(id).get("state").asText()).isEqualTo("QUEUED");
+    return id;
+  }
+
+  /** w1 comes back from a cut longer than its lease: the same process registers again ("Tray no longer knows"). */
+  private void w1ComesBack() throws Exception {
+    register(registration("w1", "w1", cartes.get("w1").url(), "{\"region\":\"eu\"}")).andExpect(status().isOk());
+  }
+
+  /** CWDI-434: the stress test's case. The run ended while w1 was cut off; Tray must not run the job again. */
+  @Test
+  void aReturningWorkersRunThatEndedMeanwhileEndsTheJobInsteadOfRunningItAgain() throws Exception {
+    StubCarte w1 = worker("w1", 0);
+    String id = loseRunOnW1();
+    assertThat(dispatcher.dispatchOnce()).as("no other worker").isZero();
+
+    w1ComesBack();
+    assertThat(dispatcher.dispatchOnce()).as("waits for w1's first heartbeat, which reports its runs").isZero();
+    assertThat(w1.bodies).hasSize(1);
+
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:01:20Z"));
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("FINISHED");
+    assertThat(j.get("workerId").asText()).isEqualTo("w1");
+    assertThat(j.get("carteId").asText()).isEqualTo("carte-1");
+    assertThat(j.get("attempts").asInt()).isEqualTo(1);
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    assertThat(w1.bodies).as("the pipeline ran once").hasSize(1);
+    JsonNode a = attempts(id);
+    assertThat(a).hasSize(2);
+    assertThat(a.get(0).get("outcome").asText()).isEqualTo("LOST");
+    assertThat(a.get(0).get("counted").asBoolean()).isFalse();
+    assertThat(a.get(0).get("error").asText()).endsWith("so Tray followed it again");
+    assertThat(a.get(1).get("outcome").asText()).isEqualTo("FINISHED");
+    assertThat(a.get(1).get("attempt").asInt()).isEqualTo(1);
+  }
+
+  @Test
+  void aReturningWorkersRunStillGoingIsFollowedAgain() throws Exception {
+    StubCarte w1 = worker("w1", 0);
+    String id = loseRunOnW1();
+    w1ComesBack();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("state").asText()).isEqualTo("RUNNING");
+    assertThat(dispatcher.dispatchOnce()).isZero();
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:01:20Z"));
+    assertThat(job(id).get("state").asText()).isEqualTo("FINISHED");
+    assertThat(w1.bodies).hasSize(1);
+  }
+
+  @Test
+  void aReturningWorkerWithoutTheRunLetsTheJobGoAgain() throws Exception {
+    StubCarte w1 = worker("w1", 0);
+    String id = loseRunOnW1();
+    w1ComesBack();
+    beatRuns("w1", 0, "");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(w1.bodies).hasSize(2);
+    assertThat(job(id).get("attempts").asInt()).isEqualTo(2);
+  }
+
+  /** CWDI-434: the job already went to another worker; the returning worker's copy is stopped, not run to the end. */
+  @Test
+  void whenTheJobWasSentAgainTheReturningWorkersRunIsStopped() throws Exception {
+    StubCarte w1 = worker("w1", 0);
+    StubCarte w2 = worker("w2", 3);
+    String id = loseRunOnW1("w2");
+    assertThat(dispatcher.dispatchOnce()).isEqualTo(1);
+    assertThat(job(id).get("workerId").asText()).isEqualTo("w2");
+
+    w1ComesBack();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    assertThat(job(id).get("workerId").asText()).as("the job stays with attempt 2").isEqualTo("w2");
+    supervisor.superviseOnce();
+    assertThat(w1.trayStops.size() + w1.stops.size()).as("w1 was asked to stop its copy").isEqualTo(1);
+    assertThat(w2.trayStops.size() + w2.stops.size()).isZero();
+    assertThat(attempts(id).get(0).get("error").asText()).endsWith("so Tray stopped it");
+    supervisor.superviseOnce();
+    assertThat(w1.trayStops.size() + w1.stops.size()).as("asked once").isEqualTo(1);
+  }
+
+  @Test
+  void whenTheJobWasSentAgainARunThatEndedMeanwhileIsOnRecord() throws Exception {
+    worker("w1", 0);
+    worker("w2", 3);
+    String id = loseRunOnW1("w2");
+    dispatcher.dispatchOnce();
+    w1ComesBack();
+    beatRuns("w1", 0, run("carte-1", id, "Finished", "2026-12-08T10:01:20Z"));
+    JsonNode j = job(id);
+    assertThat(j.get("workerId").asText()).isEqualTo("w2");
+    assertThat(j.get("state").asText()).isEqualTo("DISPATCHED");
+    assertThat(attempts(id).get(0).get("error").asText())
+        .endsWith("this run had ended FINISHED at 2026-12-08T10:01:20Z, so the pipeline may have run twice");
+  }
+
   private int failStreak(String workerId) {
     return jdbc.sql("SELECT fail_streak FROM tray_worker_rest WHERE worker_id = ?").param(workerId)
         .query(Integer.class).optional().orElse(0);
