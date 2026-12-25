@@ -83,7 +83,17 @@ public class Dispatcher {
   /** One pass over the queue; returns how many jobs a worker started. */
   public int dispatchOnce() {
     int started = 0;
-    for (JobRow job : jobs.findQueued(BATCH)) {
+    // CWDI-432: each start reads the head of the queue again. Starting a job takes a call to its worker, and the queue
+    // moves meanwhile: a job another owner queued now, or the fair turn that a start just gave away, comes next. A
+    // snapshot taken once would start the whole batch first. A job tried in this pass isn't tried again in it.
+    java.util.Set<String> tried = new java.util.HashSet<>();
+    for (int n = 0; n < BATCH; n++) {
+      JobRow job = jobs.findQueued(tried.size() + 1).stream()
+          .filter(j -> !tried.contains(j.jobId())).findFirst().orElse(null);
+      if (job == null) {
+        break;
+      }
+      tried.add(job.jobId());
       try {
         if (dispatch(job)) {
           started++;
