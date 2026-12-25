@@ -341,6 +341,14 @@ class DispatchTest extends ApiTestSupport {
     assertThat(j.get("error").asText()).isEqualTo("The run was stopped: it held about 3 MB, over its memory limit of 1 MB.");
     assertThat(j.get("attempts").asInt()).isEqualTo(1);
 
+    // CWDI-450: a run without a limit stopped for holding more than its share has a code of its own.
+    String shared = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 0, run("carte-1", shared, "Finished (with errors)", "2026-12-08T10:00:08Z").replace("}",
+        ",\"error\":\"The run was stopped: the worker was nearly out of memory\",\"errorCode\":\"memory_share\"}"));
+    assertThat(job(shared).get("state").asText()).isEqualTo("FAILED");
+    assertThat(job(shared).get("errorCode").asText()).isEqualTo("memory_share");
+
     // Any other code from a worker isn't taken: an ordinary failure has no code for a job that isn't a server run.
     String other = submit(null);
     dispatcher.dispatchOnce();

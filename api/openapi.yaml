@@ -1674,8 +1674,8 @@ components:
           type: string
           maxLength: 64
           description: |
-            Why a failed run failed, as a code (CWDI-444). Tray takes only `memory_guard`: the worker's memory guard
-            stopped the run. Any other value is ignored.
+            Why a failed run failed, as a code (CWDI-444). Tray takes only `memory_guard` and `memory_share` (CWDI-450):
+            the worker's memory guard stopped the run. Any other value is ignored.
 
     RunUsage:
       type: object
@@ -2135,6 +2135,9 @@ components:
         * `memory_guard`: the worker's memory guard stopped the run (CWDI-444), for any job. Either its estimated memory
           went over its limit (`memoryLimitMb`, or `tray.runs.memory-limit-mb`), or the worker's memory was nearly full
           and this run held the most; `error` says which. The job isn't queued again: it would do the same again.
+        * `memory_share`: the worker's memory guard stopped the run (CWDI-450), for any job. The run had no memory limit,
+          and while the worker's memory was nearly full it held more than its share (the worker's memory budget divided
+          by its slots). It may finish when the worker is less busy, or with a `memoryLimitMb` of its own.
         * `cancelled`: somebody cancelled the job.
       examples: [worker_restarted, worker_gone, not_reported, run_failed]
 
