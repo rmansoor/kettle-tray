@@ -97,6 +97,17 @@ public class OutOfMemoryAttribution {
         workerId, at, runs, attempts, jobs);
   }
 
+  /**
+   * Whether the worker ran out of memory after Tray sent it a run at {@code sentAt} (within the window before it, as
+   * the clocks of Tray and the worker may differ). For a run the worker never reported: it filled the memory before
+   * the worker's first heartbeat, and the new process doesn't have it.
+   */
+  public boolean ranOutOfMemoryAfter(String workerId, Instant sentAt) {
+    Timestamp last = jdbc.sql("SELECT last_oom_at FROM tray_worker WHERE worker_id = ?")
+        .param(workerId).query(Timestamp.class).optional().orElse(null);
+    return last != null && !last.toInstant().isBefore(sentAt.minus(props.attributionWindow()));
+  }
+
   private static Timestamp ts(Instant i) {
     return i == null ? null : Timestamp.from(i);
   }

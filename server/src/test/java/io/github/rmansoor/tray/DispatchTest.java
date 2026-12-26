@@ -1466,6 +1466,36 @@ class DispatchTest extends ApiTestSupport {
   }
 
   @Test
+  void aRunTheWorkerNeverReportedBecauseItRanOutOfMemorySaysSo() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    // The run filled the memory before the worker's first heartbeat; the worker's supervisor started it again at once.
+    clock.advance(Duration.ofSeconds(5));
+    comesBackFromOutOfMemory("w1", "2026-12-08T10:00:08Z", "2026-12-08T10:00:04Z");
+    assertThat(job(id).get("state").asText()).isEqualTo("DISPATCHED");
+
+    clock.advance(Duration.ofMinutes(2));
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_out_of_memory");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: " + OOM_WORDS);
+  }
+
+  @Test
+  void aRunSentAfterTheWorkerRanOutOfMemoryIsNotBlamedOnIt() throws Exception {
+    worker("w1", 0);
+    comesBackFromOutOfMemory("w1", "2026-12-08T10:00:08Z", "2026-12-08T09:50:00Z");
+    clock.advance(Duration.ofMinutes(10));
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    clock.advance(Duration.ofMinutes(2));
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    assertThat(job(id).get("errorCode").asText()).isEqualTo("not_reported");
+  }
+
+  @Test
   void theSameMarkerCountsOnceAndAStaleOneNotAtAll() throws Exception {
     worker("w1", 0);
     worker("w2", 4);

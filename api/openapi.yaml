@@ -2214,8 +2214,8 @@ components:
         * `worker_restarted`: the worker came back as a new process, which doesn't have the run.
         * `worker_gone`: the worker went offline or deregistered.
         * `worker_out_of_memory`: the worker ran out of memory and stopped, and the run didn't finish (CWDI-451). Tray
-          knows once the worker registers again and says so (`lastExit`); until then the run shows `worker_gone` or
-          `worker_restarted`. Set a memory limit (`memoryLimitMb`) or run it again; with `maxAttempts` the job tries
+          knows once the worker registers again and says so (`lastExit`); until then the run shows `worker_gone`. A run
+          the worker never reported because of it gets this code instead of `not_reported`. Set a memory limit (`memoryLimitMb`) or run it again; with `maxAttempts` the job tries
           again on another worker.
         * `not_reported`: Tray sent the job, and its worker didn't report the run within `tray.dispatch.ack-timeout`.
 
