@@ -55,6 +55,7 @@ public class RunService {
         log.warn("worker {} reported a run with a {}-character carteId; skipped", workerId, d.carteId().length());
         continue;
       }
+      String name = d.name() == null || d.name().isBlank() ? unnamed(workerId, d.carteId()) : cut(d.name(), 255);
       String error = d.error() == null || d.error().isBlank() ? null : cut(d.error(), MAX_ERROR);
       RunState state = RunState.fromCarte(d.status(), error);
       Instant startedAt = plausible(d.startedAt());
@@ -67,12 +68,29 @@ public class RunService {
       String failure = state == RunState.FAILED && Why.fromMemoryGuard(d.errorCode()) ? d.errorCode() : Why.RUN_FAILED;
       String code = server && state == RunState.FAILED ? failure : null;
       repo.upsert(new RunRow(
-          workerId, null, d.carteId(), trayJobId, d.kind(), cut(d.name(), 255), state, cut(d.status(), 64),
+          workerId, null, d.carteId(), trayJobId, d.kind(), name, state, cut(d.status(), 64),
           server ? null : error, code, startedAt, endedAt, now, now, sortAt));
       kept.onRun(workerId, d.carteId(), state, endedAt, now);
-      tracker.onRun(workerId, trayJobId, d.carteId(), cut(d.name(), 255), state, error, startedAt, endedAt, now,
+      tracker.onRun(workerId, trayJobId, d.carteId(), name, state, error, startedAt, endedAt, now,
           d.usage() == null ? null : d.usage().plausible(), failure); // CWDI-368, CWDI-444
     }
+  }
+
+  /** Runs reported without a name, already logged: each is logged once, not with every heartbeat. */
+  private final java.util.Set<String> unnamedLogged = java.util.Collections.newSetFromMap(
+      java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(16, 0.75f, false) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<String, Boolean> eldest) {
+          return size() > 1000;
+        }
+      }));
+
+  /** A run reported without a name (CWDI-458) is called by its Carte id, and logged once. */
+  private String unnamed(String workerId, String carteId) {
+    if (unnamedLogged.add(workerId + "/" + carteId)) {
+      log.warn("worker {} reported run {} without a name; it is called by its Carte id", workerId, carteId);
+    }
+    return carteId;
   }
 
   /**

@@ -258,4 +258,22 @@ class RunsApiTest extends ApiTestSupport {
           .header("Authorization", "Bearer " + token)).andExpect(status().isForbidden());
     }
   }
+
+  /** CWDI-458: a worker reported an unsaved pipeline with no name; Tray refused every heartbeat and took it offline. */
+  @Test
+  void aRunWithoutANameDoesNotCostTheWorkerItsHeartbeat() throws Exception {
+    online("w1");
+    beat("w1", beatWithRuns(1, 1, String.join(",",
+        run("c-1", "trans", "", "Finished (with errors)", "2026-12-08T09:59:00Z", "2026-12-08T10:00:10Z", null),
+        run("c-2", "job", "  ", "Running", "2026-12-08T09:59:30Z", null, null))))
+        .andExpect(status().isOk());
+    adminGet("/api/v1/runs")
+        .andExpect(jsonPath("$.runs", hasSize(2)))
+        .andExpect(jsonPath("$.runs[?(@.carteId == 'c-1')].name").value("c-1"))
+        .andExpect(jsonPath("$.runs[?(@.carteId == 'c-2')].name").value("c-2"));
+    clock.advance(Duration.ofSeconds(15));
+    beat("w1", beatWithRuns(2, 1, run("c-2", "job", "", "Running", "2026-12-08T09:59:30Z", null, null)))
+        .andExpect(status().isOk());
+    adminGet("/api/v1/workers/{id}", "w1").andExpect(jsonPath("$.state").value("ONLINE"));
+  }
 }
