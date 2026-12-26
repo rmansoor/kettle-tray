@@ -1663,7 +1663,11 @@ components:
       properties:
         carteId: { type: string, description: Carte object id. }
         kind: { $ref: '#/components/schemas/RunKind' }
-        name: { type: string }
+        name:
+          type: string
+          description: |
+            The run's name. A run without one (an unsaved pipeline, CWDI-458) is called by its `carteId`, and the
+            heartbeat is still taken; workers from CWDI-458 on send the file name or the Carte id instead.
         status: { type: string, description: 'Carte status word, e.g. `Finished (with errors)`.' }
         error: { type: string }
         startedAt: { type: string, format: date-time }

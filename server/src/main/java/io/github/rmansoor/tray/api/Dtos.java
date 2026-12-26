@@ -152,7 +152,8 @@ public final class Dtos {
   public record RunDelta(
       @NotBlank String carteId,
       @NotBlank @Pattern(regexp = "job|trans") String kind,
-      @NotBlank String name,
+      // CWDI-458: not @NotBlank. A blank name failed the whole heartbeat, and the worker went offline; RunService names it.
+      String name,
       @NotBlank String status,
       String error,
       Instant startedAt,
