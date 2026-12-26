@@ -260,7 +260,7 @@ States in `plugins status`: `in_step`, `differs`, `queued` (waiting its turn), `
 What a worker needs:
 
 - A Tray plugin with CWDI-366 and the Plugin Manager command line (`lib/helix-plugins-cli*.jar`). Other workers show `not_supported`.
-- To run as a service that starts it again after it exits: `helix-worker` from the worker package (systemd `Restart=always` on Linux, WinSW `onfailure restart` on Windows). A Carte started by hand stays stopped after the exit.
+- To run as a service that starts it again after it exits: `helix-worker` from the worker package (systemd `Restart=always` on Linux, WinSW `onfailure restart` on Windows). A worker started by hand (`worker.sh`, `worker.bat` or `carte.sh`) stays stopped after the exit: start it again, or run it as a service.
 - **Windows: restart-to-apply is unverified.** Reading the scripts, exit code 75 reaches WinSW (`Spoon.bat` and the `popd` in `Carte.bat` keep it, and `worker.bat` passes it on), but it hasn't been checked on a Windows host yet. Until it has, check a Windows worker after its first update.
 
 Tray serves a package to a worker only while the package is in that worker's wanted set and its update needs it, and writes each download to the audit log.
