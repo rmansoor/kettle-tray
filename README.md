@@ -223,6 +223,8 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | Run history and ended jobs | 14 days (configurable) |
 | Worker state history | 90 days |
 | Metrics | 1-minute buckets for 7 days, 1-hour roll-ups for 90 days |
+| Plugin packages (CWDI-366) | At most 200 MB each (`tray.plugins.max-package-mb`), kept in `data/plugin-packages` (`tray.plugins.dir`) |
+| Workers updating their plugins at once | 1 per wanted set (`tray.plugins.max-updating-per-label`) |
 
 ## Security
 
@@ -230,6 +232,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | --- | --- |
 | Carte → Tray | Bearer registration token (one per environment), plus the worker's own secret in `X-Tray-Worker-Secret`. The first registration of an id issues the secret (or stores one the worker brings); re-registering, heartbeats, draining itself and deregistering need it, so the shared token can't take over another worker. Tray's database has only a value to check it with. An admin resets a lost secret with `POST /api/v1/workers/{id}/reset-secret` |
 | Pentaho Server → Tray | Bearer admin service token from `tray.properties` |
+| Carte → Tray, plugin packages (CWDI-366) | Bearer registration token, plus the worker's own secret: only a package in that worker's wanted set, while its update needs it |
 | Scheduler / pipeline → Tray | Bearer submit token: `tray.submit-token`, or a named one (`tray.submitters.<name>`). Submit jobs, and read, cancel and follow the live events of the jobs it submitted (any job's, for admins). Every holder of `tray.submit-token` is the one submitter `submitter`: give each caller its own named token to keep their runs' events apart |
 | Carte → Tray, run events (CWDI-209) | Bearer registration token, plus the worker's signature in `X-Tray-Signature` (the CWDI-217 scheme, signed by the worker this time): Tray checks it with the worker's secret, so the secret doesn't travel and a push can't be replayed or changed. Only the worker a job is dispatched to, for its current Carte run, may push its events |
 | Tray → Carte | Cluster service account (Carte basic auth or JAAS) |
@@ -242,6 +245,57 @@ again on every connection and connects only to the address it checked (CWDI-183)
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).
+
+## Keeping worker plugins in step (CWDI-366)
+
+An admin chooses the plugins each worker label must have, and Tray brings its workers to them, one at a time, without
+cutting off a run.
+
+1. **Upload the packages.** `POST /api/v1/plugins/packages?file=<id>-<version>.hpk`, with the raw `.hpk` as the body.
+   - Tray reads only `helix-plugin.json`, from the zip's directory, without extracting anything. The entry may be at
+     most 64 KB, and the zip may have at most 10000 entries.
+   - The id and version must match the file name, and the kind must be `pdi` or `both`.
+   - Tray doesn't check signatures. Each worker checks a package against its own `trusted-keys.json` before it stages
+     it.
+2. **Set the wanted plugins** of `*` (every worker) or of a label written `key=value`:
+   `PUT /api/v1/plugins/wanted/region=eu-west` with `{"plugins": {"cdc-plugin": "1.3.0"}, "removeOthers": false}`.
+   - Versions are exact, and each must be an uploaded package.
+   - A worker's wanted plugins are the union of the sets its labels select. Two sets that want different versions of
+     one plugin are a **conflict** on that worker: it is shown, and nothing changes there.
+3. **Tray tells each worker that differs.** Its heartbeat ack carries `plugins`: the packages, each with a download
+   path. The worker:
+   - downloads them with its secret (`GET /api/v1/workers/{id}/plugin-packages/{sha256}`), checks them and stages them;
+   - drains itself and waits for its runs to end, with no time limit;
+   - exits, so that its launcher or service manager starts it again. Kettle applies the staged changes before it
+     loads its plugins (CWDI-361).
+
+   The worker reports each step in `Heartbeat.pluginSync`: `staging`, `waiting_for_runs`, `restarting` or `failed`.
+   When it registers again with the wanted plugins, it is in step.
+4. **Follow it** with `GET /api/v1/plugins/status`. Each worker a wanted set applies to has its changes and one state:
+   `in_step`, `differs`, `queued`, `staging`, `waiting_for_runs`, `restarting`, `failed`, `conflict` or
+   `not_supported`. A worker's Tray plugin must advertise `plugin-sync`.
+
+Rules:
+- **One worker per wanted set updates at a time** (`tray.plugins.max-updating-per-label`). The others are `queued`,
+  the lowest worker id first.
+- **A worker that is updating gets no new jobs.** Dispatch leaves it out with the reason "updating its plugins", and a
+  job waits for it as for a busy worker.
+- **A failed update isn't tried again** until the wanted set changes.
+- **Downloads are narrow.** A worker may download only a package in its wanted set, and only while its update needs
+  it. Every download is in the audit log, and so is every upload, wanted-set change and step of an update.
+- **What isn't covered:** Tray's restart in place (CWDI-459) restarts Carte inside the same JVM and stops runs, so a
+  plugin update doesn't use it.
+
+From the command line, with the Tray jar:
+
+```sh
+java -jar tray-server.jar plugins upload cdc-plugin-1.3.0.hpk --url https://tray.example --token-file ~/.tray-admin
+java -jar tray-server.jar plugins set-wanted region=eu-west wanted.json --url https://tray.example --token-file ~/.tray-admin
+java -jar tray-server.jar plugins status --url https://tray.example --token-file ~/.tray-admin
+```
+
+The admin token comes from `--token-file` (a file only you can read) or `TRAY_ADMIN_TOKEN`, never from an option value.
+`plugins` never starts a server.
 
 ## Signed calls to workers (CWDI-217)
 

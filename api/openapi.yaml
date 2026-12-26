@@ -1515,6 +1515,200 @@ paths:
         '413':
           description: The body is over 64 KiB.
 
+  /plugins/packages:
+    post:
+      tags: [admin]
+      operationId: uploadPluginPackage
+      summary: Upload a plugin package for workers (CWDI-366)
+      description: |
+        The raw `.hpk` is the body, and `file` is its name, `<id>-<version>.hpk`. Tray reads only `helix-plugin.json`
+        from the zip's directory, with nothing extracted: at most 64 KB, and a zip of at most 10000 entries. The id and
+        version must match the name, and the kind must be `pdi` or `both`. Tray doesn't check signatures: every worker
+        checks the package against its own trusted keys before it stages it. The same file again is answered as it
+        is; another file for an id and version Tray has is refused (409 `package_exists`). At most
+        `tray.plugins.max-package-mb` (default 200; 413 `package_too_large`).
+      parameters:
+        - { name: file, in: query, required: true, schema: { type: string, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '201':
+          description: The package, stored.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PluginPackage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413':
+          description: Larger than the limit.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Not a plugin package Tray workers take; the message says why.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    get:
+      tags: [admin]
+      operationId: listPluginPackages
+      summary: The uploaded plugin packages (CWDI-366)
+      responses:
+        '200':
+          description: Every package.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [packages]
+                properties:
+                  packages: { type: array, items: { $ref: '#/components/schemas/PluginPackage' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /plugins/packages/{sha256}:
+    parameters:
+      - { name: sha256, in: path, required: true, schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+    delete:
+      tags: [admin]
+      operationId: deletePluginPackage
+      summary: Delete a plugin package no wanted set uses (CWDI-366)
+      responses:
+        '204': { description: Deleted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /plugins/wanted:
+    get:
+      tags: [admin]
+      operationId: listWantedPlugins
+      summary: The wanted plugins per worker label (CWDI-366)
+      responses:
+        '200':
+          description: Every wanted set.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [wanted]
+                properties:
+                  wanted: { type: array, items: { $ref: '#/components/schemas/WantedSet' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /plugins/wanted/{selector}:
+    parameters:
+      - name: selector
+        in: path
+        required: true
+        description: '`*` for every worker, or `key=value` for the workers with that label.'
+        schema: { type: string, maxLength: 200 }
+    put:
+      tags: [admin]
+      operationId: setWantedPlugins
+      summary: Set the plugins a worker label must have (CWDI-366)
+      description: |
+        Exact versions only, each one a package uploaded to Tray (422 `package_missing` otherwise). A worker's wanted
+        plugins are the union of the sets its labels select; two that want different versions of one plugin are a
+        conflict on that worker, which then changes nothing. `removeOthers`: Plugin Manager plugins the sets don't
+        list are removed. Every change is in the audit log.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                plugins:
+                  type: object
+                  maxProperties: 64
+                  additionalProperties: { type: string }
+                  description: Plugin id to exact version.
+                removeOthers: { type: boolean, default: false }
+      responses:
+        '200':
+          description: The wanted set.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WantedSet' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422':
+          description: A version that isn't an uploaded package.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      tags: [admin]
+      operationId: deleteWantedPlugins
+      summary: Forget a label's wanted plugins (CWDI-366)
+      responses:
+        '204': { description: Forgotten; its workers keep what they have. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /plugins/status:
+    get:
+      tags: [admin]
+      operationId: pluginStatus
+      summary: Each worker's plugins against its wanted sets (CWDI-366)
+      description: |
+        Workers no wanted set applies to aren't listed. `state`: `in_step`; `differs` (it is told in its heartbeat);
+        `queued` (another worker with a wanted set in common is updating first; `tray.plugins.max-updating-per-label`,
+        default 1); `staging`, `waiting_for_runs` (with `waitingRuns`) and `restarting` (it is updating, and gets no new
+        jobs); `failed` (with the reason; not tried again until the wanted set changes); `conflict`; `not_supported`
+        (its Tray plugin doesn't advertise `plugin-sync`).
+      responses:
+        '200':
+          description: Every worker a wanted set applies to.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [workers]
+                properties:
+                  workers: { type: array, items: { $ref: '#/components/schemas/PluginStatus' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /workers/{id}/plugin-packages/{sha256}:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+      - { name: sha256, in: path, required: true, schema: { type: string } }
+      - $ref: '#/components/parameters/WorkerSecret'
+    get:
+      tags: [worker]
+      operationId: downloadPluginPackage
+      summary: A worker downloads a plugin package its update needs (CWDI-366)
+      description: |
+        With the registration token and the worker's own secret. Only a package in the worker's wanted set, and only
+        while its update needs it (`differs` and told, or `staging`); 404 otherwise. Every download is in the audit
+        log.
+      security:
+        - registrationToken: []
+      responses:
+        '200':
+          description: The package.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
 components:
   securitySchemes:
     registrationToken:
@@ -1799,6 +1993,7 @@ components:
           type: array
           maxItems: 500
           items: { $ref: '#/components/schemas/RunDelta' }
+        pluginSync: { $ref: '#/components/schemas/PluginSyncReport' }
 
     HeartbeatAck:
       type: object
@@ -1812,6 +2007,7 @@ components:
         leaseSeconds: { type: integer, minimum: 1 }
         heartbeatSeconds: { type: integer, minimum: 1 }
         acceptedSeq: { type: integer, minimum: 0 }
+        plugins: { $ref: '#/components/schemas/PluginDirective' }
 
     WorkerSnapshot:
       type: object
@@ -2662,6 +2858,102 @@ components:
             `mixed` otherwise (for instance while a pipeline's runs move to workers that measure).
         allocatedBytes: { type: integer, minimum: 0, description: 'Median memory a run allocated, as its workers measured it; absent with fewer than 3 such runs.' }
         allocatedBasedOnRuns: { type: integer, minimum: 0, description: Finished runs whose worker measured their allocated memory. }
+
+    PluginPackage:
+      type: object
+      additionalProperties: false
+      required: [sha256, id, version, kind, fileName, size]
+      properties:
+        sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+        id: { type: string }
+        version: { type: string }
+        kind: { type: string, enum: [pdi, both] }
+        fileName: { type: string }
+        size: { type: integer, minimum: 1 }
+        uploadedAt: { type: string, format: date-time }
+        uploadedBy: { type: string }
+
+    WantedSet:
+      type: object
+      additionalProperties: false
+      required: [selector, plugins, removeOthers]
+      properties:
+        selector: { type: string, description: '`*` or `key=value`.' }
+        plugins: { type: object, additionalProperties: { type: string }, description: Plugin id to exact version. }
+        removeOthers: { type: boolean }
+        updatedAt: { type: string, format: date-time }
+        updatedBy: { type: string }
+
+    PluginStatus:
+      type: object
+      additionalProperties: false
+      required: [workerId, state, selectors, wanted, changes]
+      properties:
+        workerId: { $ref: '#/components/schemas/WorkerIdValue' }
+        name: { type: string }
+        labels: { type: object, additionalProperties: { type: string } }
+        selectors: { type: array, items: { type: string }, description: The wanted sets that apply to it. }
+        wanted: { type: object, additionalProperties: { type: string } }
+        removeOthers: { type: boolean }
+        reported:
+          type: [object, 'null']
+          additionalProperties: { type: string }
+          description: The Plugin Manager plugins it reported at registration; null when it reported none.
+        changes:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, id]
+            properties:
+              kind: { type: string, enum: [install, change, remove] }
+              id: { type: string }
+              from: { type: [string, 'null'] }
+              to: { type: [string, 'null'] }
+        state:
+          type: string
+          enum: [in_step, differs, queued, staging, waiting_for_runs, restarting, failed, conflict, not_supported]
+        message: { type: [string, 'null'] }
+        waitingRuns: { type: [integer, 'null'], minimum: 0 }
+        since: { type: [string, 'null'], format: date-time }
+        wantedId: { type: [string, 'null'], description: A fingerprint of its wanted plugins; reports name it. }
+
+    PluginDirective:
+      type: object
+      additionalProperties: false
+      required: [wantedId, wanted, removeOthers]
+      description: |
+        CWDI-366: the plugins this worker is to have, in the heartbeat ack while it differs from its wanted set (and
+        isn't queued) or is updating, and only for a worker that advertises `plugin-sync`. The worker downloads each
+        package from `download` with its secret, checks it against its own trusted keys and stages it, drains itself,
+        waits for its runs to end, and exits so that its next start applies the changes. It reports each step in
+        `Heartbeat.pluginSync` with this `wantedId`.
+      properties:
+        wantedId: { type: string }
+        removeOthers: { type: boolean }
+        wanted:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, version, sha256, size, download]
+            properties:
+              id: { type: string }
+              version: { type: string }
+              sha256: { type: string, pattern: '^[0-9a-f]{64}$' }
+              size: { type: integer, minimum: 1 }
+              download: { type: string, description: 'A path on Tray: GET it with the worker secret.' }
+
+    PluginSyncReport:
+      type: object
+      additionalProperties: false
+      required: [wantedId, state]
+      description: How the worker's plugin update goes (CWDI-366), for the `wantedId` of the ack it acts on.
+      properties:
+        wantedId: { type: string, maxLength: 64 }
+        state: { type: string, enum: [staging, waiting_for_runs, restarting, failed] }
+        message: { type: string, maxLength: 500 }
+        waitingRuns: { type: integer, minimum: 0 }
 
     Error:
       type: object

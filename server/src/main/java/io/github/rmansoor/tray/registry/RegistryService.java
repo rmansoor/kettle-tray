@@ -74,6 +74,7 @@ public class RegistryService {
   private final WorkerRest rest;
 
   private final WorkerRestarts restarts;
+  private final io.github.rmansoor.tray.plugins.PluginSync pluginSync;
   private final OutOfMemoryAttribution oom;
 
   public RegistryService(
@@ -81,7 +82,8 @@ public class RegistryService {
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
       ApplicationEventPublisher events, ServerRunApprovals serverRuns,
       io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest, WorkerRestarts restarts,
-      OutOfMemoryAttribution oom) {
+      OutOfMemoryAttribution oom, io.github.rmansoor.tray.plugins.PluginSync pluginSync) {
+    this.pluginSync = pluginSync;
     this.restarts = restarts;
     this.oom = oom;
     this.serverRuns = serverRuns;
@@ -237,7 +239,15 @@ public class RegistryService {
     if (freed) {
       events.publishEvent(new SlotsFreed(workerId)); // heard once this heartbeat is committed
     }
-    return ack(state, w.desiredState(), hb.seq());
+    // CWDI-366: how its plugin update goes, and what it is to have
+    io.github.rmansoor.tray.plugins.PluginSync.Directive plugins = null;
+    if (state != WorkerState.PENDING) {
+      var r = hb.pluginSync();
+      pluginSync.afterHeartbeat(workerId, r == null ? null
+          : new io.github.rmansoor.tray.plugins.PluginSync.Report(r.wantedId(), r.state(), r.message(), r.waitingRuns()));
+      plugins = pluginSync.directive(workerId);
+    }
+    return ack(state, w.desiredState(), hb.seq(), plugins);
   }
 
   /** A run in the heartbeat has ended, or fewer slots are busy than in the last one. */
@@ -364,6 +374,11 @@ public class RegistryService {
    * Heartbeats and deregistration need the worker's secret. A worker whose secret an admin reset gets 404, so it
    * registers again and receives a new one.
    */
+  /** Refuses a call that doesn't carry this worker's secret (401/403), as for its heartbeats (CWDI-366 downloads). */
+  public void checkWorkerSecret(String workerId, String presentedSecret) {
+    checkSecret(workerId, presentedSecret);
+  }
+
   private void checkSecret(String workerId, String presentedSecret) {
     String storedHash = repo.findSecretHash(workerId);
     if (storedHash == null) {
@@ -555,8 +570,13 @@ public class RegistryService {
   }
 
   private HeartbeatAck ack(WorkerState state, WorkerState desired, long acceptedSeq) {
+    return ack(state, desired, acceptedSeq, null);
+  }
+
+  private HeartbeatAck ack(WorkerState state, WorkerState desired, long acceptedSeq,
+      io.github.rmansoor.tray.plugins.PluginSync.Directive plugins) {
     WorkerState desiredState = state == WorkerState.PENDING ? null : desired;
-    return new HeartbeatAck(state, desiredState, props.leaseSeconds(), props.heartbeatSeconds(), acceptedSeq);
+    return new HeartbeatAck(state, desiredState, props.leaseSeconds(), props.heartbeatSeconds(), acceptedSeq, plugins);
   }
 
   /** Tray signs its calls to a worker whose plugin can check the signature (CWDI-217). */
@@ -571,8 +591,12 @@ public class RegistryService {
   public static final String ROWS = "rows";
   /** The worker restarts in place, or says it is there, through a signed call (CWDI-459). */
   public static final String WORKER_RESTART = "worker-restart";
+  /**
+   * Known with signed dispatch. {@code plugin-sync} (CWDI-366): the worker keeps its plugins in step with its wanted
+   * set; Tray makes no call to it, but only a worker plugin that signs is new enough to do it.
+   */
   private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS, RUN_CONTROL, ROWS,
-      ServerRunApprovals.SERVER_RUNS_ONLY, WORKER_RESTART);
+      ServerRunApprovals.SERVER_RUNS_ONLY, WORKER_RESTART, io.github.rmansoor.tray.plugins.PluginSync.CAPABILITY);
 
   /** Known capabilities only, in a stable order, comma-separated; null for none. */
   static String writeCapabilities(List<String> capabilities) {

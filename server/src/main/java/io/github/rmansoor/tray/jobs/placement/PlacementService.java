@@ -47,6 +47,20 @@ public class PlacementService {
   public static final String KEPT_FOR_PREVIEWS = "no free slot (%d kept for previews)";
 
   private final int previewSlots;
+  /** CWDI-366: workers updating their plugins get no new jobs. Null in tests that build this by hand. */
+  private io.github.rmansoor.tray.plugins.PluginSync pluginSync;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void pluginSync(io.github.rmansoor.tray.plugins.PluginSync pluginSync) {
+    this.pluginSync = pluginSync;
+  }
+
+  /** Workers updating their plugins (CWDI-366), as reasons not to place a job on them. */
+  private void updating(Map<String, String> cannot) {
+    if (pluginSync != null) {
+      pluginSync.updating().forEach(id -> cannot.putIfAbsent(id, io.github.rmansoor.tray.plugins.PluginSync.UPDATING));
+    }
+  }
 
   @org.springframework.beans.factory.annotation.Autowired
   public PlacementService(WorkerRepository workers, JobRepository jobs, PlacementPolicy policy, JsonMapper json,
@@ -76,6 +90,7 @@ public class PlacementService {
   @Transactional(readOnly = true)
   public PlacementDecision place(JobRow job, Set<String> excluded, Map<String, String> paused, Long expectedHeapBytes) {
     Map<String, String> cannot = new HashMap<>(paused);
+    updating(cannot);
     Set<String> forServerRuns = new java.util.HashSet<>();
     for (WorkerRow w : workers.findAll()) {
       String why = problem(job, w);
@@ -137,7 +152,9 @@ public class PlacementService {
 
   private PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
       Set<String> excluded, Long expectedHeapBytes, Map<String, String> cannot) {
-    PlacementDecision d = policy.place(requiredLabels, preferredLabels, loads(), excluded, expectedHeapBytes, cannot);
+    Map<String, String> all = new HashMap<>(cannot);
+    updating(all);
+    PlacementDecision d = policy.place(requiredLabels, preferredLabels, loads(), excluded, expectedHeapBytes, all);
     log.debug("placement {} -> {}", requiredLabels, d.reason());
     return d;
   }
