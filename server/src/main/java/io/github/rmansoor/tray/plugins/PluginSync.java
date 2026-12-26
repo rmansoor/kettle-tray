@@ -311,7 +311,8 @@ public class PluginSync {
       if (state == State.RESTARTING && restartedSince(w, stored)) {
         // it started again and still differs: the staged changes didn't bring the wanted plugins
         state = State.FAILED;
-        message = "after its restart the worker still doesn't have the wanted plugins";
+        message = "it restarted to apply the staged plugins but came back with the old ones: the staged changes were "
+            + "lost or not applied; it isn't told again until the wanted set changes";
       }
     } else {
       state = State.DIFFERS;
