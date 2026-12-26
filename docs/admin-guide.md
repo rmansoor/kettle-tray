@@ -239,6 +239,32 @@ Changing a worker's labels ends its approval for server runs.
 
 A worker whose plugin is too old to report plugins shows "Not reported", and Tray doesn't check it.
 
+### Keep worker plugins in step
+
+Tray can install, update and remove plugins on workers for you. You upload plugin packages (`.hpk`) to Tray and say, per label, which exact versions the workers must have: a **wanted set**. `*` is for every worker, `key=value` for the workers with that label. A worker's wanted plugins are all the sets its labels select. Two sets that want different versions of one plugin are a **conflict**: shown, and nothing changes on that worker.
+
+Use the command line of the Tray jar, with the admin token in a file only you can read (`--token-file`) or in `TRAY_ADMIN_TOKEN`:
+
+```
+java -jar tray-server.jar plugins upload cdc-plugin-1.3.0.hpk --url https://tray.example.com --token-file ~/.tray-admin
+java -jar tray-server.jar plugins set-wanted region=eu-west wanted.json --url https://tray.example.com --token-file ~/.tray-admin
+java -jar tray-server.jar plugins status --url https://tray.example.com --token-file ~/.tray-admin
+```
+
+`wanted.json` is `{"plugins": {"cdc-plugin": "1.3.0"}, "removeOthers": false}`. With `removeOthers: true`, the worker also removes the plugins it has that no set wants.
+
+A worker that differs gets the packages in its heartbeat replies, checks each one against **its own** trusted keys, and stages the changes. It then takes no new runs, waits for its running work with no time limit, says it is restarting, and exits with code **75**. Its service starts it again and the staged changes apply before Carte loads its plugins. When it registers with the wanted plugins it is in step. If it comes back with the old plugins (the staged changes were lost), it is marked **failed** and isn't asked again until the wanted set changes. A refused package (bad signature, for example) also ends in **failed**, with the reason, and leaves the worker as it was.
+
+States in `plugins status`: `in_step`, `differs`, `queued` (waiting its turn), `staging`, `waiting_for_runs`, `restarting`, `failed`, `conflict`, `not_supported`. A worker in `staging`, `waiting_for_runs` or `restarting` gets no new jobs. At most `tray.plugins.max-updating-per-label` workers sharing a wanted set update at once, so the label keeps capacity.
+
+What a worker needs:
+
+- A Tray plugin with CWDI-366 and the Plugin Manager command line (`lib/helix-plugins-cli*.jar`). Other workers show `not_supported`.
+- To run as a service that starts it again after it exits: `helix-worker` from the worker package (systemd `Restart=always` on Linux, WinSW `onfailure restart` on Windows). A Carte started by hand stays stopped after the exit.
+- **Windows: restart-to-apply is unverified.** Reading the scripts, exit code 75 reaches WinSW (`Spoon.bat` and the `popd` in `Carte.bat` keep it, and `worker.bat` passes it on), but it hasn't been checked on a Windows host yet. Until it has, check a Windows worker after its first update.
+
+Tray serves a package to a worker only while the package is in that worker's wanted set and its update needs it, and writes each download to the audit log.
+
 ## How Tray places runs
 
 Every 2 seconds (`tray.dispatch.interval`), and at once when a slot comes free, Tray sends queued runs to workers.
@@ -418,6 +444,9 @@ Every setting can be an environment variable: upper case, with `.` and `-` repla
 | `tray.placement.rest-after` | `3` | Failures in a row before a worker rests |
 | `tray.placement.rest-min`, `tray.placement.rest-max` | `5m`, `1h` | First and longest rest |
 | `tray.history.prune-interval` | `1h` | How often run-time history of pipelines not run for 90 days is dropped |
+| `tray.plugins.dir` | `data/plugin-packages` | Where uploaded plugin packages are kept |
+| `tray.plugins.max-package-mb` | `200` | Largest plugin package an admin may upload |
+| `tray.plugins.max-updating-per-label` | `1` | Workers sharing a wanted set that update at once |
 
 ### Fair sharing, allowed folders, rows
 

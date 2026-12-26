@@ -281,7 +281,30 @@ class PluginSyncApiTest extends ApiTestSupport {
     worker("w1", "{\"region\":\"eu-west\"}", true, "2026-12-08T10:05:00Z", "cdc-plugin", "1.2.0");
     JsonNode s = syncStatus("w1");
     assertThat(s.path("state").asText()).isEqualTo("failed");
-    assertThat(s.path("message").asText()).contains("after its restart");
+    assertThat(s.path("message").asText()).contains("came back with the old ones");
+    // no loop: it isn't told again, it isn't left out of dispatch, and that holds through more heartbeats
+    for (int i = 0; i < 3; i++) {
+      assertThat(syncBeat("w1", null).has("plugins")).isFalse();
+    }
+    assertThat(syncStatus("w1").path("state").asText()).isEqualTo("failed");
+    assertThat(placement.place(Map.of(), Set.of()).placed()).isTrue();
+    download("w1", sha(hpk("cdc-plugin", "1.3.0", "pdi")), secrets.get("w1")).andExpect(status().isNotFound());
+  }
+
+  @Test
+  void aWorkerThatRestartedForAnotherReasonWhileUpdatingStartsOver() throws Exception {
+    upload("cdc-plugin-1.3.0.hpk", hpk("cdc-plugin", "1.3.0", "pdi")).andExpect(status().isCreated());
+    worker("w1", "{\"region\":\"eu-west\"}", true, "2026-12-08T09:59:50Z", "cdc-plugin", "1.2.0");
+    wanted("*", "{\"plugins\":{\"cdc-plugin\":\"1.3.0\"}}").andExpect(status().isOk());
+    String wantedId = syncBeat("w1", null).path("plugins").path("wantedId").asText();
+    syncBeat("w1", "{\"wantedId\":\"" + wantedId + "\",\"state\":\"waiting_for_runs\",\"waitingRuns\":1}");
+    assertThat(placement.place(Map.of(), Set.of()).placed()).isFalse();
+    // it crashed and came back, still with 1.2.0: not stuck waiting for runs, and not a failed update
+    clock.set(T0.plusSeconds(60));
+    worker("w1", "{\"region\":\"eu-west\"}", true, "2026-12-08T10:05:00Z", "cdc-plugin", "1.2.0");
+    assertThat(syncStatus("w1").path("state").asText()).isEqualTo("differs");
+    assertThat(syncBeat("w1", null).path("plugins").path("wantedId").asText()).isEqualTo(wantedId);
+    assertThat(placement.place(Map.of(), Set.of()).placed()).as("it takes jobs until it starts again").isTrue();
   }
 
   @Test
