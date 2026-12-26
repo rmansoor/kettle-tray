@@ -250,6 +250,52 @@ class WorkerRunCall {
     return interpret(q, answer);
   }
 
+  /** What a worker answered to a call about itself, not one of its runs (CWDI-459): the status and the JSON object. */
+  public record Reply(int status, JsonNode answer) {}
+
+  /**
+   * A signed call about the worker itself (CWDI-459). Unlike {@link #ask}, every status comes back to the caller; only
+   * a worker that can't be reached throws ({@code worker_unreachable}), or, for a call that changes something and was
+   * sent but not answered, {@code <code>_unknown}.
+   */
+  Reply call(Question q, Ready ready, Map<String, Object> ask, Duration limit) {
+    byte[] body = json.writeValueAsString(ask).getBytes(StandardCharsets.UTF_8);
+    HttpPost post = new HttpPost(ready.target().resolve(q.path()));
+    post.setEntity(new ByteArrayEntity(body, ContentType.APPLICATION_JSON));
+    post.setHeader("Accept", "application/json");
+    post.setHeader(CarteSigner.HEADER,
+        CarteSigner.sign(ready.secretHash(), "POST", q.path(), body, clock.instant().getEpochSecond()));
+    Future<?> deadline = deadlines.schedule(post::abort, limit.toMillis(), TimeUnit.MILLISECONDS);
+    Answer answer;
+    try {
+      answer = dialer.execute(ready.target(), post, response -> new Answer(response.getCode(),
+          response.getEntity() == null ? new byte[0] : response.getEntity().getContent().readNBytes(q.maxAnswer() + 1)));
+    } catch (WorkerAddressRefused e) {
+      throw workerUnreachable(e.getMessage());
+    } catch (ConnectTimeoutException | ConnectException | NoRouteToHostException | UnknownHostException e) {
+      throw workerUnreachable(e.getClass().getSimpleName());
+    } catch (IOException e) {
+      if (q.changes() && !post.isAborted()) {
+        throw conflict(q.code() + "_unknown", "The worker was asked but didn't answer, so Tray can't say whether it "
+            + "took it.");
+      }
+      if (q.changes()) {
+        throw conflict(q.code() + "_unknown", "The worker was asked but didn't answer within " + limit.toMillis()
+            + " ms, so Tray can't say whether it took it.");
+      }
+      throw workerUnreachable(post.isAborted() ? "it didn't answer within " + limit.toMillis() + " ms"
+          : e.getClass().getSimpleName());
+    } finally {
+      deadline.cancel(false);
+    }
+    return new Reply(answer.status(), answer.body().length > q.maxAnswer() ? null : parse(answer.body()));
+  }
+
+  /** The worker isn't there, as far as Tray can tell. */
+  static ApiException workerUnreachable(String why) {
+    return conflict("worker_unreachable", "Tray couldn't reach the worker at its address: " + why + ".");
+  }
+
   private record Answer(int status, byte[] body) {}
 
   /** Carries a streamed answer's result past the HTTP client, which would otherwise read the answer to its end. */
