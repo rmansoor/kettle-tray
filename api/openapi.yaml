@@ -1637,6 +1637,20 @@ components:
         startedAt: { type: string, format: date-time }
         capabilities: { $ref: '#/components/schemas/Capabilities' }
         plugins: { $ref: '#/components/schemas/WorkerPlugins' }
+        lastExit:
+          type: object
+          additionalProperties: false
+          required: [reason, at]
+          description: |
+            How the worker's previous process ended, when the worker knows (CWDI-451). Only `out_of_memory` for now:
+            the Java process ran out of memory and stopped, and its start script left a marker file whose time is `at`.
+            Tray takes it only from a registration signed with the worker's own secret, once per `at`, and ignores an
+            `at` before the previous process started. Runs Tray lost from that worker within
+            `tray.oom.attribution-window` (default 2 minutes) before or after `at`, and runs the new process ended,
+            get `worker_out_of_memory`.
+          properties:
+            reason: { type: string, enum: [out_of_memory] }
+            at: { type: string, format: date-time }
         runKeys:
           type: array
           maxItems: 2
@@ -2199,6 +2213,10 @@ components:
 
         * `worker_restarted`: the worker came back as a new process, which doesn't have the run.
         * `worker_gone`: the worker went offline or deregistered.
+        * `worker_out_of_memory`: the worker ran out of memory and stopped, and the run didn't finish (CWDI-451). Tray
+          knows once the worker registers again and says so (`lastExit`); until then the run shows `worker_gone`. A run
+          the worker never reported because of it gets this code instead of `not_reported`. Set a memory limit (`memoryLimitMb`) or run it again; with `maxAttempts` the job tries
+          again on another worker.
         * `not_reported`: Tray sent the job, and its worker didn't report the run within `tray.dispatch.ack-timeout`.
 
         A run of the Pentaho Server has no sentence in Tray, only a code, so these come for it as well:

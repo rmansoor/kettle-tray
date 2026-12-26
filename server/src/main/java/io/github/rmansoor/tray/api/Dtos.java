@@ -40,14 +40,15 @@ public final class Dtos {
       @Size(max = 16) List<@Size(max = 64) String> capabilities,
       @Size(max = 256) List<@Valid @NotNull WorkerPlugin> plugins,
       @Size(max = 2) List<@Valid RunKey> runKeys,
-      @Valid RestartNote restart) {
+      @Valid RestartNote restart,
+      @Valid LastExit lastExit) {
 
-    /** A registration that isn't the first after a restart Tray asked for. */
+    /** A registration that isn't the first after a restart Tray asked for, without word of how the last process ended. */
     public Registration(String workerId, String name, String advertisedUrl, String pdiVersion, String javaVersion,
         String os, Integer cpuCores, Long maxHeapBytes, Integer slots, Map<String, String> labels, Instant startedAt,
         List<String> capabilities, List<WorkerPlugin> plugins, List<RunKey> runKeys) {
       this(workerId, name, advertisedUrl, pdiVersion, javaVersion, os, cpuCores, maxHeapBytes, slots, labels,
-          startedAt, capabilities, plugins, runKeys, null);
+          startedAt, capabilities, plugins, runKeys, null, null);
     }
 
     /** The registration of a worker that offers no keys for server runs. */
@@ -55,7 +56,7 @@ public final class Dtos {
         String os, Integer cpuCores, Long maxHeapBytes, Integer slots, Map<String, String> labels, Instant startedAt,
         List<String> capabilities) {
       this(workerId, name, advertisedUrl, pdiVersion, javaVersion, os, cpuCores, maxHeapBytes, slots, labels,
-          startedAt, capabilities, null, null, null);
+          startedAt, capabilities, null, null, null, null);
     }
   }
 
@@ -86,6 +87,14 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) Instant requestedAt,
       @JsonInclude(JsonInclude.Include.NON_NULL) String note,
       @JsonInclude(JsonInclude.Include.NON_NULL) Instant noteAt) {}
+
+  /**
+   * How the worker's previous process ended, when it knows (CWDI-451): {@code out_of_memory}, from a marker the JVM
+   * wrote as it ran out of memory ({@code -XX:OnOutOfMemoryError}); {@code at} is when.
+   */
+  public record LastExit(
+      @NotBlank @Pattern(regexp = "^out_of_memory$") String reason,
+      @NotNull Instant at) {}
 
   /**
    * A public key of the worker for server runs, as a JWK (RFC 7517). {@code d} is only read to refuse a key that

@@ -74,13 +74,16 @@ public class RegistryService {
   private final WorkerRest rest;
 
   private final WorkerRestarts restarts;
+  private final OutOfMemoryAttribution oom;
 
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
       ApplicationEventPublisher events, ServerRunApprovals serverRuns,
-      io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest, WorkerRestarts restarts) {
+      io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest, WorkerRestarts restarts,
+      OutOfMemoryAttribution oom) {
     this.restarts = restarts;
+    this.oom = oom;
     this.serverRuns = serverRuns;
     this.rest = rest;
     this.history = history;
@@ -168,6 +171,14 @@ public class RegistryService {
       // CWDI-459: only from a worker that proved its own secret, so nobody else can end or label its restart
       if (storedHash != null) {
         restarts.registered(r.workerId(), r.restart(), now);
+      }
+      // CWDI-451: the same, so nobody else can relabel its runs
+      if (r.lastExit() != null) {
+        if (storedHash != null) {
+          oom.attribute(r.workerId(), r.lastExit(), existing.startedAt(), now);
+        } else {
+          audit.warn("worker={} reported how its last process ended without a secret Tray knows: ignored", r.workerId());
+        }
       }
     }
     if (!java.util.Objects.equals(newHash, storedHash)) {

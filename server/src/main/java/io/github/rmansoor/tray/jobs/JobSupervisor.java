@@ -3,6 +3,7 @@ package io.github.rmansoor.tray.jobs;
 import io.github.rmansoor.tray.config.TrayProperties;
 import io.github.rmansoor.tray.events.RunEventBuffer;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
+import io.github.rmansoor.tray.registry.OutOfMemoryAttribution;
 import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.registry.WorkerRest;
 import io.github.rmansoor.tray.registry.WorkerRepository.WorkerRow;
@@ -50,6 +51,13 @@ public class JobSupervisor {
    * start, as its worker couldn't report the run while Tray was down.
    */
   private final Instant startedAt;
+  private OutOfMemoryAttribution oom;
+
+  /** CWDI-451: tells a run lost to the worker running out of memory from one it simply didn't report. */
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void setOutOfMemoryAttribution(OutOfMemoryAttribution oom) {
+    this.oom = oom;
+  }
 
   public JobSupervisor(JobRepository jobs, WorkerRepository workers, CarteClient carte, TrayProperties props,
       Clock clock, TransactionTemplate tx, RunEventBuffer eventBuffer, WorkerRest rest, StrayRuns strays) {
@@ -77,8 +85,11 @@ public class JobSupervisor {
             LostReason.WORKER_GONE, now) ? 1 : 0;
       } else if (job.state() == JobState.DISPATCHED && job.dispatchedAt() != null
           && !later(job.dispatchedAt(), startedAt).plus(props.dispatch().ackTimeout()).isAfter(now)) {
-        changed += lose(job, "worker " + job.workerId() + " didn't report the run within "
-            + human(props.dispatch().ackTimeout()), LostReason.NOT_REPORTED, now) ? 1 : 0;
+        // CWDI-451: the worker ran out of memory before it reported the run, and came back without it
+        changed += (oom != null && oom.ranOutOfMemoryAfter(job.workerId(), job.dispatchedAt())
+            ? lose(job, OutOfMemoryAttribution.WORDS, LostReason.WORKER_OUT_OF_MEMORY, now)
+            : lose(job, "worker " + job.workerId() + " didn't report the run within "
+                + human(props.dispatch().ackTimeout()), LostReason.NOT_REPORTED, now)) ? 1 : 0;
       } else if (timedOut(job, now) && !worker.map(carte::mustWaitFor).orElse(false)) { // or the run would go on
         changed += timeOut(job, worker.orElse(null), now) ? 1 : 0;
       }
