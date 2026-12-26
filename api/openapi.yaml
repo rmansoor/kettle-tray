@@ -381,7 +381,7 @@ paths:
                 properties:
                   reachable: { type: boolean }
                   restarting: { type: boolean, description: Present when reachable. }
-                  why: { type: string, description: Why not, when not reachable. }
+                  why: { type: string, description: 'Why not, when not reachable.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
