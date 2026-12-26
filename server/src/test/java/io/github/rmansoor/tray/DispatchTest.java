@@ -1396,4 +1396,86 @@ class DispatchTest extends ApiTestSupport {
     assertThat(j.get("placement").asText()).contains("has 1 of 1 preferred labels (zone=eu-1)");
     assertThat(far.bodies).isEmpty();
   }
+
+  // ---- CWDI-451: a worker that ran out of memory says so when it registers again.
+
+  private static final String OOM_WORDS = "The worker ran out of memory and stopped; the run did not finish. Set a memory "
+      + "limit or run it again. The job can be set to try again on another worker (maxAttempts).";
+
+  /** w1 registers again from a new process, saying its last one ran out of memory at {@code at}. */
+  private void comesBackFromOutOfMemory(String id, String startedAt, String at) throws Exception {
+    register(registration(id, id, cartes.get(id).url(), "{\"region\":\"eu\"}")
+        .replace("\"startedAt\":\"2026-12-08T09:59:50Z\"",
+            "\"startedAt\":\"" + startedAt + "\",\"lastExit\":{\"reason\":\"out_of_memory\",\"at\":\"" + at + "\"}"))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  void aRunLostWhenItsWorkerRanOutOfMemorySaysSoOnceTheWorkerIsBack() throws Exception {
+    worker("w1", 0);
+    worker("w2", 4);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    silence("w1", Duration.ofSeconds(61), "w2");
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    assertThat(job(id).get("errorCode").asText()).isEqualTo("worker_gone");
+
+    // The worker ran out of memory at 10:00:20 and its supervisor started it again.
+    comesBackFromOutOfMemory("w1", "2026-12-08T10:01:05Z", "2026-12-08T10:00:20Z");
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_out_of_memory");
+    assertThat(j.get("error").asText()).isEqualTo("attempt 1 of 1 lost: " + OOM_WORDS);
+    assertThat(j.get("attempts").asInt()).as("nothing is tried again").isEqualTo(1);
+    JsonNode a = attempts(id);
+    assertThat(a).hasSize(1);
+    assertThat(a.get(0).get("errorCode").asText()).isEqualTo("worker_out_of_memory");
+  }
+
+  @Test
+  void aWorkerThatRestartsAtOnceAfterRunningOutOfMemoryGivesTheRunsItHadTheCause() throws Exception {
+    worker("w1", 0);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-1", id, "Running", null));
+    clock.advance(Duration.ofSeconds(8));
+    // Tray never saw it go: the new process registers first, and the old one's runs are lost as it does.
+    comesBackFromOutOfMemory("w1", "2026-12-08T10:00:07Z", "2026-12-08T10:00:05Z");
+    JsonNode j = job(id);
+    assertThat(j.get("state").asText()).isEqualTo("LOST");
+    assertThat(j.get("errorCode").asText()).isEqualTo("worker_out_of_memory");
+  }
+
+  @Test
+  void theSameMarkerCountsOnceAndAStaleOneNotAtAll() throws Exception {
+    worker("w1", 0);
+    worker("w2", 4);
+    String first = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-1", first, "Running", null));
+    clock.advance(Duration.ofSeconds(8));
+    comesBackFromOutOfMemory("w1", "2026-12-08T10:00:07Z", "2026-12-08T10:00:05Z");
+    assertThat(job(first).get("errorCode").asText()).isEqualTo("worker_out_of_memory");
+
+    // The new process then goes silent and loses a run, within the window of that marker. The same registration comes
+    // again (replayed, or from a worker that couldn't delete its marker): the run keeps its own reason.
+    String second = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-2", second, "Running", null));
+    silence("w1", Duration.ofSeconds(61), "w2");
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    comesBackFromOutOfMemory("w1", "2026-12-08T10:00:07Z", "2026-12-08T10:00:05Z");
+    assertThat(job(second).get("errorCode").asText()).isEqualTo("worker_gone");
+
+    // A marker from before the previous process started is a leftover: ignored.
+    beatRuns("w2", 4, "");
+    beatRuns("w1", 0, "");
+    String third = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run("carte-3", third, "Running", null));
+    clock.advance(Duration.ofSeconds(8));
+    comesBackFromOutOfMemory("w1", "2026-12-08T10:01:20Z", "2026-12-08T10:00:06Z");
+    assertThat(job(third).get("errorCode").asText()).isEqualTo("worker_restarted");
+  }
 }

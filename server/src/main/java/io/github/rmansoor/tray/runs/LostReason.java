@@ -9,7 +9,9 @@ public enum LostReason {
   /** The worker went offline or deregistered. */
   WORKER_GONE,
   /** Tray sent the job, and its worker didn't report the run within the ack timeout. */
-  NOT_REPORTED;
+  NOT_REPORTED,
+  /** The worker ran out of memory and stopped; it said so when it registered again (CWDI-451). */
+  WORKER_OUT_OF_MEMORY;
 
   public String wire() {
     return name().toLowerCase(Locale.ROOT);

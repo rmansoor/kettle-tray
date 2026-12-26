@@ -73,11 +73,14 @@ public class RegistryService {
 
   private final WorkerRest rest;
 
+  private final OutOfMemoryAttribution oom;
+
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
       ApplicationEventPublisher events, ServerRunApprovals serverRuns,
-      io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest) {
+      io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest, OutOfMemoryAttribution oom) {
+    this.oom = oom;
     this.serverRuns = serverRuns;
     this.rest = rest;
     this.history = history;
@@ -161,6 +164,14 @@ public class RegistryService {
       // The same process registers again after Tray forgot it, with its runs still going. A new one has none of them.
       if (existing.startedAt() != null && existing.startedAt().toEpochMilli() != r.startedAt().toEpochMilli()) {
         runs.workerRestarted(r.workerId(), r.startedAt(), now);
+      }
+      // CWDI-451: only from a worker that proved its own secret, so nobody else can relabel its runs
+      if (r.lastExit() != null) {
+        if (storedHash != null) {
+          oom.attribute(r.workerId(), r.lastExit(), existing.startedAt(), now);
+        } else {
+          audit.warn("worker={} reported how its last process ended without a secret Tray knows: ignored", r.workerId());
+        }
       }
     }
     if (!java.util.Objects.equals(newHash, storedHash)) {
