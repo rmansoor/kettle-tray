@@ -1453,7 +1453,7 @@ class DispatchTest extends ApiTestSupport {
     worker("w2", 4);
     String first = submit(null);
     dispatcher.dispatchOnce();
-    beatRuns("w1", 1, run("carte-1", first, "Running", null));
+    beatRuns("w1", 1, run(job(first).get("carteId").asText(), first, "Running", null));
     clock.advance(Duration.ofSeconds(8));
     comesBackFromOutOfMemory("w1", "2026-12-08T10:00:07Z", "2026-12-08T10:00:05Z");
     assertThat(job(first).get("errorCode").asText()).isEqualTo("worker_out_of_memory");
@@ -1462,7 +1462,7 @@ class DispatchTest extends ApiTestSupport {
     // again (replayed, or from a worker that couldn't delete its marker): the run keeps its own reason.
     String second = submit(null);
     dispatcher.dispatchOnce();
-    beatRuns("w1", 1, run("carte-2", second, "Running", null));
+    beatRuns("w1", 1, run(job(second).get("carteId").asText(), second, "Running", null));
     silence("w1", Duration.ofSeconds(61), "w2");
     assertThat(supervisor.superviseOnce()).isEqualTo(1);
     comesBackFromOutOfMemory("w1", "2026-12-08T10:00:07Z", "2026-12-08T10:00:05Z");
@@ -1473,7 +1473,7 @@ class DispatchTest extends ApiTestSupport {
     beatRuns("w1", 0, "");
     String third = submit(null);
     dispatcher.dispatchOnce();
-    beatRuns("w1", 1, run("carte-3", third, "Running", null));
+    beatRuns("w1", 1, run(job(third).get("carteId").asText(), third, "Running", null));
     clock.advance(Duration.ofSeconds(8));
     comesBackFromOutOfMemory("w1", "2026-12-08T10:01:20Z", "2026-12-08T10:00:06Z");
     assertThat(job(third).get("errorCode").asText()).isEqualTo("worker_restarted");
