@@ -45,6 +45,14 @@ public class Reaper {
     this.startedAt = clock.instant();
   }
 
+  private WorkerRestarts restarts;
+
+  /** Restarts that never finished end as failed in the same pass (CWDI-459). */
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void setRestarts(WorkerRestarts restarts) {
+    this.restarts = restarts;
+  }
+
   /** One pass; returns the number of workers moved. */
   @Transactional
   public int run() {
@@ -66,6 +74,9 @@ public class Reaper {
       }
     }
     runs.loseRunsOfGoneWorkers(props.runs().lostAfter(), now);
+    if (restarts != null) {
+      restarts.giveUp(now); // CWDI-459
+    }
     int purged = repo.deleteEventsBefore(now.minus(props.eventRetention()));
     if (purged > 0) {
       log.debug("purged {} worker events older than {}", purged, props.eventRetention());

@@ -320,6 +320,73 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
 
+  /workers/{id}/restart:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    post:
+      tags: [admin]
+      operationId: restartWorker
+      summary: Restart a worker in place (CWDI-459)
+      description: |
+        For an admin whose worker is stuck, without logging in to its machine. Tray sends the worker a signed call
+        (time and nonce, each accepted once, so it can't be sent again), to its address whatever its state: an
+        `OFFLINE` worker that still answers can be restarted too.
+
+        The worker takes no new runs, stops its runs, clears what they left, and registers again as a new process with
+        the same id, secret and keys, so its approval holds. Tray ends the runs of the old process as lost
+        (`worker_restarted`); a job tries again if its `maxAttempts` allows. A run that doesn't stop within 60 s keeps
+        going: the worker says so in its registration, and `Worker.restart.note` shows it.
+
+        One restart at a time per worker (409 `already_restarting`). The restart is under way until the worker
+        registers again, or for at most 3 minutes; the audit log records who asked, and whether it was done or failed.
+
+        409 `worker_restart_unsupported`: the worker's Tray plugin is older than CWDI-459. 409 `worker_unreachable`:
+        Tray couldn't reach it. 409 `worker_restart_unknown`: the worker was asked but didn't answer.
+      responses:
+        '202':
+          description: The worker took the restart.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [workerId, stopping]
+                properties:
+                  workerId: { $ref: '#/components/schemas/WorkerIdValue' }
+                  stopping: { type: integer, minimum: 0, description: The runs it stops. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /workers/{id}/reachable:
+    parameters:
+      - $ref: '#/components/parameters/WorkerId'
+    get:
+      tags: [admin]
+      operationId: workerReachable
+      summary: Whether a worker answers on its address now (CWDI-459)
+      description: |
+        A signed call that does nothing, with a 2 s limit. The Tray page uses it to say that an `OFFLINE` worker still
+        answers, and to offer a restart. 409 `worker_restart_unsupported` when the worker's plugin is too old to say.
+      responses:
+        '200':
+          description: The answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [reachable]
+                properties:
+                  reachable: { type: boolean }
+                  restarting: { type: boolean, description: Present when reachable. }
+                  why: { type: string, description: 'Why not, when not reachable.' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /workers/{id}/resume:
     parameters:
       - $ref: '#/components/parameters/WorkerId'
@@ -1593,6 +1660,18 @@ components:
             with a private part, on another curve, with a wrong `kid`, or one key for both uses is refused (400), and
             nothing is stored. Omit them when the worker takes no server runs.
           items: { $ref: '#/components/schemas/RunKey' }
+        restart:
+          type: object
+          additionalProperties: false
+          required: [at]
+          description: |
+            How a restart in place went (CWDI-459), in every registration of the restarted process. Only taken from a
+            worker that proves its own secret.
+          properties:
+            requestedBy: { type: string, maxLength: 200 }
+            at: { type: string, format: date-time }
+            runsNotStopped: { type: integer, minimum: 0 }
+            message: { type: string, maxLength: 300, description: "For example: 1 run didn't stop; restart the worker's process." }
 
     RunKey:
       type: object
@@ -1677,7 +1756,11 @@ components:
       properties:
         carteId: { type: string, description: Carte object id. }
         kind: { $ref: '#/components/schemas/RunKind' }
-        name: { type: string }
+        name:
+          type: string
+          description: |
+            The run's name. A run without one (an unsaved pipeline, CWDI-458) is called by its `carteId`, and the
+            heartbeat is still taken; workers from CWDI-458 on send the file name or the Carte id instead.
         status: { type: string, description: 'Carte status word, e.g. `Finished (with errors)`.' }
         error: { type: string }
         startedAt: { type: string, format: date-time }
@@ -1829,6 +1912,19 @@ components:
             resume it; it takes jobs again when it registers again. Absent otherwise.
         resting: { $ref: '#/components/schemas/WorkerRest' }
         serverRuns: { $ref: '#/components/schemas/ServerRuns' }
+        restart:
+          type: object
+          additionalProperties: false
+          required: [restarting]
+          description: |
+            A restart in place (CWDI-459): under way (`restarting`, with who asked and when), or done with a `note` to
+            show until the worker's process really restarts. Absent otherwise.
+          properties:
+            restarting: { type: boolean }
+            requestedBy: { type: string }
+            requestedAt: { type: string, format: date-time }
+            note: { type: string }
+            noteAt: { type: string, format: date-time }
 
     WorkerRest:
       type: object
