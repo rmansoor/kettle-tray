@@ -37,6 +37,8 @@ class SecurityConfig {
             .requestMatchers(HttpMethod.POST, "/kettle/registerSlave", "/kettle/registerSlave/").permitAll()
             .requestMatchers(HttpMethod.POST, "/api/v1/workers").hasRole(TrayRoles.WORKER)
             .requestMatchers(HttpMethod.PUT, "/api/v1/workers/*/heartbeat").hasRole(TrayRoles.WORKER)
+            // CWDI-366: a worker downloads a plugin package its update needs (with its own secret, checked there)
+            .requestMatchers(HttpMethod.GET, "/api/v1/workers/*/plugin-packages/*").hasRole(TrayRoles.WORKER)
             .requestMatchers(HttpMethod.DELETE, "/api/v1/workers/*").hasAnyRole(TrayRoles.WORKER, TrayRoles.ADMIN)
             // Draining (CWDI-181): admins any worker, a worker itself; resume and approve stay admin-only.
             .requestMatchers(HttpMethod.POST, "/api/v1/workers/*/drain").hasAnyRole(TrayRoles.WORKER, TrayRoles.ADMIN)

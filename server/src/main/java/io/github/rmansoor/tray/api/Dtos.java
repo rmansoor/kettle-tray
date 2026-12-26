@@ -245,7 +245,23 @@ public final class Dtos {
       @NotNull @Min(0) Long seq,
       @NotNull Instant at,
       @NotNull @Valid Metrics metrics,
-      @Size(max = 500) List<@Valid RunDelta> runs) {}
+      @Size(max = 500) List<@Valid RunDelta> runs,
+      @Valid PluginSyncReport pluginSync) {
+
+    public Heartbeat(Long seq, Instant at, Metrics metrics, List<RunDelta> runs) {
+      this(seq, at, metrics, runs, null);
+    }
+  }
+
+  /**
+   * How the worker's plugin update goes (CWDI-366): {@code wantedId} from the heartbeat ack it acts on, its
+   * {@code state} (staging, waiting_for_runs, restarting or failed), a message, and the runs it waits for.
+   */
+  public record PluginSyncReport(
+      @NotBlank @Size(max = 64) String wantedId,
+      @NotBlank @Pattern(regexp = "staging|waiting_for_runs|restarting|failed") String state,
+      @Size(max = 500) String message,
+      @Min(0) Integer waitingRuns) {}
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   public record HeartbeatAck(
@@ -253,7 +269,9 @@ public final class Dtos {
       WorkerState desiredState,
       int leaseSeconds,
       int heartbeatSeconds,
-      long acceptedSeq) {}
+      long acceptedSeq,
+      /** CWDI-366: the plugins this worker is to have, while it differs from its wanted set or is updating. */
+      io.github.rmansoor.tray.plugins.PluginSync.Directive plugins) {}
 
   public record WorkerSnapshot(Instant at, Metrics metrics, int runningCount) {}
 

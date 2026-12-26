@@ -371,7 +371,9 @@ public class Dispatcher {
     if (because.isEmpty()) {
       return WaitReason.NO_WORKER;
     }
-    if (because.stream().anyMatch(w -> w.startsWith("no free slot") || w.startsWith("resting"))) {
+    // a worker updating its plugins (CWDI-366) is busy for a while, like one with no free slot
+    if (because.stream().anyMatch(w -> w.startsWith("no free slot") || w.startsWith("resting")
+        || w.equals(io.github.rmansoor.tray.plugins.PluginSync.UPDATING))) {
       return WaitReason.ALL_BUSY;
     }
     if (because.contains(MEMORY_HIGH)) {
