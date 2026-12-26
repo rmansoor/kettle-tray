@@ -301,11 +301,14 @@ public class PluginSync {
     } else if (!w.can(CAPABILITY) || reported == null) {
       state = State.NOT_SUPPORTED;
       message = "the worker's Tray plugin can't update its plugins (it doesn't advertise " + CAPABILITY + ")";
-    } else if (stored != null && wantedId.equals(stored.wantedId()) && stored.state() != null) {
+    } else if (stored != null && wantedId.equals(stored.wantedId()) && stored.state() != null
+        && !(restartedSince(w, stored) && (stored.state() == State.STAGING || stored.state() == State.WAITING_FOR_RUNS))) {
+      // a worker that restarted for another reason while staging or waiting for its runs starts over (the case above
+      // is skipped, so it differs again); one that restarted to apply them and still differs failed
       state = stored.state();
       message = stored.message();
       waiting = stored.waitingRuns();
-      if (state == State.RESTARTING && w.startedAt() != null && stored.at() != null && w.startedAt().isAfter(stored.at())) {
+      if (state == State.RESTARTING && restartedSince(w, stored)) {
         // it started again and still differs: the staged changes didn't bring the wanted plugins
         state = State.FAILED;
         message = "after its restart the worker still doesn't have the wanted plugins";
@@ -315,6 +318,11 @@ public class PluginSync {
     }
     return new Status(w.workerId(), w.name(), labels, selectors, wanted, removeOthers, reported,
         List.copyOf(changes), state, message, waiting, since, wantedId);
+  }
+
+  /** The worker's process started after its last report: it restarted since. */
+  private static boolean restartedSince(WorkerRow w, Stored stored) {
+    return w.startedAt() != null && stored.at() != null && w.startedAt().isAfter(stored.at());
   }
 
   static boolean applies(String selector, Map<String, String> labels) {
