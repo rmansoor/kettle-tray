@@ -39,16 +39,53 @@ public final class Dtos {
       @NotNull Instant startedAt,
       @Size(max = 16) List<@Size(max = 64) String> capabilities,
       @Size(max = 256) List<@Valid @NotNull WorkerPlugin> plugins,
-      @Size(max = 2) List<@Valid RunKey> runKeys) {
+      @Size(max = 2) List<@Valid RunKey> runKeys,
+      @Valid RestartNote restart) {
+
+    /** A registration that isn't the first after a restart Tray asked for. */
+    public Registration(String workerId, String name, String advertisedUrl, String pdiVersion, String javaVersion,
+        String os, Integer cpuCores, Long maxHeapBytes, Integer slots, Map<String, String> labels, Instant startedAt,
+        List<String> capabilities, List<WorkerPlugin> plugins, List<RunKey> runKeys) {
+      this(workerId, name, advertisedUrl, pdiVersion, javaVersion, os, cpuCores, maxHeapBytes, slots, labels,
+          startedAt, capabilities, plugins, runKeys, null);
+    }
 
     /** The registration of a worker that offers no keys for server runs. */
     public Registration(String workerId, String name, String advertisedUrl, String pdiVersion, String javaVersion,
         String os, Integer cpuCores, Long maxHeapBytes, Integer slots, Map<String, String> labels, Instant startedAt,
         List<String> capabilities) {
       this(workerId, name, advertisedUrl, pdiVersion, javaVersion, os, cpuCores, maxHeapBytes, slots, labels,
-          startedAt, capabilities, null, null);
+          startedAt, capabilities, null, null, null);
     }
   }
+
+  /**
+   * How a restart in place went (CWDI-459), sent by the worker in every registration of the process it restarted.
+   * {@code runsNotStopped}: runs that ignored the stop and keep going; {@code message} says what to do then.
+   */
+  public record RestartNote(
+      @Size(max = 200) String requestedBy,
+      @NotNull Instant at,
+      @Min(0) Integer runsNotStopped,
+      @Size(max = 300) String message) {}
+
+  /** POST /workers/{id}/restart: the restart was asked for; {@code stopping} runs stop. */
+  public record WorkerRestartStarted(String workerId, int stopping) {}
+
+  /** GET /workers/{id}/reachable: whether the worker answers on its address now. */
+  public record WorkerReachable(boolean reachable,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean restarting,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String why) {}
+
+  /**
+   * A restart of the worker (CWDI-459): under way since {@code requestedAt}, or done with a {@code note} to show,
+   * such as runs that didn't stop.
+   */
+  public record WorkerRestartInfo(boolean restarting,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String requestedBy,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Instant requestedAt,
+      @JsonInclude(JsonInclude.Include.NON_NULL) String note,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Instant noteAt) {}
 
   /**
    * A public key of the worker for server runs, as a JWK (RFC 7517). {@code d} is only read to refuse a key that
@@ -236,7 +273,8 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) String dispatchProblem,
       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean shuttingDown,
       @JsonInclude(JsonInclude.Include.NON_NULL) WorkerRestInfo resting,
-      @JsonInclude(JsonInclude.Include.NON_NULL) ServerRuns serverRuns) {}
+      @JsonInclude(JsonInclude.Include.NON_NULL) ServerRuns serverRuns,
+      @JsonInclude(JsonInclude.Include.NON_NULL) WorkerRestartInfo restart) {}
 
   /**
    * The worker rests after failed runs it caused (CWDI-335): no new runs until {@code until}, unless it is the only

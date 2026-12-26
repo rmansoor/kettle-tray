@@ -73,11 +73,14 @@ public class RegistryService {
 
   private final WorkerRest rest;
 
+  private final WorkerRestarts restarts;
+
   public RegistryService(
       WorkerRepository repo, AdvertisedUrlPolicy urlPolicy, WorkerSecrets secrets, TrayProperties props, Clock clock,
       JsonMapper json, JobRepository jobs, RunService runs, MetricService metrics, CarteLogin login,
       ApplicationEventPublisher events, ServerRunApprovals serverRuns,
-      io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest) {
+      io.github.rmansoor.tray.history.PipelineHistory history, WorkerRest rest, WorkerRestarts restarts) {
+    this.restarts = restarts;
     this.serverRuns = serverRuns;
     this.rest = rest;
     this.history = history;
@@ -161,6 +164,10 @@ public class RegistryService {
       // The same process registers again after Tray forgot it, with its runs still going. A new one has none of them.
       if (existing.startedAt() != null && existing.startedAt().toEpochMilli() != r.startedAt().toEpochMilli()) {
         runs.workerRestarted(r.workerId(), r.startedAt(), now);
+      }
+      // CWDI-459: only from a worker that proved its own secret, so nobody else can end or label its restart
+      if (storedHash != null) {
+        restarts.registered(r.workerId(), r.restart(), now);
       }
     }
     if (!java.util.Objects.equals(newHash, storedHash)) {
@@ -551,8 +558,10 @@ public class RegistryService {
   public static final String RUN_CONTROL = "run-control";
   /** The worker runs a transformation and streams one step's rows back through a signed call (CWDI-332). */
   public static final String ROWS = "rows";
+  /** The worker restarts in place, or says it is there, through a signed call (CWDI-459). */
+  public static final String WORKER_RESTART = "worker-restart";
   private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS, RUN_CONTROL, ROWS,
-      ServerRunApprovals.SERVER_RUNS_ONLY);
+      ServerRunApprovals.SERVER_RUNS_ONLY, WORKER_RESTART);
 
   /** Known capabilities only, in a stable order, comma-separated; null for none. */
   static String writeCapabilities(List<String> capabilities) {
@@ -580,7 +589,8 @@ public class RegistryService {
         shuttingDown(w) ? true : null,
         w.state().isLive() ? rest.rest(w.workerId())
             .map(r -> new WorkerRestInfo(r.until(), r.failures(), r.lastFailure())).orElse(null) : null,
-        w.legacy() ? null : serverRuns.describe(w));
+        w.legacy() ? null : serverRuns.describe(w),
+        w.legacy() ? null : restarts.describe(w.workerId()));
   }
 
   /** An administrator approves runs of the Pentaho Server on a worker, for the keys with this fingerprint. */
@@ -621,7 +631,7 @@ public class RegistryService {
     return new Worker(w.workerId(), w.name(), w.advertisedUrl(), w.state(), w.legacy(), w.pdiVersion(), w.javaVersion(),
         w.os(), w.cpuCores(), w.maxHeapBytes(), w.slots(), w.labels(), w.capabilities(), w.plugins(), w.startedAt(),
         w.registeredAt(), w.lastHeartbeatAt(), w.leaseExpiresAt(), w.heartbeatSeconds(), w.snapshot(), w.dispatchProblem(),
-        w.shuttingDown(), w.resting(), w.serverRuns().withStillGoing(going, more));
+        w.shuttingDown(), w.resting(), w.serverRuns().withStillGoing(going, more), w.restart());
   }
 
   /** The worker drained itself and hasn't registered again; an ONLINE worker never has, so it costs no lookup. */
