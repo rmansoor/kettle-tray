@@ -1448,6 +1448,24 @@ class DispatchTest extends ApiTestSupport {
   }
 
   @Test
+  void aRunLostLongBeforeTheWorkerRanOutOfMemoryKeepsItsOwnReason() throws Exception {
+    worker("w1", 0);
+    worker("w2", 4);
+    String id = submit(null);
+    dispatcher.dispatchOnce();
+    beatRuns("w1", 1, run(job(id).get("carteId").asText(), id, "Running", null));
+    silence("w1", Duration.ofSeconds(61), "w2");
+    assertThat(supervisor.superviseOnce()).isEqualTo(1);
+    assertThat(job(id).get("errorCode").asText()).isEqualTo("worker_gone");
+
+    // The same process ran on for an hour, then ran out of memory: that has nothing to do with the run lost before.
+    clock.advance(Duration.ofHours(1));
+    comesBackFromOutOfMemory("w1", "2026-12-08T11:01:00Z", "2026-12-08T11:00:50Z");
+    assertThat(job(id).get("errorCode").asText()).isEqualTo("worker_gone");
+    assertThat(attempts(id).get(0).get("errorCode").asText()).isEqualTo("worker_gone");
+  }
+
+  @Test
   void theSameMarkerCountsOnceAndAStaleOneNotAtAll() throws Exception {
     worker("w1", 0);
     worker("w2", 4);

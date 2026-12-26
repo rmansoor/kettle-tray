@@ -63,10 +63,15 @@ public class OutOfMemoryAttribution {
       audit.warn("worker={} reported running out of memory at {} again: already taken, ignored", workerId, at);
       return;
     }
-    Instant from = previousStartedAt != null ? previousStartedAt : at.minus(props.attributionWindow());
+    // Tray notices a stopped worker some time after it stopped, and the marker's time is only near the stop: the window
+    // runs from a little before it to a little after, never before the process started.
+    Instant from = at.minus(props.attributionWindow());
+    if (previousStartedAt != null && from.isBefore(previousStartedAt)) {
+      from = previousStartedAt;
+    }
     Instant to = at.plus(props.attributionWindow());
     // The runs of the process that ran out of memory, ended as this registration came in, are its runs whatever the
-    // time; others, when Tray lost them between that process's start and the end of the window.
+    // time; others, when Tray lost them within the window.
     int runs = jdbc.sql("""
             UPDATE tray_run SET error_code = ?, error = ?
             WHERE worker_id = ? AND state = 'lost' AND error_code IN (?, ?)
