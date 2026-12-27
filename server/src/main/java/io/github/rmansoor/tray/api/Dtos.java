@@ -481,7 +481,53 @@ public final class Dtos {
       Map<String, String> preferredLabels,
       @Min(1) Long maxRows,
       @Min(1) Long maxBytes,
-      @Min(1) Integer maxSeconds) {}
+      @Min(1) Integer maxSeconds,
+      @Pattern(regexp = "ndjson|arrow") String format,
+      @Valid ScanSpec scan) {
+
+    /** A plain read of rows, as before CWDI-492. */
+    public RowsRequest(JobSource source, String step, Map<String, String> parameters, Map<String, String> variables,
+        Map<String, String> requiredLabels, Map<String, String> preferredLabels, Long maxRows, Long maxBytes,
+        Integer maxSeconds) {
+      this(source, step, parameters, variables, requiredLabels, preferredLabels, maxRows, maxBytes, maxSeconds, null,
+          null);
+    }
+
+    public boolean arrow() {
+      return "arrow".equals(format);
+    }
+  }
+
+  /**
+   * A data service scan (CWDI-492, design 6.5): the published service the rows are for, the pipeline version it pins,
+   * the columns with their declared SQL types, and what the worker may push down to the pipeline's source. Tray checks
+   * the shape and passes it on; the worker applies it.
+   *
+   * @param service  the service, {@code project.name}
+   * @param project  the service's project; counts for fair sharing when the caller may act for others
+   * @param version  the pipeline version the service pins; on another version the worker runs without push-down
+   * @param owner    whom the scan is for (the querying user), when the caller may act for others
+   * @param columns  the service columns to send, in order, with their declared types
+   * @param pushDown what to apply at the source step, as the data services planner wrote it; null for nothing
+   * @param limit    the most rows the query needs; the worker stops there and ends normally
+   */
+  public record ScanSpec(
+      @NotBlank @Size(max = 511) String service,
+      @Size(max = 255) String project,
+      @NotBlank @Size(max = 255) String version,
+      @Size(max = 128) String owner,
+      @NotNull @Size(min = 1, max = 1000) List<@NotNull @Valid ScanColumn> columns,
+      tools.jackson.databind.JsonNode pushDown,
+      @Min(1) Long limit) {}
+
+  /** One service column of a scan and its declared SQL type (the Arrow type the worker must send follows from it). */
+  public record ScanColumn(
+      @NotBlank @Size(max = 255) String name,
+      @NotNull @Pattern(regexp = "VARCHAR|BIGINT|INTEGER|SMALLINT|DOUBLE|DECIMAL|DATE|TIME|TIMESTAMP"
+          + "|TIMESTAMP_WITH_TIME_ZONE|BOOLEAN|VARBINARY") String type,
+      @Min(0) @Max(1000) Integer precision,
+      @Min(0) @Max(1000) Integer scale,
+      Boolean nullable) {}
 
   /** POST /jobs. Parameter and variable names are checked in JobService (pattern, count, value length). */
   public record JobSubmission(

@@ -77,9 +77,15 @@ public class RowsService {
   private final Semaphore reads;
   private final SourceRules sources;
   private final JobRepository jobs;
+  private final FairnessProperties fairness;
+  private final ActiveScans scans;
+  /** Picking a worker for a scan and counting it there happen together, so two scans can't take one free slot. */
+  private final Object scanPlacement = new Object();
 
   RowsService(RowsProperties props, PlacementService placement, WorkerRepository workers, WorkerRunCall worker,
-      JsonMapper json, SourceRules sources, JobRepository jobs) {
+      JsonMapper json, SourceRules sources, JobRepository jobs, FairnessProperties fairness, ActiveScans scans) {
+    this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
+    this.scans = scans == null ? new ActiveScans() : scans;
     this.jobs = jobs;
     this.sources = sources == null ? SourceRules.off() : sources;
     this.props = props == null ? RowsProperties.defaults() : props;
@@ -92,6 +98,10 @@ public class RowsService {
 
   /** @throws ApiException before any row is sent: 400, 404, 409 or 503 */
   public void read(RowsRequest r, String caller, Sink sink) {
+    if (r.scan() != null || r.arrow()) {
+      readScan(r, caller, sink);
+      return;
+    }
     if (ServerRuns.SOURCE.equals(r.source().type())) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",
           "Rows are read here from file and repository sources only. A preview of the Pentaho Server is a job: "
@@ -147,6 +157,266 @@ public class RowsService {
     } finally {
       reads.release();
     }
+  }
+
+  /** The most bytes of push-down a scan may carry: a planner's filters, never data. */
+  static final int MAX_PUSH_DOWN = 64 * 1024;
+  /** The worker's end line after the Arrow stream. */
+  static final int MAX_END_LINE = 64 * 1024;
+
+  /**
+   * A data service scan (CWDI-492, design 6.5): the rows of a published service's step for one SQL query, as an Arrow
+   * IPC stream. Who may ask and what they may ask for are the rules for rows. What differs:
+   * <ul>
+   *   <li>the scan takes a worker slot, counted with jobs, and waits up to {@code tray.rows.scan-wait-seconds} for
+   *       one; while it waits, no batch job is started (interactive priority);</li>
+   *   <li>it counts for its owner and project in fair sharing; a caller may name them only with the right to submit
+   *       on behalf of others ({@code tray.fairness.submit-on-behalf}), else the scan is the caller's;</li>
+   *   <li>reaching a limit is an error, not a short result: a query must never get part of a service's rows as if it
+   *       were all of them;</li>
+   *   <li>after the stream's end marker comes one JSON end line (ScanEnd); when the worker breaks off, Tray ends the
+   *       stream itself and the end line has the error.</li>
+   * </ul>
+   */
+  private void readScan(RowsRequest r, String caller, Sink sink) {
+    if (r.scan() == null || !r.arrow()) {
+      throw SubmissionRules.invalid("a scan is answered as Arrow: send scan with format arrow");
+    }
+    if (ServerRuns.SOURCE.equals(r.source().type())) {
+      throw SubmissionRules.invalid("a data service scan runs a file or repository pipeline");
+    }
+    io.github.rmansoor.tray.api.Dtos.ScanSpec scan = r.scan();
+    String pushDown = scan.pushDown() == null || scan.pushDown().isNull() ? null
+        : json.writeValueAsString(scan.pushDown());
+    if (pushDown != null && (!scan.pushDown().isObject() || pushDown.length() > MAX_PUSH_DOWN)) {
+      throw SubmissionRules.invalid("scan.pushDown must be an object of at most " + MAX_PUSH_DOWN + " bytes");
+    }
+    java.util.Set<String> names = new java.util.HashSet<>();
+    for (var c : scan.columns()) {
+      if (!names.add(c.name())) {
+        throw SubmissionRules.invalid("scan.columns names " + cut(c.name()) + " twice");
+      }
+    }
+    SubmissionRules.Checked checked = SubmissionRules.check(r.source(), r.parameters(), r.variables(),
+        r.requiredLabels(), r.preferredLabels(), sources, caller);
+    Limits limits = new Limits(
+        limit("maxRows", r.maxRows(), props.maxRows(), "tray.rows.max-rows"),
+        limit("maxBytes", r.maxBytes(), props.maxBytes(), "tray.rows.max-bytes"),
+        (int) limit("maxSeconds", r.maxSeconds() == null ? null : r.maxSeconds().longValue(), props.maxSeconds(),
+            "tray.rows.max-seconds"));
+    String readId = UUID.randomUUID().toString();
+    boolean named = blank(scan.owner()) != null || blank(scan.project()) != null;
+    boolean onBehalf = named && fairness.mayActFor(caller);
+    if (named && !onBehalf) {
+      audit.info("scan {}: {} named owner '{}' and project '{}' without the right to act for others; ignored, the "
+          + "scan counts as {}'s", readId, caller, cut(scan.owner()), cut(scan.project()), caller);
+    }
+    String owner = onBehalf && blank(scan.owner()) != null ? blank(scan.owner()) : caller;
+    String project = onBehalf ? blank(scan.project()) : null;
+    if (!reads.tryAcquire()) {
+      throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "too_many_reads", "Tray is relaying "
+          + props.maxConcurrent() + " reads of rows already (tray.rows.max-concurrent); try again shortly.");
+    }
+    String what = "service " + cut(scan.service()) + " (step '" + cut(r.step()) + "' of " + r.source().type() + " "
+        + cut(r.source().path()) + ")";
+    ActiveScans.Handle running = null;
+    try {
+      String workerId;
+      synchronized (scanPlacement) {
+        workerId = pickForScan(checked);
+        running = scans.started(workerId, owner, project);
+      }
+      Ready ready = worker.ready(ROWS, workerId);
+      Map<String, Object> ask = new LinkedHashMap<>();
+      ask.put("trayJobId", readId);
+      ask.put("kind", "trans");
+      Map<String, Object> source = new LinkedHashMap<>();
+      source.put("type", r.source().type());
+      source.put("path", r.source().path());
+      if (r.source().repository() != null && !r.source().repository().isBlank()) {
+        source.put("repository", r.source().repository());
+      }
+      ask.put("source", source);
+      ask.put("parameters", checked.parameters());
+      ask.put("variables", checked.variables());
+      ask.put("step", r.step().trim());
+      ask.put("maxRows", limits.maxRows());
+      ask.put("maxBytes", limits.maxBytes());
+      ask.put("maxSeconds", limits.maxSeconds());
+      ask.put("format", "arrow");
+      Map<String, Object> s = new LinkedHashMap<>();
+      s.put("service", scan.service());
+      s.put("version", scan.version());
+      s.put("columns", scan.columns());
+      s.put("pushDown", scan.pushDown() == null || scan.pushDown().isNull() ? null : scan.pushDown());
+      s.put("limit", scan.limit());
+      ask.put("scan", s);
+      audit.info("scan {}: {} scans {} on worker {} for owner {}{}", readId, caller, what, workerId, owner,
+          project == null ? "" : " in project " + cut(project));
+      ScanResult result;
+      try {
+        result = worker.stream(ROWS, ready, ask, Duration.ofSeconds(limits.maxSeconds()).plus(GRACE),
+            RowsService::refusal, in -> relayArrow(in, sink, limits));
+      } catch (CallerGone e) {
+        audit.info("scan {}: the caller went away; the worker stops the pipeline", readId);
+        return;
+      }
+      audit.info("scan {}: {} rows in {} bytes sent{}{}", readId, result.rows(), result.bytes(),
+          result.pushDown() == null ? "" : ", push-down " + result.pushDown(),
+          result.error() == null ? "" : ", failed: " + result.error());
+    } catch (ApiException e) {
+      audit.info("scan {}: {} could not scan {}: {}", readId, caller, what, e.code());
+      throw e;
+    } finally {
+      if (running != null) {
+        running.close();
+      }
+      reads.release();
+    }
+  }
+
+  /** A worker with a free slot that offers rows; waits for one up to tray.rows.scan-wait-seconds. */
+  private String pickForScan(SubmissionRules.Checked checked) {
+    long until = System.nanoTime() + Duration.ofSeconds(props.scanWaitSeconds()).toNanos();
+    try (ActiveScans.Handle waiting = scans.waiting()) {
+      while (true) {
+        try {
+          return pick(checked);
+        } catch (ApiException e) {
+          if (System.nanoTime() >= until) {
+            throw e;
+          }
+        }
+        try {
+          scanPlacement.wait(200); // let go of the lock: other scans end and start meanwhile
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no_worker", "Tray is shutting down.");
+        }
+      }
+    }
+  }
+
+  record ScanResult(long rows, long bytes, String error, String pushDown) {}
+
+  /** Relays the worker's Arrow stream whole message by whole message, then writes Tray's end line. */
+  private ScanResult relayArrow(InputStream raw, Sink sink, Limits limits) {
+    BufferedInputStream in = new BufferedInputStream(raw, 64 * 1024);
+    ArrowRelay arrow = new ArrowRelay(in);
+    ArrowRelay.Piece schema;
+    try {
+      schema = arrow.next(ArrowRelay.MAX_METADATA + 8L);
+    } catch (IOException e) {
+      throw ROWS.unavailable("the worker's answer didn't start with an Arrow schema");
+    }
+    if (schema == null || !schema.isSchema()) {
+      throw ROWS.unavailable("the worker's answer didn't start with an Arrow schema");
+    }
+    OutputStream out;
+    try {
+      out = sink.open();
+    } catch (IOException e) {
+      throw new CallerGone();
+    }
+    writeRaw(out, schema.bytes());
+    long rows = 0;
+    long bytes = 0;
+    String stoppedBy = null;
+    String error = null;
+    String pushDown = null;
+    while (true) {
+      ArrowRelay.Piece p;
+      try {
+        p = arrow.next(limits.maxBytes() - bytes);
+      } catch (ArrowRelay.TooBig e) {
+        stoppedBy = "maxBytes";
+        break;
+      } catch (ArrowRelay.NotArrow e) {
+        error = "the worker sent something that isn't Arrow";
+        break;
+      } catch (IOException e) {
+        error = "the worker's answer broke off";
+        break;
+      }
+      if (p == null) { // the worker's end of stream: its end line follows
+        JsonNode end;
+        try {
+          byte[] line = line(in, MAX_END_LINE);
+          end = line == null ? null : parse(line);
+        } catch (IOException e) {
+          end = null;
+        }
+        if (end == null || !end.path("end").asBoolean(false)) {
+          error = "the worker ended the stream without its end line";
+          break;
+        }
+        String by = end.path("stoppedBy").asString("");
+        if (Set.of("maxRows", "maxBytes", "maxSeconds").contains(by)) {
+          stoppedBy = by;
+        } else if (end.path("truncated").asBoolean(false)) {
+          error = "the worker cut the rows short";
+        } else if (end.hasNonNull("error")) {
+          error = "the pipeline failed on the worker; its log there says why";
+        } else if (end.path("rows").asLong(-1) != rows) {
+          error = "the worker's row count doesn't match the rows it sent";
+        }
+        pushDown = pushDownSummary(end.path("pushDown"));
+        break;
+      }
+      if (p.isSchema()) {
+        error = "the worker sent a second schema";
+        break;
+      }
+      if (rows + p.rows() > limits.maxRows()) {
+        stoppedBy = "maxRows";
+        break;
+      }
+      writeRaw(out, p.bytes());
+      rows += p.rows();
+      bytes += p.bytes().length;
+      if (available(in) == 0) {
+        flush(out);
+      }
+    }
+    if (stoppedBy != null) {
+      error = "the scan reached " + stoppedBy + " (" + switch (stoppedBy) {
+        case "maxRows" -> limits.maxRows() + " rows";
+        case "maxBytes" -> limits.maxBytes() + " bytes";
+        default -> limits.maxSeconds() + " s";
+      } + "); a data service scan never returns part of the rows as if it were all of them";
+    }
+    writeRaw(out, ArrowRelay.END_OF_STREAM);
+    Map<String, Object> end = new LinkedHashMap<>();
+    end.put("end", true);
+    end.put("rows", rows);
+    end.put("bytes", bytes);
+    end.put("stoppedBy", stoppedBy);
+    end.put("error", error);
+    end.put("pushDown", pushDown);
+    write(out, json.writeValueAsBytes(end));
+    flush(out);
+    return new ScanResult(rows, bytes, error, pushDown);
+  }
+
+  /** What the worker did with the push-down, in Tray's words: applied, or why not. Nothing else the worker wrote. */
+  private static String pushDownSummary(JsonNode p) {
+    if (p == null || !p.isObject()) {
+      return null;
+    }
+    String state = p.path("state").asString("");
+    return Set.of("applied", "none", "version_mismatch", "not_pushable", "failed").contains(state) ? state : null;
+  }
+
+  private static void writeRaw(OutputStream out, byte[] b) {
+    try {
+      out.write(b);
+    } catch (IOException e) {
+      throw new CallerGone();
+    }
+  }
+
+  private static String blank(String s) {
+    return s == null || s.isBlank() ? null : s.trim();
   }
 
   /**

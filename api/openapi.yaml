@@ -1156,6 +1156,21 @@ paths:
         The answer is JSON lines (`application/x-ndjson`): first `{"fields": [{"name", "type", "length",
         "precision"}]}`, then one JSON array per row, then the end line (`RowsEnd`), which Tray writes. Integers,
         numbers and big numbers are JSON numbers; dates and timestamps are ISO-8601 instants; binary is Base64.
+
+        **Data service scans (CWDI-492).** With `scan` and `format: arrow`, the rows are a published data service's
+        rows for one SQL query, and the answer is an Arrow IPC stream (`application/vnd.apache.arrow.stream`): the
+        schema (the scan's columns with their declared types), record batches, the end-of-stream marker, and then one
+        JSON line, `ScanEnd`, which Tray writes. Tray relays whole Arrow messages only. A scan differs from a read of
+        rows in these ways:
+        - it takes a slot on its worker, counted with jobs, and waits up to `tray.rows.scan-wait-seconds` (default
+          10) for one; while it waits, no batch job is started (interactive priority);
+        - it counts for its owner and project in fair sharing (`tray.fairness.*`); `scan.owner` and `scan.project` are
+          used only when the caller may submit on behalf of others, else the scan counts as the caller's;
+        - reaching `maxRows`, `maxBytes` or `maxSeconds` is an error in `ScanEnd`, never a short result;
+        - when the worker breaks off, sends no end line, or its counts don't match, Tray ends the stream itself and
+          `ScanEnd.error` says so. A client must treat a stream without a `ScanEnd` whose `error` is null as failed.
+        Nothing is kept: no job or run record, only the audit log (who scanned which service, never values) and the
+        worker's slot metrics.
       security:
         - submitToken: []
         - adminToken: []
@@ -1191,6 +1206,11 @@ paths:
                   - type: array
                     description: One row; its values in the order of the fields.
                   - $ref: '#/components/schemas/RowsEnd'
+            application/vnd.apache.arrow.stream:
+              schema:
+                type: string
+                format: binary
+                description: An Arrow IPC stream, then one `ScanEnd` JSON line (components/schemas/ScanEnd).
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
@@ -2533,6 +2553,82 @@ components:
           type: integer
           minimum: 1
           description: 'At most `tray.rows.max-seconds` (default 300), the value when left out.'
+        format:
+          type: string
+          enum: [ndjson, arrow]
+          default: ndjson
+          description: '`arrow` for a data service scan; it needs `scan`, and `scan` needs it.'
+        scan: { $ref: '#/components/schemas/ScanSpec' }
+
+    ScanSpec:
+      type: object
+      additionalProperties: false
+      required: [service, version, columns]
+      description: A data service scan (CWDI-492, design 6.5).
+      properties:
+        service: { type: string, minLength: 1, maxLength: 511, description: 'The service, `project.name`.' }
+        project:
+          type: string
+          maxLength: 255
+          description: The service's project; counts in fair sharing when the caller may submit on behalf of others.
+        version:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: The pipeline version the service pins. On another version the worker runs without push-down.
+        owner:
+          type: string
+          maxLength: 128
+          description: Whom the scan is for (the querying user), when the caller may submit on behalf of others.
+        columns:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          description: The service columns to send, in order; names are unique.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, type]
+            properties:
+              name: { type: string, minLength: 1, maxLength: 255 }
+              type:
+                type: string
+                enum: [VARCHAR, BIGINT, INTEGER, SMALLINT, DOUBLE, DECIMAL, DATE, TIME, TIMESTAMP,
+                       TIMESTAMP_WITH_TIME_ZONE, BOOLEAN, VARBINARY]
+              precision: { type: integer, minimum: 0, maximum: 1000 }
+              scale: { type: integer, minimum: 0, maximum: 1000 }
+              nullable: { type: boolean }
+        pushDown:
+          type: [object, 'null']
+          description: |
+            What the worker may apply at the pipeline's source step, as the data services planner wrote it (at most
+            64 KB): `step`, `kind`, `columns`, `filters` and `limit`, with `fieldTypes`. Tray passes it on unread.
+        limit:
+          type: integer
+          format: int64
+          minimum: 1
+          description: The most rows the query needs; the worker stops there and ends normally.
+
+    ScanEnd:
+      type: object
+      additionalProperties: false
+      required: [end, rows, bytes, stoppedBy, error, pushDown]
+      description: The line after a scan's Arrow stream. A scan succeeded only when `error` is null.
+      properties:
+        end: { type: boolean, const: true }
+        rows: { type: integer, format: int64, description: The rows Tray sent. }
+        bytes: { type: integer, format: int64, description: The bytes of record batches Tray sent. }
+        stoppedBy:
+          type: [string, 'null']
+          enum: [maxRows, maxBytes, maxSeconds, null]
+          description: The limit the scan reached; then `error` is set too.
+        error:
+          type: [string, 'null']
+          description: Why the scan failed, in Tray's words; nothing the worker wrote.
+        pushDown:
+          type: [string, 'null']
+          enum: [applied, none, version_mismatch, not_pushable, failed, null]
+          description: What the worker did with `scan.pushDown`.
 
     RowsEnd:
       type: object
