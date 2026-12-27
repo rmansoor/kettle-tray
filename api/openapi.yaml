@@ -1166,6 +1166,7 @@ paths:
           10) for one; while it waits, no batch job is started (interactive priority);
         - it counts for its owner and project in fair sharing (`tray.fairness.*`); `scan.owner` and `scan.project` are
           used only when the caller may submit on behalf of others, else the scan counts as the caller's;
+        - its limits are `tray.scans.*`, not `tray.rows.*`; asking for more is a 400 naming the setting;
         - reaching `maxRows`, `maxBytes` or `maxSeconds` is an error in `ScanEnd`, never a short result;
         - when the worker breaks off, sends no end line, or its counts don't match, Tray ends the stream itself and
           `ScanEnd.error` says so. A client must treat a stream without a `ScanEnd` whose `error` is null as failed.
@@ -2543,16 +2544,16 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: 'At most `tray.rows.max-rows` (default 100000), which is also the value when left out.'
+          description: 'At most `tray.rows.max-rows` (default 100000), which is also the value when left out; for a scan, `tray.scans.max-rows` (default 1000000).'
         maxBytes:
           type: integer
           format: int64
           minimum: 1
-          description: 'Bytes of row lines; at most `tray.rows.max-bytes` (default 64 MB), the value when left out.'
+          description: 'Bytes of row lines; at most `tray.rows.max-bytes` (default 64 MB), the value when left out; for a scan, bytes of Arrow, at most `tray.scans.max-bytes` (default 1 GB).'
         maxSeconds:
           type: integer
           minimum: 1
-          description: 'At most `tray.rows.max-seconds` (default 300), the value when left out.'
+          description: 'At most `tray.rows.max-seconds` (default 300), the value when left out; for a scan, `tray.scans.max-seconds` (default 600).'
         format:
           type: string
           enum: [ndjson, arrow]

@@ -110,6 +110,14 @@ public class RowsService {
     this.servers = servers;
   }
 
+  /** A data service scan's own limits (CWDI-513); the defaults in tests that build this by hand. */
+  private ScanProperties scanLimits = ScanProperties.defaults();
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void scanLimits(ScanProperties scanLimits) {
+    this.scanLimits = scanLimits == null ? ScanProperties.defaults() : scanLimits;
+  }
+
   /** @throws ApiException before any row is sent: 400, 404, 409 or 503 */
   public void read(RowsRequest r, String caller, Sink sink) {
     if (r.scan() != null || r.arrow()) {
@@ -216,10 +224,10 @@ public class RowsService {
     SubmissionRules.Checked checked = SubmissionRules.check(r.source(), r.parameters(), r.variables(),
         r.requiredLabels(), r.preferredLabels(), sources, caller);
     Limits limits = new Limits(
-        limit("maxRows", r.maxRows(), props.maxRows(), "tray.rows.max-rows"),
-        limit("maxBytes", r.maxBytes(), props.maxBytes(), "tray.rows.max-bytes"),
-        (int) limit("maxSeconds", r.maxSeconds() == null ? null : r.maxSeconds().longValue(), props.maxSeconds(),
-            "tray.rows.max-seconds"));
+        limit("maxRows", r.maxRows(), scanLimits.maxRows(), "tray.scans.max-rows"),
+        limit("maxBytes", r.maxBytes(), scanLimits.maxBytes(), "tray.scans.max-bytes"),
+        (int) limit("maxSeconds", r.maxSeconds() == null ? null : r.maxSeconds().longValue(), scanLimits.maxSeconds(),
+            "tray.scans.max-seconds"));
     String readId = UUID.randomUUID().toString();
     boolean named = blank(scan.owner()) != null || blank(scan.project()) != null;
     boolean onBehalf = named && fairness.mayActFor(caller);
