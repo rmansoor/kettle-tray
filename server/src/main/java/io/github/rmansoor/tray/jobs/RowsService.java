@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -94,6 +95,19 @@ public class RowsService {
     this.worker = worker;
     this.json = json;
     this.reads = new Semaphore(this.props.maxConcurrent());
+  }
+
+  /** For scan runs of the Pentaho Server (CWDI-513); absent in tests that build this by hand. */
+  private ServerRuns serverRuns;
+  private io.github.rmansoor.tray.registry.ServerRunApprovals approvals;
+  private io.github.rmansoor.tray.config.ServerRunProperties servers;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void serverRuns(ServerRuns serverRuns, io.github.rmansoor.tray.registry.ServerRunApprovals approvals,
+      io.github.rmansoor.tray.config.ServerRunProperties servers) {
+    this.serverRuns = serverRuns;
+    this.approvals = approvals;
+    this.servers = servers;
   }
 
   /** @throws ApiException before any row is sent: 400, 404, 409 or 503 */
@@ -182,8 +196,10 @@ public class RowsService {
     if (r.scan() == null || !r.arrow()) {
       throw SubmissionRules.invalid("a scan is answered as Arrow: send scan with format arrow");
     }
-    if (ServerRuns.SOURCE.equals(r.source().type())) {
-      throw SubmissionRules.invalid("a data service scan runs a file or repository pipeline");
+    boolean server = ServerRuns.SOURCE.equals(r.source().type());
+    String runId = server ? checkServerScan(r, caller) : null;
+    if (!server && (r.runId() != null || r.requestedBy() != null || r.source().kettle() != null)) {
+      throw SubmissionRules.invalid("runId, requestedBy and source.kettle are only for a server source");
     }
     io.github.rmansoor.tray.api.Dtos.ScanSpec scan = r.scan();
     String pushDown = scan.pushDown() == null || scan.pushDown().isNull() ? null
@@ -223,8 +239,13 @@ public class RowsService {
     try {
       String workerId;
       synchronized (scanPlacement) {
-        workerId = pickForScan(checked);
-        running = scans.started(workerId, owner, project);
+        if (server && scans.serverScan(caller, runId).isPresent()) {
+          throw new ApiException(HttpStatus.CONFLICT, "run_id_used", "A run with this runId exists already.");
+        }
+        workerId = pickForScan(checked, server ? r.source().kettle() : null);
+        ActiveScans.ServerScan serverScan = server ? serverScan(r, caller, runId, readId, workerId, owner, project)
+            : null;
+        running = scans.started(workerId, owner, project, serverScan);
       }
       Ready ready = worker.ready(ROWS, workerId);
       Map<String, Object> ask = new LinkedHashMap<>();
@@ -232,13 +253,21 @@ public class RowsService {
       ask.put("kind", "trans");
       Map<String, Object> source = new LinkedHashMap<>();
       source.put("type", r.source().type());
-      source.put("path", r.source().path());
-      if (r.source().repository() != null && !r.source().repository().isBlank()) {
-        source.put("repository", r.source().repository());
+      if (server) {
+        // The worker claims the pipeline from the server, as for any run of the Pentaho Server; it has no path here.
+        ask.put("source", source);
+        ask.put("runId", runId);
+        ask.put("attempt", 1);
+        ask.put("serverUrl", servers.servers().get(caller));
+      } else {
+        source.put("path", r.source().path());
+        if (r.source().repository() != null && !r.source().repository().isBlank()) {
+          source.put("repository", r.source().repository());
+        }
+        ask.put("source", source);
+        ask.put("parameters", checked.parameters());
+        ask.put("variables", checked.variables());
       }
-      ask.put("source", source);
-      ask.put("parameters", checked.parameters());
-      ask.put("variables", checked.variables());
       ask.put("step", r.step().trim());
       ask.put("maxRows", limits.maxRows());
       ask.put("maxBytes", limits.maxBytes());
@@ -251,8 +280,9 @@ public class RowsService {
       s.put("pushDown", scan.pushDown() == null || scan.pushDown().isNull() ? null : scan.pushDown());
       s.put("limit", scan.limit());
       ask.put("scan", s);
-      audit.info("scan {}: {} scans {} on worker {} for owner {}{}", readId, caller, what, workerId, owner,
-          project == null ? "" : " in project " + cut(project));
+      audit.info("scan {}: {} scans {} on worker {} for owner {}{}{}", readId, caller, what, workerId, owner,
+          project == null ? "" : " in project " + cut(project),
+          server ? " (run " + runId + " for " + cut(r.requestedBy()) + ")" : "");
       ScanResult result;
       try {
         result = worker.stream(ROWS, ready, ask, Duration.ofSeconds(limits.maxSeconds()).plus(GRACE),
@@ -275,13 +305,69 @@ public class RowsService {
     }
   }
 
-  /** A worker with a free slot that offers rows; waits for one up to tray.rows.scan-wait-seconds. */
-  private String pickForScan(SubmissionRules.Checked checked) {
+  /**
+   * Checks a scan run of the Pentaho Server (CWDI-513) before anything else happens: only a server with its address in
+   * {@code tray.server-runs.servers} sends one, with its own run id, its Kettle line and the person it reads for, and no
+   * values: the worker gets the pipeline and everything else from the server, sealed for it.
+   *
+   * @return the run id, in lower case
+   */
+  private String checkServerScan(RowsRequest r, String caller) {
+    if (serverRuns == null || servers == null || !servers.servers().containsKey(caller)) {
+      throw new ApiException(HttpStatus.FORBIDDEN, "server_runs_not_allowed",
+          "Only a Pentaho Server named in tray.server-runs.servers sends scans of its own pipelines.");
+    }
+    if (r.runId() == null || r.source().kettle() == null || r.requestedBy() == null || r.requestedBy().isBlank()) {
+      throw SubmissionRules.invalid("runId, source.kettle and requestedBy are required for a server source");
+    }
+    if (r.source().repository() != null) {
+      throw SubmissionRules.invalid("a server source has no source.repository");
+    }
+    if ((r.parameters() != null && !r.parameters().isEmpty()) || (r.variables() != null && !r.variables().isEmpty())) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "values_not_allowed", "A server source has no parameters or "
+          + "variables in Tray; the worker gets them from the server.");
+    }
+    String runId = r.runId().toLowerCase(java.util.Locale.ROOT);
+    if (jobs != null && jobs.findByRunId(caller, runId).isPresent()) {
+      throw new ApiException(HttpStatus.CONFLICT, "run_id_used", "A run with this runId exists already.");
+    }
+    return runId;
+  }
+
+  /**
+   * What {@code GET /jobs/by-run/{runId}} answers the server while the scan's rows flow: the worker, attempt 1 and the
+   * keys the administrator approved for it, so the server seals the run's package for that worker only.
+   */
+  private ActiveScans.ServerScan serverScan(RowsRequest r, String caller, String runId, String readId, String workerId,
+      String owner, String project) {
+    WorkerRepository.WorkerRow w = workers.find(workerId).orElseThrow(() -> new ApiException(
+        HttpStatus.SERVICE_UNAVAILABLE, "no_worker", "The worker Tray picked has gone; try again."));
+    io.github.rmansoor.tray.registry.RunKeys.Pair keys = approvals.approvedKeys(w, approvals.describe(w).fingerprint());
+    if (keys == null) {
+      throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no_worker",
+          "The worker Tray picked has no approved keys for runs of the Pentaho Server now; try again.");
+    }
+    java.time.Instant now = java.time.Instant.now();
+    io.github.rmansoor.tray.api.Dtos.Job job = new io.github.rmansoor.tray.api.Dtos.Job(readId, JobState.RUNNING,
+        "trans", "scan " + cut(r.scan().service()), r.source(), List.of(), List.of(), Map.of(), 0, null, 1, 1, now,
+        caller, workerId, null, now, now, null, null, null, null, null, null, Map.of(), owner, project, null, runId,
+        null, r.requestedBy(), "scan",
+        new io.github.rmansoor.tray.api.Dtos.Assignment(workerId, 1, keys.enc(), keys.sig()), null, null, null);
+    return new ActiveScans.ServerScan(caller, runId, job);
+  }
+
+  /**
+   * A worker with a free slot that offers rows; waits for one up to tray.rows.scan-wait-seconds.
+   *
+   * @param kettle for a scan run of the Pentaho Server, the Kettle line it needs: only workers approved for such runs
+   *     take it. Null for every other scan, which workers that take only runs of the Pentaho Server would refuse.
+   */
+  private String pickForScan(SubmissionRules.Checked checked, String kettle) {
     long until = System.nanoTime() + Duration.ofSeconds(props.scanWaitSeconds()).toNanos();
     try (ActiveScans.Handle waiting = scans.waiting()) {
       while (true) {
         try {
-          return pick(checked);
+          return pick(checked, kettle);
         } catch (ApiException e) {
           if (System.nanoTime() >= until) {
             throw e;
@@ -495,9 +581,26 @@ public class RowsService {
 
   /** A worker that can read rows, by the rules that place a job; only workers that offer rows are considered. */
   private String pick(SubmissionRules.Checked checked) {
-    Set<String> without = workers.findAll().stream().filter(w -> !w.can(RegistryService.ROWS))
-        .map(WorkerRepository.WorkerRow::workerId).collect(Collectors.toSet());
-    PlacementDecision d = placement.place(checked.requiredLabels(), checked.preferredLabels(), without, null);
+    return pick(checked, null);
+  }
+
+  /** @param kettle see {@link #pickForScan} */
+  private String pick(SubmissionRules.Checked checked, String kettle) {
+    Set<String> without = new java.util.HashSet<>();
+    Map<String, String> cannot = new java.util.HashMap<>();
+    for (WorkerRepository.WorkerRow w : workers.findAll()) {
+      if (!w.can(RegistryService.ROWS)) {
+        without.add(w.workerId());
+      } else if (kettle != null) {
+        String why = serverRuns.problem(w, kettle);
+        if (why != null) {
+          cannot.put(w.workerId(), why);
+        }
+      } else if (w.can(io.github.rmansoor.tray.registry.ServerRunApprovals.SERVER_RUNS_ONLY)) {
+        cannot.put(w.workerId(), ServerRuns.OTHER_JOBS);
+      }
+    }
+    PlacementDecision d = placement.place(checked.requiredLabels(), checked.preferredLabels(), without, null, cannot);
     if (!d.placed()) {
       throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no_worker", "No worker can read these rows now: "
           + d.reason() + ". Only workers whose Tray plugin offers rows (CWDI-332) over https, or with "
