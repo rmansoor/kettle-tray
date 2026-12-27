@@ -24,6 +24,13 @@ final class RunLogStub implements AutoCloseable {
   volatile String location;
   /** Sends the answer's headers, then a byte every 50 ms without end. */
   volatile boolean drip;
+  /** Instead of the text answers, if set: bytes, sent as they are (CWDI-492). */
+  volatile java.util.function.Function<Call, byte[]> binary;
+  /** With {@link #binary}: send only this many bytes, then drop the connection, as a worker that dies does. */
+  volatile int dieAfter = -1;
+  /** With {@link #binary}: wait for this before sending anything after the first {@link #holdAfter} bytes. */
+  volatile java.util.concurrent.CountDownLatch hold;
+  volatile int holdAfter;
 
   RunLogStub() throws IOException {
     server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -52,6 +59,23 @@ final class RunLogStub implements AutoCloseable {
           ex.getResponseBody().flush();
           Thread.sleep(50);
         }
+      }
+      if (binary != null) {
+        byte[] all = binary.apply(call);
+        ex.sendResponseHeaders(status, 0);
+        int upTo = dieAfter >= 0 ? Math.min(dieAfter, all.length) : all.length;
+        int first = hold != null ? Math.min(holdAfter, upTo) : upTo;
+        ex.getResponseBody().write(all, 0, first);
+        ex.getResponseBody().flush();
+        if (hold != null) {
+          hold.await();
+          ex.getResponseBody().write(all, first, upTo - first);
+          ex.getResponseBody().flush();
+        }
+        if (dieAfter >= 0) {
+          throw new IOException("worker died"); // the server drops the connection without ending the answer
+        }
+        return;
       }
       byte[] b = (answers == null ? answer : answers.apply(call)).getBytes(StandardCharsets.UTF_8);
       ex.sendResponseHeaders(status, b.length == 0 ? -1 : b.length);

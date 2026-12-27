@@ -112,12 +112,27 @@ public class Dispatcher {
     return started;
   }
 
+  /** Data service scans running or waiting now (CWDI-492). */
+  private ActiveScans scans = new ActiveScans();
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  public void setScans(ActiveScans scans) {
+    this.scans = scans;
+  }
+
   /** True when a worker started the job (or may have: see {@link Unknown}). */
   boolean dispatch(JobRow job) {
     if (jobs.waitsForReturningWorker(job.jobId())) {
       // CWDI-434: its last attempt was lost on a worker that has just come back; that worker's first heartbeat says
       // whether the run is still going there. Sending the job now could run it twice.
       log.debug("job {} waits for the first heartbeat of the worker it was lost on", job.jobId());
+      return false;
+    }
+    // CWDI-492: a data service scan is interactive, someone's SQL query waits for it. While one waits for a slot,
+    // a batch job doesn't take the slot that frees up.
+    if (!job.preview() && scans.waitingNow() > 0) {
+      jobs.setWaitingReason(job.jobId(), WaitReason.HELD_FAIR_SHARE,
+          "waiting: a data service query is waiting for a worker slot");
       return false;
     }
     // CWDI-329: a preview is short and someone waits for it; fair sharing doesn't hold it back.
@@ -323,21 +338,28 @@ public class Dispatcher {
   String overLimit(JobRow job) {
     int ownerLimit = fairness.maxRunningPerOwner();
     if (ownerLimit > 0) {
-      int running = jobs.countActiveOfOwner(job.ownerOrSubmitter());
+      int scanning = scans.ofOwner(job.ownerOrSubmitter());
+      int running = jobs.countActiveOfOwner(job.ownerOrSubmitter()) + scanning;
       if (running >= ownerLimit) {
-        return job.ownerOrSubmitter() + " has " + running + " jobs running, the most one owner may have at once ("
-            + ownerLimit + ")";
+        return job.ownerOrSubmitter() + " has " + running + " jobs running" + scansNote(scanning)
+            + ", the most one owner may have at once (" + ownerLimit + ")";
       }
     }
     int projectLimit = fairness.projectLimit(job.project());
     if (projectLimit > 0) {
-      int running = jobs.countActiveOfProject(job.project());
+      int scanning = scans.ofProject(job.project());
+      int running = jobs.countActiveOfProject(job.project()) + scanning;
       if (running >= projectLimit) {
-        return "project " + job.project() + " has " + running + " jobs running, the most it may have at once ("
-            + projectLimit + ")";
+        return "project " + job.project() + " has " + running + " jobs running" + scansNote(scanning)
+            + ", the most it may have at once (" + projectLimit + ")";
       }
     }
     return null;
+  }
+
+  /** Data service scans count as running jobs in fair sharing (CWDI-492); the reason says how many there are. */
+  private static String scansNote(int scanning) {
+    return scanning == 0 ? "" : " (" + scanning + " of them data service scans)";
   }
 
   /**

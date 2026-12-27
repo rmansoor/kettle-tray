@@ -22,6 +22,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 class RowsController {
 
+  /** The media type of an Arrow IPC stream. */
+  static final String ARROW_STREAM = "application/vnd.apache.arrow.stream";
+
   private final RowsService rows;
   private final PrivateLink link;
 
@@ -51,8 +54,12 @@ class RowsController {
     response.setHeader("Cache-Control", "no-store");
     rows.read(request, JobController.caller(auth), () -> {
       response.setStatus(HttpServletResponse.SC_OK);
-      response.setContentType("application/x-ndjson");
-      response.setCharacterEncoding("UTF-8");
+      if (request.arrow()) { // a data service scan (CWDI-492): an Arrow IPC stream, then Tray's end line
+        response.setContentType(ARROW_STREAM);
+      } else {
+        response.setContentType("application/x-ndjson");
+        response.setCharacterEncoding("UTF-8");
+      }
       return response.getOutputStream();
     });
   }
