@@ -396,6 +396,21 @@ tray.server-runs.servers.studio-pipelines=https://pentaho.internal:8443/pentaho
 - **When a worker can't reach the server**, it is asked again after a pause of 30 seconds, then longer. After
   `tray.server-runs.give-up-after` (15 minutes) the job fails with `server_unreachable`.
 
+### Scan runs of the Pentaho Server (CWDI-513)
+
+A data service scan (`POST /api/v1/rows` with `scan`, CWDI-492) can also be a run of the Pentaho Server, for workers
+that take only those, such as the worker installed with the server. The server sends `source.type: server` with
+`source.kettle`, its own `runId` and `requestedBy`, and no parameters or variables:
+
+- Only a submitter named in `tray.server-runs.servers` may (403 `server_runs_not_allowed`), and a run id is used once
+  (409 `run_id_used`).
+- Tray places it only on a worker approved for runs of the server with that Kettle line, as for a job. Other scans
+  never go to a worker that takes only runs of the server.
+- The worker gets no path: it claims the pipeline from the server, sealed for it, as for any run of the server.
+  While the rows flow, `GET /jobs/by-run/{runId}` answers the server with the worker, attempt 1 and its approved keys
+  (`origin: scan`). Afterwards the run is gone: a scan is never queued or kept.
+- It takes a slot and counts for its owner and project in fair sharing, like every scan.
+
 ## Run logs (CWDI-230)
 
 `GET /api/v1/runs/{workerId}/{carteId}/log` returns the end of a run's log. Send the answer's `nextLine` as `fromLine`

@@ -18,8 +18,19 @@ import org.springframework.stereotype.Component;
 @Component
 public class ActiveScans {
 
-  /** One scan on a worker. */
-  public record Scan(String workerId, String owner, String project) {}
+  /** One scan on a worker; {@code server} only for a scan run of the Pentaho Server (CWDI-513). */
+  public record Scan(String workerId, String owner, String project, ServerScan server) {
+    public Scan(String workerId, String owner, String project) {
+      this(workerId, owner, project, null);
+    }
+  }
+
+  /**
+   * A scan run of the Pentaho Server (CWDI-513): the server's run id, who submitted it, and what Tray tells that
+   * server about it at {@code GET /jobs/by-run/{runId}} while the rows flow, so the server can answer the worker's claim
+   * as for any of its runs.
+   */
+  public record ServerScan(String submitter, String runId, io.github.rmansoor.tray.api.Dtos.Job job) {}
 
   /** Removes the scan when closed; closing twice is harmless. */
   public interface Handle extends AutoCloseable {
@@ -32,9 +43,20 @@ public class ActiveScans {
 
   /** A scan starts on this worker. */
   public Handle started(String workerId, String owner, String project) {
+    return started(workerId, owner, project, null);
+  }
+
+  /** A scan starts on this worker; a scan run of the Pentaho Server when {@code server} isn't null. */
+  public Handle started(String workerId, String owner, String project, ServerScan server) {
     Object key = new Object();
-    running.put(key, new Scan(Objects.requireNonNull(workerId), owner, project));
+    running.put(key, new Scan(Objects.requireNonNull(workerId), owner, project, server));
     return () -> running.remove(key);
+  }
+
+  /** The submitter's scan run with this run id while its rows flow; empty before and after. */
+  public java.util.Optional<ServerScan> serverScan(String submitter, String runId) {
+    return running.values().stream().map(Scan::server).filter(Objects::nonNull)
+        .filter(s -> s.submitter().equals(submitter) && s.runId().equals(runId)).findFirst();
   }
 
   /** A scan waits for a slot; close the handle once it has one or gives up. */

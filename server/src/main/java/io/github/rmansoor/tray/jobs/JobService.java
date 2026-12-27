@@ -214,6 +214,14 @@ public class JobService {
     }
   }
 
+  /** Scan runs of the Pentaho Server going on now (CWDI-513); absent in tests that build this by hand. */
+  private ActiveScans scans;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void scans(ActiveScans scans) {
+    this.scans = scans;
+  }
+
   /**
    * A submitter's own run, by the id it gave it. With the run's worker, dispatch number and keys while a worker has it:
    * the server needs them to answer that worker, which may ask before the server has Tray's answer to the submit.
@@ -222,6 +230,13 @@ public class JobService {
   public Job getByRunId(String runId, String submitter) {
     JobRow j = RUN_ID.matcher(runId).matches()
         ? repo.findByRunId(submitter, runId.toLowerCase(Locale.ROOT)).orElse(null) : null;
+    if (j == null && scans != null && RUN_ID.matcher(runId).matches()) {
+      // A scan run (CWDI-513) is no job: it is known only while its rows flow.
+      var scan = scans.serverScan(submitter, runId.toLowerCase(Locale.ROOT));
+      if (scan.isPresent()) {
+        return scan.get().job();
+      }
+    }
     if (j == null) {
       throw new ApiException(HttpStatus.NOT_FOUND, "unknown_run", "No such run.");
     }

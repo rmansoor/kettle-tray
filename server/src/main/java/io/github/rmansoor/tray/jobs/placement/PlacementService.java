@@ -158,7 +158,9 @@ public class PlacementService {
     return place(requiredLabels, preferredLabels, excluded, expectedHeapBytes, Map.of());
   }
 
-  private PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
+  /** @param cannot workers that can't take this work, with the reason (CWDI-513: a scan run of the Pentaho Server) */
+  @Transactional(readOnly = true)
+  public PlacementDecision place(Map<String, String> requiredLabels, Map<String, String> preferredLabels,
       Set<String> excluded, Long expectedHeapBytes, Map<String, String> cannot) {
     Map<String, String> all = new HashMap<>(cannot);
     updating(all);

@@ -2559,6 +2559,19 @@ components:
           default: ndjson
           description: '`arrow` for a data service scan; it needs `scan`, and `scan` needs it.'
         scan: { $ref: '#/components/schemas/ScanSpec' }
+        runId:
+          type: string
+          format: uuid
+          description: |
+            Only for a scan run of the Pentaho Server (CWDI-513), with a `server` source, `source.kettle` and
+            `requestedBy`: the server's own id for the run. Only a submitter named in `tray.server-runs.servers` sends
+            one. The scan goes to a worker approved for runs of the server, which claims the pipeline from the server;
+            while the rows flow, `GET /jobs/by-run/{runId}` answers with that worker (`origin: scan`). A run id is used
+            once: 409 `run_id_used`. Such a scan has no parameters or variables (400 `values_not_allowed`).
+        requestedBy:
+          type: string
+          maxLength: 255
+          description: Only for a scan run of the Pentaho Server; the person the server reads for.
 
     ScanSpec:
       type: object

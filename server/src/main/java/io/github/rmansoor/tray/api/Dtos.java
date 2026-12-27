@@ -483,14 +483,28 @@ public final class Dtos {
       @Min(1) Long maxBytes,
       @Min(1) Integer maxSeconds,
       @Pattern(regexp = "ndjson|arrow") String format,
-      @Valid ScanSpec scan) {
+      @Valid ScanSpec scan,
+      @JsonInclude(JsonInclude.Include.NON_NULL)
+      @Pattern(regexp = "[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}") String runId,
+      @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String requestedBy) {
+
+    /**
+     * A scan, or plain rows, from a file or repository source. A scan run of the Pentaho Server (CWDI-513) also sends
+     * {@code runId} and {@code requestedBy}, with a {@code server} source.
+     */
+    public RowsRequest(JobSource source, String step, Map<String, String> parameters, Map<String, String> variables,
+        Map<String, String> requiredLabels, Map<String, String> preferredLabels, Long maxRows, Long maxBytes,
+        Integer maxSeconds, String format, ScanSpec scan) {
+      this(source, step, parameters, variables, requiredLabels, preferredLabels, maxRows, maxBytes, maxSeconds, format,
+          scan, null, null);
+    }
 
     /** A plain read of rows, as before CWDI-492. */
     public RowsRequest(JobSource source, String step, Map<String, String> parameters, Map<String, String> variables,
         Map<String, String> requiredLabels, Map<String, String> preferredLabels, Long maxRows, Long maxBytes,
         Integer maxSeconds) {
       this(source, step, parameters, variables, requiredLabels, preferredLabels, maxRows, maxBytes, maxSeconds, null,
-          null);
+          null, null, null);
     }
 
     public boolean arrow() {
