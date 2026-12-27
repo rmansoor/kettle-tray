@@ -53,6 +53,9 @@ import org.springframework.test.web.servlet.ResultActions;
     "tray.rows.max-seconds=60",
     "tray.rows.max-concurrent=10",
     "tray.rows.scan-wait-seconds=1",
+    "tray.scans.max-rows=2000",
+    "tray.scans.max-bytes=2000000",
+    "tray.scans.max-seconds=120",
     "tray.fairness.max-running-per-owner=1",
     "tray.fairness.submit-on-behalf=admin"})
 class ScanRowsApiTest extends ApiTestSupport {
@@ -210,7 +213,7 @@ class ScanRowsApiTest extends ApiTestSupport {
     carte.binary = call -> arrow(1, 3,
         "{\"end\":true,\"rows\":3,\"truncated\":true,\"stoppedBy\":\"maxSeconds\",\"error\":null}\n");
     Read time = read(scan(ADMIN_TOKEN, scanBody("")).andReturn().getResponse().getContentAsByteArray());
-    assertThat(time.end().get("error").asText()).startsWith("the scan reached maxSeconds (60 s)");
+    assertThat(time.end().get("error").asText()).startsWith("the scan reached maxSeconds (120 s)");
 
     carte.binary = call -> arrow(2, 3, END_OK.formatted(6));
     Read bytes = read(scan(ADMIN_TOKEN, scanBody(",\"maxBytes\":1")).andReturn().getResponse()
@@ -310,5 +313,35 @@ class ScanRowsApiTest extends ApiTestSupport {
       release.countDown();
       pool.shutdownNow();
     }
+  }
+
+  @Test
+  void scansHaveTheirOwnLimitsAndPlainReadsKeepTheirs() throws Exception {
+    carte.binary = call -> arrow(1, 3, END_OK.formatted(3));
+    Read above = read(scan(ADMIN_TOKEN, scanBody(",\"maxRows\":1500,\"maxBytes\":1500000,\"maxSeconds\":90"))
+        .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+    assertThat(above.ids()).as("a scan may ask for more than a plain read").containsExactly(1L, 2L, 3L);
+    JsonNode ask = JSON.readTree(carte.calls.get(carte.calls.size() - 1).body());
+    assertThat(ask.get("maxRows").asLong()).isEqualTo(1500);
+
+    Read byDefault = read(scan(ADMIN_TOKEN, scanBody("")).andReturn().getResponse().getContentAsByteArray());
+    assertThat(byDefault.ids()).containsExactly(1L, 2L, 3L);
+    ask = JSON.readTree(carte.calls.get(carte.calls.size() - 1).body());
+    assertThat(ask.get("maxRows").asLong()).as("a scan asking for nothing gets the scan limit").isEqualTo(2000);
+    assertThat(ask.get("maxBytes").asLong()).isEqualTo(2000000);
+    assertThat(ask.get("maxSeconds").asLong()).isEqualTo(120);
+
+    scan(ADMIN_TOKEN, scanBody(",\"maxRows\":2001")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value("maxRows can be at most 2000 here (tray.scans.max-rows)"));
+    scan(ADMIN_TOKEN, scanBody(",\"maxBytes\":2000001")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value("maxBytes can be at most 2000000 here (tray.scans.max-bytes)"));
+    scan(ADMIN_TOKEN, scanBody(",\"maxSeconds\":121")).andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value("maxSeconds can be at most 120 here (tray.scans.max-seconds)"));
+
+    mvc.perform(post("/api/v1/rows").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"source\":{\"type\":\"file\",\"path\":\"/etl/orders.ktr\"},\"step\":\"out\",\"maxRows\":1001}")
+            .header("Authorization", "Bearer " + ADMIN_TOKEN))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value("maxRows can be at most 1000 here (tray.rows.max-rows)"));
   }
 }

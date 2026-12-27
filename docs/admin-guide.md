@@ -353,12 +353,19 @@ A caller can ask for less than these, not more. Rows only come from https worker
 
 ### Data service scans
 
-Helix Data Services runs SQL over published pipelines (CWDI-487). It reads each pipeline's rows as a *scan*: a read of rows with a `scan` object and `format: arrow`. The rows come back as an Arrow stream, followed by one end line. Scans use the settings above, and these rules:
+Helix Data Services runs SQL over published pipelines (CWDI-487). It reads each pipeline's rows as a *scan*: a read of rows with a `scan` object and `format: arrow`. The rows come back as an Arrow stream, followed by one end line. Scans use the settings above, except for their limits, and these rules:
 
 - **Slots.** A scan takes a worker slot, counted with runs. It waits up to `tray.rows.scan-wait-seconds` (default `10`, 0 to 300) for a free slot, then gets 503 `no_worker`.
 - **Priority.** Scans are interactive: while one waits for a slot, Tray starts no batch run.
 - **Fair sharing.** A scan counts as a running job for its owner and project (`tray.fairness.*`). The data services server names the querying user as the owner and the service's project as the project. Tray uses those names only if the server's token is in `tray.fairness.submit-on-behalf`; otherwise the scan counts as the token's own.
-- **Limits.** Reaching `max-rows`, `max-bytes` or `max-seconds` fails the scan. A scan never returns part of the rows as if they were all of them. Data services scans usually need a higher `tray.rows.max-rows` than reports do.
+- **Limits.** A scan reads all of a service's rows for one query, so scans have their own limits. They match Helix Data Services' defaults (`scan.maxRows`, `scan.maxBytes`, `scan.maxSeconds`). The `tray.rows.max-*` limits stay for plain reads of rows. A scan that asks for more than these is refused with 400, and the message names the setting. Reaching a limit fails the scan: a scan never returns part of the rows as if they were all of them.
+
+| Setting | Default | Limit | What it does |
+|---|---|---|---|
+| `tray.scans.max-rows` | `1000000` | 1 to 10,000,000 | The most rows one scan sends |
+| `tray.scans.max-bytes` | `1073741824` (1 GB) | up to 2 GB | The most bytes one scan sends |
+| `tray.scans.max-seconds` | `600` | 1 to 3600 | The most time one scan may take |
+
 - **Records.** No run is recorded. The audit log says who scanned which service, on which worker, and how many rows came back, never the values.
 
 The worker's Tray plugin must support scans (CWDI-492).

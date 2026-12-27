@@ -197,4 +197,40 @@ class ServerScanApiTest extends ApiTestSupport {
     scan(PIPELINES, serverScan(runId, "")).andExpect(status().isConflict())
         .andExpect(jsonPath("$.error").value("run_id_used"));
   }
+
+  /** Only the token named in tray.fairness.submit-on-behalf counts a scan for the person it names (CWDI-513). */
+  @Test
+  void onlyTheTokenWithTheRightCountsAScanForAnotherPerson() throws Exception {
+    assertThat(countedFor(SCHEDULER)).as("another named token can't act for others").isEqualTo("scheduler");
+    assertThat(countedFor(SUBMIT_TOKEN)).as("nor can the default submit token").isEqualTo("submitter");
+    assertThat(countedFor(PIPELINES)).as("the token with the right counts it for the person").isEqualTo("suzy");
+  }
+
+  private String countedFor(String token) throws Exception {
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    byte[] one = ScanRowsApiTest.arrow(1, 3, END_OK.formatted(3));
+    plainWorker.hold = release;
+    plainWorker.holdAfter = one.length / 2;
+    plainWorker.binary = call -> one;
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+    try {
+      String body = serverScan("", "").replace("{\"type\":\"server\",\"path\":\"/public/hds/sales.ktr\",\"kettle\":\"11.1\"}",
+          "{\"type\":\"file\",\"path\":\"/etl/sales.ktr\"}").replace("\"runId\":\"\",", "")
+          .replace("\"requestedBy\":\"suzy\",", "");
+      var f = pool.submit(() -> scan(token, body).andReturn());
+      long until = System.currentTimeMillis() + 10_000;
+      while (scans.size() < 1 && System.currentTimeMillis() < until) {
+        Thread.sleep(20);
+      }
+      assertThat(scans.size()).isEqualTo(1);
+      String owner = scans.ofOwner("suzy") == 1 ? "suzy" : scans.ofOwner("scheduler") == 1 ? "scheduler"
+          : scans.ofOwner("submitter") == 1 ? "submitter" : "someone else";
+      release.countDown();
+      assertThat(f.get(20, java.util.concurrent.TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(200);
+      return owner;
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
 }
