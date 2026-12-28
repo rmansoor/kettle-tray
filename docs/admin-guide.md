@@ -16,6 +16,7 @@ For the console's Tray page (workers, queue, runs, logs, approvals), see "The Tr
 - [Add Carte workers](#add-carte-workers)
 - [Registration, secrets and approval](#registration-secrets-and-approval)
 - [Workers for runs of the Helix server](#workers-for-runs-of-the-helix-server)
+  - [One run at a time](#one-run-at-a-time)
 - [Labels and plugins](#labels-and-plugins)
 - [How Tray places runs](#how-tray-places-runs)
 - [Fair sharing](#fair-sharing)
@@ -147,7 +148,7 @@ Each setting can be an environment variable or an element of a `<tray>` block in
 | `advertised_url` | `TRAY_ADVERTISED_URL` | built from the Carte's host name and port (`https` when Carte uses SSL). A wildcard host (`0.0.0.0`) is replaced by the machine's name | The address Tray uses to reach this worker. Set it when Tray reaches the worker under another name, for instance behind NAT or in a container |
 | `worker_id` | `TRAY_WORKER_ID` | made once and kept in `$KETTLE_HOME/.kettle/tray-worker-id` | The worker's id: 1–128 letters, digits, `.`, `_` or `-`. In Kubernetes, set it to the pod name |
 | `worker_secret` | `TRAY_WORKER_SECRET` | issued by Tray at the first registration, kept in `$KETTLE_HOME/.kettle/tray-worker-secret` | The worker's own secret, 16–256 characters. Set it only if you manage secrets yourself |
-| `slots` | `TRAY_SLOTS` | the number of processor cores | How many runs at once |
+| `slots` | `TRAY_SLOTS` | the number of processor cores | How many runs at once. `1` for pools that run pipelines of different people or with sensitive data: see [One run at a time](#one-run-at-a-time) |
 | `labels` | `TRAY_LABELS` | none | `key=value` pairs, separated by commas |
 | `heartbeat_seconds` | `TRAY_HEARTBEAT_SECONDS` | `15` | The first heartbeat interval. Tray may change it |
 | `fail_on_error` | `TRAY_FAIL_ON_ERROR` | `N` | `Y`: Carte exits when the first registration fails. `N`: Carte keeps running and keeps trying |
@@ -224,6 +225,33 @@ Schedules, "Run" on a file and Studio Pipelines send **runs of the Helix server*
 The approval ends when the worker comes back with other keys, another address or other labels, stops taking server runs only, or its secret is reset. Approve it again then.
 
 Tray behind a proxy that ends https: list the proxy in `tray.server-runs.trusted-proxies` and let it set `X-Forwarded-Proto`. Leave `server.forward-headers-strategy` off.
+
+### One run at a time
+
+The runs a worker takes at the same time share its Java process and its operating-system account, and with them what
+the worker holds: its worker secret, its keys for runs of the Helix server, its environment and its
+`kettle.properties`. For a pool that runs pipelines of different people or teams, or pipelines with sensitive data, give
+each worker **one slot**:
+
+```xml
+<tray>
+  ...
+  <slots>1</slots>
+</tray>
+```
+
+or `TRAY_SLOTS=1` in the environment. Tray then sends each worker one run (or one preview, or one data service scan) at
+a time; add workers instead of slots for more runs at once. Keep such pools apart from other workers with
+[labels](#labels-and-plugins).
+
+At start, a worker with more than one slot logs a line starting with "WARN This worker takes up to … runs at a time".
+Workers that take server runs only also log a warning when `TRAY_WORKER_SECRET` is set in the environment (leave it
+unset and let Tray issue the secret) and when their `kettle.properties` holds settings named like passwords (runs of the
+Helix server get their connections from the server, so these workers don't need them).
+
+On the Helix server, steps that run code or commands (User Defined Java Class, Modified Java Script Value, Shell and
+the like) go to workers only for administrators, people with the permission **Run code steps on workers**, and
+schedules an administrator approved. See the Studio Pipelines user guide.
 
 While a server run is going, the worker hides that run's passwords as `***` in its logs. Some output can't be checked, such as a database driver's own trace files. Keep driver trace and debug logging off on these workers.
 
@@ -541,7 +569,7 @@ See [Fair sharing](#fair-sharing), [Allowed folders](#allowed-folders) and [Read
 | Carte log: "This worker can't take runs of the Pentaho Server: its Kettle can't hide passwords in logs" | The Carte engine doesn't match the plugin | Use the Carte from the same Helix release |
 | Rows: 503 `too_many_reads` | `tray.rows.max-concurrent` reached | Try again, or raise it |
 
-**How many slots should a worker have?** Start with one per processor core (the default), and fewer if pipelines use much memory. Watch **Heap used** under **Over time**.
+**How many slots should a worker have?** Start with one per processor core (the default), and fewer if pipelines use much memory. Watch **Heap used** under **Over time**. For pools that run pipelines of different people or with sensitive data, use one (see [One run at a time](#one-run-at-a-time)).
 
 **Can I run Tray twice for high availability?** Run one Tray per database: Tray keeps some things in memory, such as live run events and the keys for signed calls. Workers keep running their runs while Tray restarts, and report them when it is back.
 
