@@ -524,6 +524,10 @@ public final class Dtos {
    * @param columns  the service columns to send, in order, with their declared types
    * @param pushDown what to apply at the source step, as the data services planner wrote it; null for nothing
    * @param limit    the most rows the query needs; the worker stops there and ends normally
+   * @param cutAtRowLimit for a run of the server only (CWDI-517): when the scan reaches its row limit, the end line
+   *                 still has the error and {@code stoppedBy} but also {@code "cut": true}, which tells a caller that
+   *                 asked for it that the rows up to the limit may be used, with a warning. A caller that didn't ask
+   *                 sees the usual failure
    */
   public record ScanSpec(
       @NotBlank @Size(max = 511) String service,
@@ -532,7 +536,8 @@ public final class Dtos {
       @Size(max = 128) String owner,
       @NotNull @Size(min = 1, max = 1000) List<@NotNull @Valid ScanColumn> columns,
       tools.jackson.databind.JsonNode pushDown,
-      @Min(1) Long limit) {}
+      @Min(1) Long limit,
+      Boolean cutAtRowLimit) {}
 
   /** One service column of a scan and its declared SQL type (the Arrow type the worker must send follows from it). */
   public record ScanColumn(

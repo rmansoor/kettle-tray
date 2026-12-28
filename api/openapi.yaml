@@ -2624,6 +2624,12 @@ components:
           format: int64
           minimum: 1
           description: The most rows the query needs; the worker stops there and ends normally.
+        cutAtRowLimit:
+          type: boolean
+          description: |
+            Only for a run of the server (`source.type` `server`; 400 otherwise). When the scan reaches its row limit
+            the end line still has `error` and `stoppedBy`, and also `cut: true`: the rows sent are the first ones,
+            and a caller that asked may use them with a warning (CWDI-517).
 
     ScanEnd:
       type: object
@@ -2645,6 +2651,12 @@ components:
           type: [string, 'null']
           enum: [applied, none, version_mismatch, not_pushable, failed, null]
           description: What the worker did with `scan.pushDown`.
+        cut:
+          type: boolean
+          const: true
+          description: |
+            Only when the scan asked for `cutAtRowLimit` and stopped at `maxRows`: the rows sent are the first ones.
+            `error` is still set, so a caller that didn't ask sees a failed scan.
 
     RowsEnd:
       type: object
