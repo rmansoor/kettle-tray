@@ -205,7 +205,9 @@ public class RowsService {
    *   <li>it counts for its owner and project in fair sharing; a caller may name them only with the right to submit
    *       on behalf of others ({@code tray.fairness.submit-on-behalf}), else the scan is the caller's;</li>
    *   <li>reaching a limit is an error, not a short result: a query must never get part of a service's rows as if it
-   *       were all of them;</li>
+   *       were all of them. A run of the server may ask for {@code scan.cutAtRowLimit} (CWDI-517): at the row limit
+   *       the end line keeps the error and also says {@code "cut": true}, so only a caller that asked uses the
+   *       rows;</li>
    *   <li>after the stream's end marker comes one JSON end line (ScanEnd); when the worker breaks off, Tray ends the
    *       stream itself and the end line has the error.</li>
    * </ul>
@@ -219,6 +221,10 @@ public class RowsService {
     if (!server && (r.runId() != null || r.requestedBy() != null || r.source().kettle() != null)) {
       throw SubmissionRules.invalid("runId, requestedBy and source.kettle are only for a server source");
     }
+    if (!server && Boolean.TRUE.equals(r.scan().cutAtRowLimit())) {
+      throw SubmissionRules.invalid("scan.cutAtRowLimit is only for a scan that is a run of the server");
+    }
+    boolean cutAtRowLimit = server && Boolean.TRUE.equals(r.scan().cutAtRowLimit());
     io.github.rmansoor.tray.api.Dtos.ScanSpec scan = r.scan();
     String pushDown = scan.pushDown() == null || scan.pushDown().isNull() ? null
         : json.writeValueAsString(scan.pushDown());
@@ -304,7 +310,7 @@ public class RowsService {
       ScanResult result;
       try {
         result = worker.stream(ROWS, ready, ask, Duration.ofSeconds(limits.maxSeconds()).plus(GRACE),
-            RowsService::refusal, in -> relayArrow(in, sink, limits));
+            RowsService::refusal, in -> relayArrow(in, sink, limits, cutAtRowLimit));
       } catch (CallerGone e) {
         audit.info("scan {}: the caller went away; the worker stops the pipeline", readId);
         return;
@@ -404,7 +410,7 @@ public class RowsService {
   record ScanResult(long rows, long bytes, String error, String pushDown) {}
 
   /** Relays the worker's Arrow stream whole message by whole message, then writes Tray's end line. */
-  private ScanResult relayArrow(InputStream raw, Sink sink, Limits limits) {
+  private ScanResult relayArrow(InputStream raw, Sink sink, Limits limits, boolean cutAtRowLimit) {
     BufferedInputStream in = new BufferedInputStream(raw, 64 * 1024);
     ArrowRelay arrow = new ArrowRelay(in);
     ArrowRelay.Piece schema;
@@ -496,6 +502,9 @@ public class RowsService {
     end.put("bytes", bytes);
     end.put("stoppedBy", stoppedBy);
     end.put("error", error);
+    if (cutAtRowLimit && "maxRows".equals(stoppedBy)) {
+      end.put("cut", true); // the rows sent are the first maxRows ones, whole batches; the error stays for older callers
+    }
     end.put("pushDown", pushDown);
     write(out, json.writeValueAsBytes(end));
     flush(out);

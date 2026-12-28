@@ -139,6 +139,47 @@ class ServerScanApiTest extends ApiTestSupport {
   }
 
   @Test
+  void aServerScanThatAskedForItSaysItWasCutAtTheRowLimit() throws Exception {
+    approve("srv");
+    String atLimit = "{\"end\":true,\"rows\":3,\"truncated\":true,\"stoppedBy\":\"maxRows\",\"error\":null}\n";
+    serverWorker.binary = call -> ScanRowsApiTest.arrow(1, 3, atLimit);
+    String asked = serverScan(UUID.randomUUID().toString(), ",\"maxRows\":3")
+        .replace("\"limit\":10}", "\"limit\":10,\"cutAtRowLimit\":true}");
+    ScanRowsApiTest.Read cut = ScanRowsApiTest.read(scan(PIPELINES, asked).andExpect(status().isOk()).andReturn()
+        .getResponse().getContentAsByteArray());
+    assertThat(cut.ids()).containsExactly(1L, 2L, 3L);
+    assertThat(cut.end().get("cut").asBoolean()).isTrue();
+    assertThat(cut.end().get("stoppedBy").asText()).isEqualTo("maxRows");
+    assertThat(cut.end().get("error").asText()).as("still an error for a caller that didn't ask")
+        .startsWith("the scan reached maxRows");
+    assertThat(JSON.readTree(serverWorker.calls.get(0).body()).at("/scan").has("cutAtRowLimit"))
+        .as("the worker needs nothing new").isFalse();
+
+    ScanRowsApiTest.Read plain = ScanRowsApiTest.read(scan(PIPELINES,
+        serverScan(UUID.randomUUID().toString(), ",\"maxRows\":3")).andExpect(status().isOk()).andReturn()
+        .getResponse().getContentAsByteArray());
+    assertThat(plain.end().has("cut")).as("without asking, the usual failure").isFalse();
+
+    serverWorker.binary = call -> ScanRowsApiTest.arrow(1, 3, END_OK.formatted(3));
+    String again = serverScan(UUID.randomUUID().toString(), ",\"maxRows\":3")
+        .replace("\"limit\":10}", "\"limit\":10,\"cutAtRowLimit\":true}");
+    ScanRowsApiTest.Read whole = ScanRowsApiTest.read(scan(PIPELINES, again).andExpect(status().isOk()).andReturn()
+        .getResponse().getContentAsByteArray());
+    assertThat(whole.end().has("cut")).as("a scan under the limit is whole").isFalse();
+    assertThat(whole.end().get("error").isNull()).isTrue();
+  }
+
+  @Test
+  void onlyARunOfTheServerMayAskForACutResult() throws Exception {
+    scan(ADMIN_TOKEN, serverScan("x", "").replace("{\"type\":\"server\",\"path\":\"/public/hds/sales.ktr\","
+        + "\"kettle\":\"11.1\"}", "{\"type\":\"file\",\"path\":\"/etl/orders.ktr\"}")
+        .replace("\"runId\":\"x\",\"requestedBy\":\"suzy\",", "")
+        .replace("\"limit\":10}", "\"limit\":10,\"cutAtRowLimit\":true}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("cutAtRowLimit")));
+  }
+
+  @Test
   void withoutAnApprovedWorkerThereIsNoServerScan() throws Exception {
     scan(PIPELINES, serverScan(UUID.randomUUID().toString(), "")).andExpect(status().isServiceUnavailable())
         .andExpect(jsonPath("$.error").value("no_worker"));
