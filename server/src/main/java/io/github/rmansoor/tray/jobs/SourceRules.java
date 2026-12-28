@@ -13,10 +13,12 @@ import org.springframework.http.HttpStatus;
 
 /**
  * Allowed folders (CWDI-371): which files and repository folders each caller may run, for jobs and for rows alike
- * ({@link SubmissionRules}). Off by default: with no {@code tray.sources.allowed.*} setting, any caller that may submit
- * may run any source, as before.
+ * ({@link SubmissionRules}). With no {@code tray.sources.allowed.*} setting, the built-in default applies: every caller
+ * may run repository objects ({@code repository:/}) and no local files ({@link #BUILT_IN}). Runs of the Pentaho Server
+ * (source type {@code server}) are never limited here. To allow files, or everything as before, set the rules, e.g.
+ * {@code tray.sources.allowed.default=any} or {@code tray.sources.allowed.admin=file:/etl}.
  *
- * <p>Once any is set, every caller is limited. {@code tray.sources.allowed.<caller>} lists what one caller may run;
+ * <p>Once any is set, the built-in default is gone and every caller is limited by the settings alone. {@code tray.sources.allowed.<caller>} lists what one caller may run;
  * the caller is {@code admin} (the admin token, which the Pentaho Server holds), {@code submitter} (the default submit
  * token) or the name of a named submit token. {@code tray.sources.allowed.default} is for callers without their own
  * entry; a caller with neither may run nothing. Each entry is one of:
@@ -40,33 +42,45 @@ public record SourceRules(@DefaultValue Map<String, List<String>> allowed) {
   /** The key for callers without an entry of their own. */
   public static final String DEFAULT = "default";
 
+  /** What applies when no {@code tray.sources.allowed.*} is set: repository objects only, no local files. */
+  public static final Map<String, List<String>> BUILT_IN = Map.of(DEFAULT, List.of("repository:/"));
+
   /** One allowed folder: a file folder, or a repository folder in one repository or in any (null). */
   record Folder(boolean file, String repository, String path) {}
 
   public SourceRules {
     Map<String, List<String>> a = new TreeMap<>();
-    if (allowed != null) {
-      allowed.forEach((caller, entries) -> {
-        List<String> clean = new ArrayList<>();
-        for (String e : entries == null ? List.<String>of() : entries) {
-          if (e != null && !e.isBlank()) {
-            parse(caller, e.trim()); // fails start-up on a bad entry
-            clean.add(e.trim());
-          }
-        }
-        a.put(caller, List.copyOf(clean));
-      });
+    if (allowed == null || allowed.isEmpty()) {
+      allowed = BUILT_IN;
     }
+    allowed.forEach((caller, entries) -> {
+      List<String> clean = new ArrayList<>();
+      for (String e : entries == null ? List.<String>of() : entries) {
+        if (e != null && !e.isBlank()) {
+          parse(caller, e.trim()); // fails start-up on a bad entry
+          clean.add(e.trim());
+        }
+      }
+      a.put(caller, List.copyOf(clean));
+    });
     allowed = java.util.Collections.unmodifiableMap(a);
   }
 
+  /** No limits: every caller may run any source (the same as {@code tray.sources.allowed.default=any}). */
   public static SourceRules off() {
+    return new SourceRules(Map.of(DEFAULT, List.of("any")));
+  }
+
+  /** The rules in force when nothing is set: {@link #BUILT_IN}. */
+  public static SourceRules builtIn() {
     return new SourceRules(Map.of());
   }
 
-  /** Whether allowed folders are in force. */
+  /** Whether allowed folders limit anyone: false only when every caller may run anything. */
   public boolean on() {
-    return !allowed.isEmpty();
+    List<String> fallback = allowed.get(DEFAULT);
+    return fallback == null || !fallback.contains("any")
+        || !allowed.values().stream().allMatch(e -> e.contains("any"));
   }
 
   /** @throws ApiException 403 {@code source_not_allowed} when this caller may not run this source */
@@ -95,6 +109,10 @@ public record SourceRules(@DefaultValue Map<String, List<String>> allowed) {
           && (file || f.repository() == null || f.repository().equals(source.repository()))) {
         return;
       }
+    }
+    if (file && allowed.equals(BUILT_IN)) {
+      throw refused("Tray runs no local files unless allowed: set tray.sources.allowed.* (for example "
+          + "tray.sources.allowed." + caller + "=file:/etl) to allow a folder");
     }
     throw refused("this " + (file ? "file" : "repository object") + " isn't in a folder " + caller
         + " may run (" + setting + ")");

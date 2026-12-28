@@ -75,7 +75,7 @@ public class JobService {
     this.approvals = approvals;
     this.props = props;
     this.servers = servers;
-    this.sources = sources == null ? SourceRules.off() : sources;
+    this.sources = sources == null ? SourceRules.builtIn() : sources;
     if (this.sources.on()) {
       audit.info("allowed folders are on for {}", this.sources.allowed().keySet());
     }

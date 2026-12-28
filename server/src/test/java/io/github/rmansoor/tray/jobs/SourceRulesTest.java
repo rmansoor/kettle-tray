@@ -40,7 +40,35 @@ class SourceRulesTest {
   }
 
   @Test
-  void offByDefault() {
+  void builtInDefaultAllowsRepositoryObjectsButNoFiles() {
+    SourceRules nothingSet = new SourceRules(Map.of());
+    for (String caller : List.of("admin", "submitter", "pipelines")) {
+      allowed(nothingSet, repo("prod", "/public/finance/load.ktr"), caller);
+      allowed(nothingSet, repo("dev", "/home/someone/x.kjb"), caller);
+      refused(nothingSet, file("/etl/finance/load.ktr"), caller);
+      refused(nothingSet, file("../../anything.ktr"), caller);
+      refused(nothingSet, file("s3://bucket/x.ktr"), caller);
+      refused(nothingSet, repo("prod", "/public/../home/x"), caller);
+    }
+    org.assertj.core.api.Assertions.assertThat(nothingSet.on()).isTrue();
+    org.assertj.core.api.Assertions.assertThat(new SourceRules(null).allowed()).isEqualTo(SourceRules.BUILT_IN);
+    assertThatThrownBy(() -> nothingSet.check(file("/etl/x.ktr"), "submitter"))
+        .hasMessageContaining("tray.sources.allowed.submitter=file:");
+  }
+
+  @Test
+  void settingAnyRuleReplacesTheBuiltInDefault() {
+    SourceRules adminOnly = new SourceRules(Map.of("admin", List.of("any")));
+    org.assertj.core.api.Assertions.assertThat(adminOnly.on()).isTrue();
+    allowed(adminOnly, file("/etl/x.ktr"), "admin");
+    refused(adminOnly, repo("prod", "/public/x.ktr"), "submitter");
+    SourceRules open = new SourceRules(Map.of("default", List.of("any")));
+    org.assertj.core.api.Assertions.assertThat(open.on()).isFalse();
+    allowed(open, file("/etl/x.ktr"), "submitter");
+  }
+
+  @Test
+  void offAllowsEverything() {
     SourceRules off = SourceRules.off();
     allowed(off, file("../../anything.ktr"), "submitter");
     allowed(off, file("s3://bucket/x.ktr"), "pipelines");

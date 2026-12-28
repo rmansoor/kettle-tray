@@ -19,13 +19,34 @@ import org.springframework.context.ConfigurableApplicationContext;
 class JobQueueRestartTest {
 
   private static ConfigurableApplicationContext start(Path dir) {
+    return start(dir, "--tray.sources.allowed.admin=file:/etl");
+  }
+
+  private static ConfigurableApplicationContext start(Path dir, String... more) {
     // Command-line arguments, not default properties: application.properties would override those.
-    return new SpringApplicationBuilder(TrayServerApplication.class).run(
+    java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of(
         "--spring.datasource.url=jdbc:h2:file:" + dir.resolve("tray") + ";DB_CLOSE_ON_EXIT=FALSE",
         "--server.port=0",
         "--tray.reaper.enabled=false",
         "--tray.registration-token=restart-registration-token",
-        "--tray.admin-token=restart-admin-token-0123");
+        "--tray.admin-token=restart-admin-token-0123"));
+    args.addAll(java.util.List.of(more));
+    return new SpringApplicationBuilder(TrayServerApplication.class).run(args.toArray(String[]::new));
+  }
+
+  /** With no tray.sources.allowed.* set, Tray runs repository objects but no local files. */
+  @Test
+  void withNothingSetRepositoryObjectsRunAndLocalFilesDont(@TempDir Path dir) {
+    try (var tray = start(dir, new String[0])) { // no tray.sources.allowed.* at all
+      JobService jobs = tray.getBean(JobService.class);
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> jobs.submit(new JobSubmission("trans",
+          new JobSource("file", "/etl/x.ktr", null, null), null, null, null, null, null, null, null), "admin"))
+          .isInstanceOf(io.github.rmansoor.tray.registry.ApiException.class)
+          .hasMessageContaining("no local files");
+      org.assertj.core.api.Assertions.assertThat(jobs.submit(new JobSubmission("trans",
+          new JobSource("repository", "/public/x", "prod", null), null, null, null, null, null, null, null), "submitter")
+          .job().jobId()).isNotBlank();
+    }
   }
 
   @Test

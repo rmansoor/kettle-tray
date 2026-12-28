@@ -315,7 +315,11 @@ Runs from a Helix server are sent under the server's own submitter name and name
 
 ## Allowed folders
 
-Allowed folders limit which files and repository folders each caller may run, for runs and for [reading rows](#reading-rows). They are **off** until you set any `tray.sources.allowed.*`. Then every caller is limited.
+Allowed folders limit which files and repository folders each caller may run, for runs and for [reading rows](#reading-rows).
+
+With no `tray.sources.allowed.*` set, the built-in default applies: every caller may run repository objects, and no local files (as if `tray.sources.allowed.default=repository:/` were set). Runs of a Helix server are not affected (see below). To run local files, allow their folders, for example `tray.sources.allowed.default=file:/etl`; `tray.sources.allowed.default=any` allows everything, as Tray did before.
+
+Once you set any `tray.sources.allowed.*`, the built-in default is gone and every caller is limited by your settings alone.
 
 ```properties
 tray.sources.allowed.admin=any

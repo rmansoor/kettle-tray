@@ -88,7 +88,7 @@ public class RowsService {
     this.fairness = fairness == null ? FairnessProperties.defaults() : fairness;
     this.scans = scans == null ? new ActiveScans() : scans;
     this.jobs = jobs;
-    this.sources = sources == null ? SourceRules.off() : sources;
+    this.sources = sources == null ? SourceRules.builtIn() : sources;
     this.props = props == null ? RowsProperties.defaults() : props;
     this.placement = placement;
     this.workers = workers;
