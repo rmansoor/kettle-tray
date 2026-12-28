@@ -69,7 +69,7 @@ public class PlacementService {
     this(workers, jobs, policy, json, transport, serverRuns, rest, props == null ? 1 : props.dispatch().previewSlots());
   }
 
-  /** Data service scans running now (CWDI-492); each takes a slot on its worker. */
+  /** Data service scans and plain reads of rows going on now (CWDI-492); each takes a slot on its worker. */
   private io.github.rmansoor.tray.jobs.ActiveScans scans = new io.github.rmansoor.tray.jobs.ActiveScans();
 
   @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -221,7 +221,7 @@ public class PlacementService {
         .toList();
     // A data service scan isn't a job and isn't in the heartbeat's figures either: it counts here (CWDI-492). The
     // worker counts a scan as a busy slot in its heartbeat too, so a scan reported there may count twice until it
-    // ends; erring on busy is the safe side for an interactive slot.
+    // ends; erring on busy is the safe side for an interactive slot. Plain reads of rows count the same way.
     int inFlight = unseen.size() + scans.onWorker(w.workerId());
     long reserved = unseen.stream().mapToLong(a -> a.expectedHeapBytes() == null ? 0 : a.expectedHeapBytes()).sum();
     Metrics m = snap == null ? null : snap.metrics();

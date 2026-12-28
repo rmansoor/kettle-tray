@@ -383,6 +383,8 @@ Reports and dashboards can read rows from a transformation that runs on a worker
 
 A caller can ask for less than these, not more. Rows only come from https workers unless Tray allows http (`tray.runs.log-allow-http`).
 
+A read takes a worker slot while its rows flow, counted with runs, so Tray doesn't place more on a worker than its slots between heartbeats. When no worker has a free slot, the read gets 503 `no_worker` at once; it doesn't wait. The worker keeps its own rules for reads too: a worker set to `server_runs_only` reads only runs of the Pentaho Server, reads at once never pass its slots, and it takes no read while its memory is high. When the worker answers busy or memory high, Tray answers 503 `no_worker` with `Retry-After`.
+
 ### Data service scans
 
 Helix Data Services runs SQL over published pipelines (CWDI-487). It reads each pipeline's rows as a *scan*: a read of rows with a `scan` object and `format: arrow`. The rows come back as an Arrow stream, followed by one end line. Scans use the settings above, except for their limits, and these rules:

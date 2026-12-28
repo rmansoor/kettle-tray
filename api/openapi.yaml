@@ -1233,8 +1233,10 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '503':
           description: |
-            No worker that offers rows can take it now (`no_worker`), or Tray is relaying `tray.rows.max-concurrent`
-            reads already (`too_many_reads`).
+            No worker that offers rows has a free slot now (`no_worker`), or Tray is relaying
+            `tray.rows.max-concurrent` reads already (`too_many_reads`). A read takes a slot on its worker while its
+            rows flow. When the worker answers that its slots are full or its memory is high, the answer is also
+            `no_worker`, with a `Retry-After` header.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
