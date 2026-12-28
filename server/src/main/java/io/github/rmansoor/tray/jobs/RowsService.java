@@ -142,8 +142,15 @@ public class RowsService {
     }
     String readId = UUID.randomUUID().toString();
     String what = "step '" + cut(r.step()) + "' of " + r.source().type() + " " + cut(r.source().path());
+    ActiveScans.Handle reading = null;
     try {
-      String workerId = pick(checked);
+      String workerId;
+      synchronized (scanPlacement) {
+        // Picked and counted together, as for scans: the read takes a slot on its worker until its rows end, so
+        // placement keeps to the worker's slots between heartbeats.
+        workerId = pick(checked);
+        reading = scans.reading(workerId);
+      }
       Ready ready = worker.ready(ROWS, workerId);
       Map<String, Object> ask = new LinkedHashMap<>();
       ask.put("trayJobId", readId);
@@ -177,6 +184,9 @@ public class RowsService {
       audit.info("rows {}: {} could not read {}: {}", readId, caller, what, e.code());
       throw e;
     } finally {
+      if (reading != null) {
+        reading.close();
+      }
       reads.release();
     }
   }
@@ -634,8 +644,20 @@ public class RowsService {
       return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no_worker",
           "The worker Tray picked is shutting down; try again.");
     }
+    if (status == 503 && error.equals("busy")) {
+      return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no_worker",
+          "The worker Tray picked reads rows in all of its slots now; try again shortly.", BUSY_RETRY_SECONDS);
+    }
+    if (status == 503 && error.equals("memory_high")) {
+      return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no_worker",
+          "The worker Tray picked takes no new work while its memory is high; try again shortly.",
+          BUSY_RETRY_SECONDS);
+    }
     return null;
   }
+
+  /** When to try again after a worker answered busy or memory_high; the worker's own Retry-After isn't passed on. */
+  static final int BUSY_RETRY_SECONDS = 5;
 
   private Result relay(InputStream raw, Sink sink, Limits limits) {
     BufferedInputStream in = new BufferedInputStream(raw, 64 * 1024);

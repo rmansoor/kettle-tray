@@ -42,6 +42,9 @@ class RowsApiTest extends ApiTestSupport {
       + "{\"name\":\"secret\",\"type\":\"String\",\"length\":-1,\"precision\":-1}]}";
   private static final String SOURCE = "\"source\":{\"type\":\"file\",\"path\":\"/etl/sales.ktr\"}";
 
+  @org.springframework.beans.factory.annotation.Autowired io.github.rmansoor.tray.jobs.ActiveScans scans;
+  @org.springframework.beans.factory.annotation.Autowired io.github.rmansoor.tray.jobs.placement.PlacementService placement;
+
   private RunLogStub carte;
 
   @BeforeEach
@@ -265,5 +268,73 @@ class RowsApiTest extends ApiTestSupport {
     rows(SUBMIT_TOKEN, "{" + SOURCE + ",\"step\":\"out\"}").andExpect(status().isServiceUnavailable())
         .andExpect(jsonPath("$.error").value("no_worker"));
     assertThat(carte.calls).isEmpty();
+  }
+
+  /**
+   * A plain read takes a slot on its worker while its rows flow, as a scan does, so placement keeps to the worker's
+   * slots between heartbeats; once the slots are full, the next read is a 503 no_worker and the worker isn't asked.
+   */
+  @Test
+  void readsTakeWorkerSlotsUntilTheirRowsEnd() throws Exception {
+    java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+    byte[] answer = stream(2, "{\"end\":true,\"rows\":2,\"truncated\":false,\"stoppedBy\":null,\"error\":null}")
+        .getBytes(StandardCharsets.UTF_8);
+    carte.hold = release;
+    carte.holdAfter = FIELDS.length() + 1;
+    carte.binary = call -> answer;
+    java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(3);
+    try {
+      List<java.util.concurrent.Future<MvcResult>> running = new ArrayList<>();
+      for (int i = 0; i < 3; i++) { // 4 slots, 1 in use: 3 free
+        running.add(pool.submit(() -> rows(SUBMIT_TOKEN, "{" + SOURCE + ",\"step\":\"out\"}").andReturn()));
+      }
+      long until = System.currentTimeMillis() + 10_000;
+      while (scans.readsNow() < 3 && System.currentTimeMillis() < until) {
+        Thread.sleep(20);
+      }
+      assertThat(scans.readsNow()).isEqualTo(3);
+      assertThat(scans.size()).as("reads aren't scans").isZero();
+      assertThat(placement.loads().get(0).inFlight()).isEqualTo(3);
+
+      rows(SUBMIT_TOKEN, "{" + SOURCE + ",\"step\":\"out\"}").andExpect(status().isServiceUnavailable())
+          .andExpect(jsonPath("$.error").value("no_worker"));
+      assertThat(carte.calls).as("a worker without a free slot isn't asked").hasSize(3);
+
+      release.countDown();
+      for (java.util.concurrent.Future<MvcResult> f : running) {
+        List<JsonNode> lines = lines(f.get(20, java.util.concurrent.TimeUnit.SECONDS));
+        assertThat(last(lines).get("rows").asLong()).isEqualTo(2);
+      }
+      assertThat(scans.readsNow()).isZero();
+      assertThat(placement.loads().get(0).inFlight()).isZero();
+    } finally {
+      release.countDown();
+      pool.shutdownNow();
+    }
+  }
+
+  /** A read that fails still gives its slot back. */
+  @Test
+  void aReadThatFailsGivesItsSlotBack() throws Exception {
+    carte.status = 404;
+    carte.answer = "{\"error\":\"not_found\",\"message\":\"no such step\"}";
+    rows(SUBMIT_TOKEN, "{" + SOURCE + ",\"step\":\"out\"}").andExpect(status().isNotFound());
+    assertThat(scans.readsNow()).isZero();
+    assertThat(placement.loads().get(0).inFlight()).isZero();
+  }
+
+  /** A worker whose slots are full of reads, or whose memory is high, says so; the caller may try again shortly. */
+  @Test
+  void aBusyWorkerIsARetryableNoWorker() throws Exception {
+    for (String error : new String[] {"busy", "memory_high"}) {
+      carte.status = 503;
+      carte.answer = "{\"error\":\"" + error + "\",\"message\":\"worker text\",\"retryAfterSeconds\":30}";
+      rows(SUBMIT_TOKEN, "{" + SOURCE + ",\"step\":\"out\"}").andExpect(status().isServiceUnavailable())
+          .andExpect(jsonPath("$.error").value("no_worker"))
+          .andExpect(header().string("Retry-After", "5"))
+          .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.not(
+              org.hamcrest.Matchers.containsString("worker text"))));
+      assertThat(scans.readsNow()).isZero();
+    }
   }
 }

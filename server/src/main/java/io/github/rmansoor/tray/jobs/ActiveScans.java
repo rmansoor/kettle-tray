@@ -14,6 +14,10 @@ import org.springframework.stereotype.Component;
  * io.github.rmansoor.tray.jobs.placement.PlacementService#loads}), counts for its owner and project in fair sharing
  * ({@link Dispatcher#overLimit}), and has interactive priority: while a scan waits for a slot, no batch job is
  * started ({@link Dispatcher}).
+ *
+ * <p>Plain reads of rows are here too ({@link #reading}): they aren't jobs either, and each takes a slot on its worker
+ * while its rows flow, so placement doesn't send a worker more work than its slots between two heartbeats. They don't
+ * count in fair sharing and don't hold batch jobs back.
  */
 @Component
 public class ActiveScans {
@@ -39,6 +43,8 @@ public class ActiveScans {
   }
 
   private final Map<Object, Scan> running = new ConcurrentHashMap<>();
+  /** Plain reads of rows going on now, by the worker each runs on. */
+  private final Map<Object, String> reads = new ConcurrentHashMap<>();
   private final AtomicInteger waiting = new AtomicInteger();
 
   /** A scan starts on this worker. */
@@ -51,6 +57,18 @@ public class ActiveScans {
     Object key = new Object();
     running.put(key, new Scan(Objects.requireNonNull(workerId), owner, project, server));
     return () -> running.remove(key);
+  }
+
+  /** A plain read of rows starts on this worker; it takes a slot there until the handle is closed. */
+  public Handle reading(String workerId) {
+    Object key = new Object();
+    reads.put(key, Objects.requireNonNull(workerId));
+    return () -> reads.remove(key);
+  }
+
+  /** Plain reads of rows going on now. */
+  public int readsNow() {
+    return reads.size();
   }
 
   /** The submitter's scan run with this run id while its rows flow; empty before and after. */
@@ -75,8 +93,10 @@ public class ActiveScans {
     return waiting.get();
   }
 
+  /** The slots scans and plain reads take on this worker now. */
   public int onWorker(String workerId) {
-    return (int) running.values().stream().filter(s -> s.workerId().equals(workerId)).count();
+    return (int) (running.values().stream().filter(s -> s.workerId().equals(workerId)).count()
+        + reads.values().stream().filter(workerId::equals).count());
   }
 
   public int ofOwner(String owner) {
