@@ -434,7 +434,14 @@ Tray itself serves plain http unless you give it a certificate. For production, 
 - put a proxy that ends https in front of Tray (and list it in `tray.server-runs.trusted-proxies`), or
 - give Tray its own certificate with the standard Spring Boot settings `server.ssl.*`.
 
-Give workers https addresses too (Carte's SSL settings). Over plain http, Tray holds back what could be read on the way:
+Give workers https addresses too: Carte's SSL settings, or a TLS proxy on the worker's own machine. With a proxy
+(for example Caddy on port 443 in front of Carte on `127.0.0.1:8081`), set the worker's `advertised_url` to the
+proxy's `https://` address and have the proxy set `X-Forwarded-Proto: https`; Caddy and nginx's usual proxy settings
+do. The worker then treats the proxy's calls as https (CWDI-530): only calls from a loopback address, with an https
+`advertised_url`, and with `https` as the last `X-Forwarded-Proto` value count. A proxy on another machine isn't
+believed: use Carte's SSL settings there.
+
+Over plain http, Tray holds back what could be read on the way:
 
 | Over http | Allowed when | Setting |
 |---|---|---|
