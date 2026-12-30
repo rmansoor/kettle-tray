@@ -43,6 +43,7 @@ if [ -z "$TRAY_JAR" ]; then
   TRAY_JAR=$(ls "$REPO"/server/target/tray-server-*.jar | grep -v plain | head -1)
 fi
 "$JAVA" -jar "$TRAY_JAR" --server.port="$TRAY_PORT" --spring.datasource.url="jdbc:h2:mem:loadtest;DB_CLOSE_DELAY=-1" \
+  --tray.mode=evaluation --server.address=127.0.0.1 \
   --tray.dev-mode=true --tray.registration-token="$REG_TOKEN" --tray.admin-token="$ADMIN_TOKEN" \
   --tray.submit-token="$SUBMIT_TOKEN" --tray.heartbeat-seconds="$HEARTBEAT" \
   --tray.carte.username=cluster --tray.carte.password=cluster \

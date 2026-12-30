@@ -27,6 +27,8 @@ class JobQueueRestartTest {
     java.util.List<String> args = new java.util.ArrayList<>(java.util.List.of(
         "--spring.datasource.url=jdbc:h2:file:" + dir.resolve("tray") + ";DB_CLOSE_ON_EXIT=FALSE",
         "--server.port=0",
+        // CWDI-462: short test tokens, so evaluation mode on loopback
+        "--tray.mode=evaluation", "--server.address=127.0.0.1",
         "--tray.reaper.enabled=false",
         "--tray.registration-token=restart-registration-token",
         "--tray.admin-token=restart-admin-token-0123"));
