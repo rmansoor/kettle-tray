@@ -28,8 +28,12 @@ class StartupSafetyTest {
     return props(STRONG_REG, STRONG_ADMIN, null, false, "", null, Mode.PRODUCTION);
   }
 
+  private static final String PG = "jdbc:postgresql://db.internal:5432/tray";
+
+  /** The settings, with a PostgreSQL database unless one is given (CWDI-463: production needs it). */
   private static Map<String, String> settings(String... kv) {
     Map<String, String> m = new HashMap<>();
+    m.put("spring.datasource.url", PG);
     for (int i = 0; i < kv.length; i += 2) {
       m.put(kv[i], kv[i + 1]);
     }
@@ -112,6 +116,32 @@ class StartupSafetyTest {
         settings("server.address", "127.0.0.1"));
     assertThat(r.problems()).singleElement().asString().contains("tray.dev-mode (TRAY_DEV_MODE)");
     assertThat(r.warnings()).singleElement().asString().contains("tray.approval-required (TRAY_APPROVAL_REQUIRED) is false");
+  }
+
+  /** CWDI-463 */
+  @Test
+  void productionNeedsPostgresqlAndNoModeTakesAnotherDatabase() {
+    var h2 = StartupSafetyProbe.check(production(), settings("server.address", "127.0.0.1",
+        "spring.datasource.url", "jdbc:h2:file:./data/tray"));
+    assertThat(h2.problems()).singleElement().asString().contains("H2, which is for evaluation only")
+        .contains("SPRING_DATASOURCE_URL=jdbc:postgresql://").doesNotContain("./data/tray");
+    Map<String, String> none = settings("server.address", "127.0.0.1");
+    none.remove("spring.datasource.url");
+    assertThat(StartupSafetyProbe.check(production(), none).problems()).singleElement().asString().contains("H2");
+
+    String secretUrl = "jdbc:mysql://db.internal/tray?user=tray&password=hunter2-secret";
+    var mysql = StartupSafetyProbe.check(production(), settings("server.address", "127.0.0.1",
+        "spring.datasource.url", secretUrl));
+    assertThat(mysql.problems()).singleElement().asString().contains("names a database Tray can't use")
+        .doesNotContain("hunter2").doesNotContain("db.internal");
+
+    var eval = props("test-registration-token", "test-admin-token-123456", null, false, "", null, Mode.EVALUATION);
+    assertThat(StartupSafetyProbe.check(eval, settings("tray.mode", "evaluation", "server.address", "127.0.0.1",
+        "spring.datasource.url", "jdbc:h2:mem:t")).problems()).isEmpty();
+    assertThat(StartupSafetyProbe.check(eval, settings("tray.mode", "evaluation", "server.address", "127.0.0.1"))
+        .problems()).isEmpty();
+    assertThat(StartupSafetyProbe.check(eval, settings("tray.mode", "evaluation", "server.address", "127.0.0.1",
+        "spring.datasource.url", secretUrl)).problems()).hasSize(1);
   }
 
   @Test

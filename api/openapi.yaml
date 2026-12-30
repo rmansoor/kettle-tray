@@ -485,6 +485,22 @@ paths:
               schema: { $ref: '#/components/schemas/Environment' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /store:
+    get:
+      tags: [admin]
+      operationId: getStoreStatus
+      summary: Tray's database and whether moving to another one would lose work (CWDI-463)
+      description: |
+        Names the database product and version only: never its URL, user or password. `safeToSwitch` is true when no
+        job is queued, dispatched or running. Used by `java -jar tray-server.jar store status`.
+      responses:
+        '200':
+          description: The database and the jobs still in it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StoreStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /runs/{runId}/events:
     parameters:
       - name: runId
@@ -2378,6 +2394,18 @@ components:
         state: { type: string, enum: [waiting, running, paused, stopping, finished, failed, stopped] }
         jobCancelled: { type: boolean, description: The Tray job that this run belongs to has been cancelled. }
 
+    StoreStatus:
+      type: object
+      required: [database, version, mode, queued, dispatched, running, safeToSwitch]
+      properties:
+        database: { type: string, description: 'The product, e.g. PostgreSQL or H2' }
+        version: { type: string }
+        mode: { type: string, enum: [production, evaluation] }
+        queued: { type: integer, minimum: 0 }
+        dispatched: { type: integer, minimum: 0 }
+        running: { type: integer, minimum: 0 }
+        safeToSwitch: { type: boolean }
+      additionalProperties: false
     Environment:
       type: object
       required: [at, workers, slots, queueDepth, runs24h, oldestHeartbeatAgeSeconds, approvalRequired]

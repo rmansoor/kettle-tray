@@ -28,9 +28,13 @@ public class HistoryRepository {
   public record Usage(int samples, long concurrencySum, Long cpuFirst, Long cpuLast, long heapFirst, long heapPeak) {}
 
   private final JdbcClient jdbc;
+  /** A savepoint inside the caller's transaction, so a lost race on a new pipeline's row can be undone alone. */
+  private final org.springframework.transaction.support.TransactionTemplate nested;
 
-  public HistoryRepository(JdbcClient jdbc) {
+  public HistoryRepository(JdbcClient jdbc, org.springframework.transaction.PlatformTransactionManager txManager) {
     this.jdbc = jdbc;
+    this.nested = new org.springframework.transaction.support.TransactionTemplate(txManager);
+    this.nested.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_NESTED);
   }
 
   public void assignKey(String jobId, String sourceId, String pipelineKey) {
@@ -109,23 +113,50 @@ public class HistoryRepository {
         .update();
   }
 
-  /** Adds one run to the pipeline's row, creating it the first time; the latest path and name win. */
+  /**
+   * Adds one run to the pipeline's row, creating it the first time; the latest path and name win.
+   *
+   * <p>Two runs of a new pipeline can end at once on different workers, each in its own heartbeat. Both then find no
+   * row and insert one, and the second insert fails on the key (seen on PostgreSQL in the CWDI-463 soak). That failure
+   * used to fail the whole heartbeat, so the worker's report of its ended runs was lost until it sent it again. The
+   * insert now runs in a savepoint: when another run's insert won, it is undone alone and the run is counted with an
+   * update. A plain catch wouldn't do on PostgreSQL, which refuses every later statement of a transaction after an
+   * error.
+   */
   public void touchStats(EndedJob j, Instant at) {
-    int changed = jdbc.sql("""
+    if (addToStats(j, at) == 0) {
+      boolean inserted = Boolean.TRUE.equals(nested.execute(status -> {
+        try {
+          insertStats(j, at);
+          return true;
+        } catch (org.springframework.dao.DuplicateKeyException lostRace) {
+          status.setRollbackOnly(); // back to the savepoint only
+          return false;
+        }
+      }));
+      if (!inserted) {
+        addToStats(j, at);
+      }
+    }
+  }
+
+  private int addToStats(EndedJob j, Instant at) {
+    return jdbc.sql("""
             UPDATE tray_pipeline_stats SET source_path = ?, source_repository = ?, source_id = ?, name = ?,
               runs_total = runs_total + 1, last_run_at = GREATEST(last_run_at, ?)
             WHERE pipeline_key = ?""")
         .params(j.sourcePath(), j.sourceRepository(), j.sourceId(), j.name(), ts(at), j.pipelineKey())
         .update();
-    if (changed == 0) {
-      jdbc.sql("""
-              INSERT INTO tray_pipeline_stats (pipeline_key, kind, source_type, source_path, source_repository,
-                source_id, name, runs_total, last_run_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)""")
-          .params(j.pipelineKey(), j.kind(), j.sourceType(), j.sourcePath(), j.sourceRepository(), j.sourceId(),
-              j.name(), ts(at))
-          .update();
-    }
+  }
+
+  private void insertStats(EndedJob j, Instant at) {
+    jdbc.sql("""
+            INSERT INTO tray_pipeline_stats (pipeline_key, kind, source_type, source_path, source_repository,
+              source_id, name, runs_total, last_run_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)""")
+        .params(j.pipelineKey(), j.kind(), j.sourceType(), j.sourcePath(), j.sourceRepository(), j.sourceId(),
+            j.name(), ts(at))
+        .update();
   }
 
   /** Keeps the newest {@code keep} runs of the pipeline. */

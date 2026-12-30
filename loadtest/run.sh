@@ -19,6 +19,10 @@ JAVA="${JAVA:-$(/usr/libexec/java_home -v 21 2>/dev/null || dirname "$(dirname "
 TRAY_PORT="${TRAY_PORT:-8570}"
 FIRST_CARTE_PORT="${FIRST_CARTE_PORT:-8681}"
 HEARTBEAT="${HEARTBEAT:-5}"
+# CWDI-463: run Tray on PostgreSQL instead of in-memory H2. The password comes from TRAY_DB_PASSWORD and reaches Tray
+# as SPRING_DATASOURCE_PASSWORD, never on its command line.
+TRAY_DB_URL="${TRAY_DB_URL:-jdbc:h2:mem:loadtest;DB_CLOSE_DELAY=-1}"
+TRAY_DB_USER="${TRAY_DB_USER:-}"
 ADMIN_TOKEN=loadtest-admin-token-0000
 SUBMIT_TOKEN=loadtest-submit-token-0000
 REG_TOKEN=loadtest-registration-token
@@ -42,11 +46,15 @@ if [ -z "$TRAY_JAR" ]; then
   (cd "$REPO" && mvn -q -f server/pom.xml -DskipTests package)
   TRAY_JAR=$(ls "$REPO"/server/target/tray-server-*.jar | grep -v plain | head -1)
 fi
-"$JAVA" -jar "$TRAY_JAR" --server.port="$TRAY_PORT" --spring.datasource.url="jdbc:h2:mem:loadtest;DB_CLOSE_DELAY=-1" \
+DB_ARGS=(--spring.datasource.url="$TRAY_DB_URL")
+[ -n "$TRAY_DB_USER" ] && DB_ARGS+=(--spring.datasource.username="$TRAY_DB_USER")
+SPRING_DATASOURCE_PASSWORD="${TRAY_DB_PASSWORD:-}" \
+"$JAVA" -jar "$TRAY_JAR" --server.port="$TRAY_PORT" "${DB_ARGS[@]}" \
   --tray.mode=evaluation --server.address=127.0.0.1 \
   --tray.dev-mode=true --tray.registration-token="$REG_TOKEN" --tray.admin-token="$ADMIN_TOKEN" \
   --tray.submit-token="$SUBMIT_TOKEN" --tray.heartbeat-seconds="$HEARTBEAT" \
   --tray.carte.username=cluster --tray.carte.password=cluster \
+  --tray.sources.allowed.default="file:$WORK" \
   --tray.workers.allowed-cidrs=127.0.0.0/8 --tray.carte.allow-http=true >"$WORK/tray.log" 2>&1 &
 PIDS+=($!)
 until grep -q 'Started TrayServerApplication' "$WORK/tray.log"; do

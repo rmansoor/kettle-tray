@@ -28,7 +28,9 @@ KETTLE_DIR=~/src/pentaho-kettle loadtest/run.sh /tmp/tray-loadtest
 WORKER_SLOTS="2 2 8" KETTLE_DIR=... loadtest/run.sh /tmp/tray-loadtest --jobs 100 --burst 40 --long-share 0.4
 ```
 
-- Tray runs on :8570 with an in-memory database and 5-second heartbeats.
+- Tray runs on :8570 (`TRAY_PORT`) with an in-memory database and 5-second heartbeats.
+- On PostgreSQL (CWDI-463): set `TRAY_DB_URL=jdbc:postgresql://host:port/db`, `TRAY_DB_USER` and `TRAY_DB_PASSWORD`.
+  Give Tray an empty database: the run leaves its jobs there.
 - The workers run on :8681 and up.
 - The script stops everything it started when it exits, including on Ctrl-C.
 - Run `python3 loadtest/loadtest.py --help` for the load options: job count, burst size, short and long lengths, seed

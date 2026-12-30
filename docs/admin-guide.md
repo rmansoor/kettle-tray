@@ -82,10 +82,70 @@ by its setting, and never shows its value.
 
 Tray keeps workers, the queue, run history, metrics and kept logs in a database.
 
-- Default: a local H2 file, `./data/tray` (relative to where Tray starts). Fine for one machine and tests.
-- Production: PostgreSQL. Set `spring.datasource.url=jdbc:postgresql://db.internal:5432/tray`, `spring.datasource.username` and `spring.datasource.password` (as an environment variable, `SPRING_DATASOURCE_PASSWORD`).
+- **Production: PostgreSQL** (tested with 15, 16 and 17). Production mode refuses to start on anything else.
+- **Evaluation: H2**, a local file `./data/tray` (relative to where Tray starts), unless you point it at PostgreSQL.
 
-Tray creates and upgrades its tables by itself at start-up. Back the database up. It holds the queue, so it survives a restart of Tray.
+Start from [`examples/tray-production.properties`](examples/tray-production.properties).
+
+**Make Tray's database** (once, as the PostgreSQL superuser). Tray needs an empty database of its own and a user
+that owns it:
+
+```sql
+CREATE ROLE tray LOGIN PASSWORD '...';
+CREATE DATABASE tray OWNER tray;
+```
+
+Since PostgreSQL 15 the `public` schema no longer lets every user create tables, so make `tray` the owner as above,
+or grant `CREATE ON SCHEMA public` to it.
+
+**Point Tray at it:**
+
+```properties
+spring.datasource.url=jdbc:postgresql://db.internal:5432/tray?sslmode=verify-full
+spring.datasource.username=tray
+```
+
+Give the password as the environment variable `SPRING_DATASOURCE_PASSWORD`, never in a file others can read. Use
+`sslmode=verify-full` when the database is on another machine. Tray keeps up to 10 connections open
+(`spring.datasource.hikari.maximum-pool-size`), enough for about 50 workers.
+
+Tray creates and upgrades its tables by itself at start-up. Back the database up: it holds the queue, so the queue
+survives a restart of Tray.
+
+When Tray can't use its database it says why and how to fix it, without a long error. It never prints the URL's
+password:
+
+- **"Tray can't reach its database"**: the host, port, database name, user or password is wrong;
+- **"already holds tables that aren't Tray's"**: give Tray an empty database of its own;
+- **"may not create tables"**: make Tray's user the owner of its database.
+
+#### Moving from H2 to PostgreSQL
+
+An evaluation install keeps its data in H2. To move it to PostgreSQL:
+
+1. Stop submitting runs: pause the schedules and tell the designers.
+2. Wait until nothing is waiting or running:
+   ```sh
+   java -jar tray-server.jar store status --url https://tray.internal:8443 --token-file ~/.tray-admin
+   ```
+   Repeat until it says `safe to switch: yes`. It exits 0 then, and 1 while work is left. It shows the database's
+   product and version and the job counts, never its URL, password or a token.
+3. Stop Tray.
+4. Make the PostgreSQL database (above), and set `spring.datasource.url`, `spring.datasource.username` and
+   `SPRING_DATASOURCE_PASSWORD`. For production, also follow the [Production checklist](#production-checklist).
+5. Start Tray. It creates its tables in the new database.
+6. The workers register again by themselves within a heartbeat or two. Each brings its own secret, which Tray keeps,
+   so no worker needs a new one. In production mode they wait in **Pending**: approve them on the Tray page.
+
+What moves and what doesn't:
+
+| Moves | Stays behind in H2 |
+|---|---|
+| Workers (they register again) and their secrets | Run history, metrics and kept run logs |
+| Plugin packages (`data/plugin-packages`) and the kept-log key | Approvals, and wanted plugin sets set on the Tray page |
+| Settings and tokens | Ended jobs |
+
+Keep the H2 file (`data/tray.mv.db`) if you may need the old history. A Tray started on it again shows it.
 
 **Restarting Tray:** workers keep running their runs while Tray is down and report them when it is back, including runs that ended meanwhile. After a start, Tray judges no worker on the silence of its own outage: a worker goes STALE only after `tray.stale-after-missed-heartbeats` missed beats counted from the start, and OFFLINE only one lease (`tray.lease-seconds`) after it. A job sent just before the outage is likewise waited for `tray.dispatch.ack-timeout` from the start. A worker that doesn't come back is given up on then, and its runs are lost by the usual rules.
 
@@ -110,8 +170,10 @@ refuses to start, with one message that lists every problem, unless:
    - a TLS proxy on the same machine is the way in, and Tray answers on loopback only (`server.address=127.0.0.1`);
    - a TLS proxy on another machine is the way in, and `tray.http.allowed=true` (`TRAY_HTTP_ALLOWED`) is set. Tray then logs a warning at every start, because tokens and job values would travel unencrypted if anything else could reach it.
 3. **`tray.dev-mode` is off.**
+4. **The database is PostgreSQL** (see [Database](#database)). H2 is for evaluation only.
 
-Recommended as well: `tray.workers.allowed-cidrs` set to your worker subnets, and PostgreSQL as the database.
+Recommended as well: `tray.workers.allowed-cidrs` set to your worker subnets. The template
+[`examples/tray-production.properties`](examples/tray-production.properties) covers all of it.
 
 **Evaluation mode** (`tray.mode=evaluation`) is for a try-out on one machine and for the Tray bundled with a Helix
 server. Tray must answer on loopback only (`server.address=127.0.0.1`), and needs no approval of workers.

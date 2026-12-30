@@ -64,7 +64,8 @@ Tray runs in one of two modes, set with `tray.mode` (`TRAY_MODE`). It says at st
 - **production** (the default): Tray on its own, for workers on other machines. Tray refuses to start, listing every problem, unless:
   - every token is strong: at least 32 characters, at least 10 different ones, and no placeholder such as `changeme` or `test-`. Make each with `openssl rand -base64 32`;
   - Tray serves https (`server.ssl.*`), or answers on loopback only (`server.address=127.0.0.1`) behind a TLS proxy on the same machine, or `tray.http.allowed=true` is set for a TLS proxy on another machine (a WARN at every start);
-  - `tray.dev-mode` is off.
+  - `tray.dev-mode` is off;
+  - the database is PostgreSQL (CWDI-463). H2 is for evaluation only.
 
   Approval of new workers is on unless `tray.approval-required=false` (a WARN at every start).
 - **evaluation**: a try-out on one machine, and the Tray bundled with a Helix server. Tray must answer on loopback only (`server.address=127.0.0.1`), or it refuses to start. Approval is off unless set, and tokens need 16 characters.
@@ -81,7 +82,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.admin-token` | `TRAY_ADMIN_TOKEN` | none (required; at least 32 characters in production, 16 in evaluation) |
 | `tray.submit-token` | `TRAY_SUBMIT_TOKEN` | empty: only the admin token can submit jobs. At least 16 characters, different from the other two. It can submit jobs and read and cancel its own, nothing else |
 | `tray.submitters.<name>` | `TRAY_SUBMITTERS_<NAME>`, for a name without dashes (an underscore there becomes a dot, which Tray refuses at startup) | none. A named submit token (CWDI-209), e.g. `tray.submitters.studio-pipelines=<token>`: it can do what the submit token can, and Tray records `<name>` as the submitter of the jobs it queues, so only it (and admins) can read their live run events. Names are 1-32 lower-case letters, digits and dashes; each token at least 16 characters and used by nothing else |
-| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:h2:file:./data/tray`; use PostgreSQL in production |
+| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:h2:file:./data/tray`, for evaluation only. Production mode needs PostgreSQL (`jdbc:postgresql://host:5432/tray`); see `docs/examples/tray-production.properties` and "Database" in the admin guide |
 | `tray.heartbeat-seconds` | `TRAY_HEARTBEAT_SECONDS` | 15 |
 | `tray.lease-seconds` | `TRAY_LEASE_SECONDS` | 60 |
 | `tray.stale-after-missed-heartbeats` | `TRAY_STALE_AFTER_MISSED_HEARTBEATS` | 3 |

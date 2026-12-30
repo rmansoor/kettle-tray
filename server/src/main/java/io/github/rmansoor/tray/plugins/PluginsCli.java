@@ -40,6 +40,8 @@ import tools.jackson.databind.json.JsonMapper;
 public final class PluginsCli {
 
   public static final String COMMAND = "plugins";
+  /** CWDI-463: the other client command, {@code store status}. */
+  public static final String STORE = "store";
   static final String TOKEN_ENV = "TRAY_ADMIN_TOKEN";
   static final int OK = 0;
   static final int FAILED = 1;
@@ -54,6 +56,8 @@ public final class PluginsCli {
       "  delete-wanted <selector>           forget a wanted set",
       "  wanted                             list the wanted sets",
       "  status                             each worker's plugins against its wanted sets",
+      "usage: java -jar tray-server.jar store status --url <https://tray> [--token-file <file>] [--json]",
+      "  store status                       Tray's database, and whether moving to another one would lose work",
       "The admin token comes from --token-file (readable by you only) or " + TOKEN_ENV + ".");
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -106,6 +110,12 @@ public final class PluginsCli {
     }
     if (!words.isEmpty() && COMMAND.equals(words.get(0))) {
       words.remove(0);
+    } else if (!words.isEmpty() && STORE.equals(words.get(0))) {
+      // CWDI-463: "store status" shares the client's options and token handling
+      words.set(0, words.size() > 1 && "status".equals(words.get(1)) ? "store-status" : "store");
+      if (words.size() > 1 && "store-status".equals(words.get(0))) {
+        words.remove(1);
+      }
     }
     if (words.isEmpty() || url == null) {
       err.println(HELP);
@@ -140,6 +150,7 @@ public final class PluginsCli {
             "/api/v1/plugins/wanted/" + path(arg(words, 1, "delete-wanted needs a selector")), null), json, null);
         case "wanted" -> show(send(base, token, "GET", "/api/v1/plugins/wanted", null), json, "wanted");
         case "status" -> show(send(base, token, "GET", "/api/v1/plugins/status", null), json, "workers");
+        case "store-status" -> storeStatus(send(base, token, "GET", "/api/v1/store", null), json);
         default -> {
           err.println("error: unknown command " + words.get(0) + "\n" + HELP);
           yield USAGE;
@@ -155,6 +166,27 @@ public final class PluginsCli {
       Thread.currentThread().interrupt();
       return FAILED;
     }
+  }
+
+  /**
+   * CWDI-463: Tray's database and whether it is safe to move to another one. Prints only what Tray answers, which has
+   * no URL, user, password or token; never prints the token it was given.
+   */
+  private int storeStatus(HttpResponse<String> r, boolean json) {
+    if (r.statusCode() >= 400 || json) {
+      return show(r, json, null);
+    }
+    JsonNode n = JSON.readTree(r.body());
+    out.println("database:    " + n.path("database").asString("") + " " + n.path("version").asString(""));
+    out.println("mode:        " + n.path("mode").asString(""));
+    out.println("queued:      " + n.path("queued").asInt());
+    out.println("dispatched:  " + n.path("dispatched").asInt());
+    out.println("running:     " + n.path("running").asInt());
+    boolean safe = n.path("safeToSwitch").asBoolean();
+    out.println(safe
+        ? "safe to switch: yes. Nothing is waiting or running; stop Tray now to move it to another database."
+        : "safe to switch: no. Stop submitting and wait until queued, dispatched and running are all 0.");
+    return safe ? OK : FAILED;
   }
 
   private static String arg(List<String> words, int i, String missing) {
