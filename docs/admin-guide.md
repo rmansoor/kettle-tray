@@ -50,6 +50,13 @@ Tray is a Java 21 application (`tray-server.jar`). It listens on port **8070** b
 java -jar tray-server.jar
 ```
 
+Run on its own, Tray starts in **production mode** and refuses to start until it is set up safely; see
+[Production checklist](#production-checklist). For a try-out on one machine, start it in evaluation mode:
+
+```sh
+java -jar tray-server.jar --tray.mode=evaluation --server.address=127.0.0.1
+```
+
 Set its settings in any of these ways (later ones win):
 
 - an `application.properties` file next to the jar, or in a `config/` folder beside it;
@@ -62,12 +69,14 @@ Tray won't start without two tokens. Make each with a secure random generator, f
 
 | Setting | What it is for |
 |---|---|
-| `tray.registration-token` | Every worker in this environment presents it to register. At least 16 characters |
-| `tray.admin-token` | The Helix server presents it for the Tray page. Full control over Tray. At least 16 characters, different from the registration token |
+| `tray.registration-token` | Every worker in this environment presents it to register. At least 32 characters in production (16 in evaluation) |
+| `tray.admin-token` | The Helix server presents it for the Tray page. Full control over Tray. At least 32 characters in production (16 in evaluation), different from the registration token |
 | `tray.submit-token` | Optional. Can submit runs, and read and cancel its own, nothing else. Empty: only the admin token can submit |
 | `tray.submitters.<name>` | Optional named submit tokens. Give each caller its own, such as `tray.submitters.studio-pipelines` for a Helix server. Tray records the name as the submitter of its runs. Names: 1–32 lower-case letters, digits and dashes, not `admin` or `submitter` |
 
-All tokens must differ from each other. Tray refuses to start otherwise, and says which.
+All tokens must differ from each other. In production mode each must also have at least 10 different characters and
+mustn't be a placeholder (such as `changeme`, `password`, `test-`). Tray refuses to start otherwise, names each token
+by its setting, and never shows its value.
 
 ### Database
 
@@ -80,15 +89,36 @@ Tray creates and upgrades its tables by itself at start-up. Back the database up
 
 **Restarting Tray:** workers keep running their runs while Tray is down and report them when it is back, including runs that ended meanwhile. After a start, Tray judges no worker on the silence of its own outage: a worker goes STALE only after `tray.stale-after-missed-heartbeats` missed beats counted from the start, and OFFLINE only one lease (`tray.lease-seconds`) after it. A job sent just before the outage is likewise waited for `tray.dispatch.ack-timeout` from the start. A worker that doesn't come back is given up on then, and its runs are lost by the usual rules.
 
-### Approval: turn it on in production
+### Approval: on in production
 
 ```properties
-tray.approval-required=true
 tray.workers.allowed-cidrs=10.20.0.0/16
 ```
 
+- Approval is on by default in production mode (off in evaluation). Setting `tray.approval-required=false` in production logs a warning at every start.
 - With approval on, a new worker waits in **Pending** until an administrator approves it on the Tray page. Approval survives restarts and re-registration.
 - `tray.workers.allowed-cidrs` lists the address ranges your workers use. Tray only accepts and connects to workers in those ranges, and checks again on every connection. Empty (the default): any address except loopback, link-local, wildcard and multicast.
+
+### Production checklist
+
+Tray starts in production mode unless `tray.mode=evaluation`. At start it says which mode, and why. In production it
+refuses to start, with one message that lists every problem, unless:
+
+1. **Every token is strong:** at least 32 characters, at least 10 different ones, no placeholder. Make each with `openssl rand -base64 32`.
+2. **https:** one of:
+   - Tray has its own certificate (`server.ssl.*`);
+   - a TLS proxy on the same machine is the way in, and Tray answers on loopback only (`server.address=127.0.0.1`);
+   - a TLS proxy on another machine is the way in, and `tray.http.allowed=true` (`TRAY_HTTP_ALLOWED`) is set. Tray then logs a warning at every start, because tokens and job values would travel unencrypted if anything else could reach it.
+3. **`tray.dev-mode` is off.**
+
+Recommended as well: `tray.workers.allowed-cidrs` set to your worker subnets, and PostgreSQL as the database.
+
+**Evaluation mode** (`tray.mode=evaluation`) is for a try-out on one machine and for the Tray bundled with a Helix
+server. Tray must answer on loopback only (`server.address=127.0.0.1`), and needs no approval of workers.
+
+**Upgrading from a Tray before CWDI-462:** Tray now starts in production mode. Before you upgrade, give it https and
+strong tokens, or set `tray.mode=evaluation` with `server.address=127.0.0.1` if it only serves this machine. Approval
+is now on by default: workers already approved stay approved; new ones wait for you.
 
 ## Connect a Helix server
 
@@ -429,7 +459,8 @@ The worker's Tray plugin must support scans (CWDI-492).
 
 ## https and http
 
-Tray itself serves plain http unless you give it a certificate. For production, either:
+Tray itself serves plain http unless you give it a certificate. In production mode it refuses to start over plain
+http unless it answers on loopback only or `tray.http.allowed=true` is set (see [Production checklist](#production-checklist)). Either:
 
 - put a proxy that ends https in front of Tray (and list it in `tray.server-runs.trusted-proxies`), or
 - give Tray its own certificate with the standard Spring Boot settings `server.ssl.*`.
@@ -470,8 +501,10 @@ Every setting can be an environment variable: upper case, with `.` and `-` repla
 | `tray.admin-token` | none (required) | Token for the Tray page and administration. 16+ characters |
 | `tray.submit-token` | empty | Token that can submit and manage its own runs |
 | `tray.submitters.<name>` | none | Named submit tokens |
-| `tray.approval-required` | `false` | New workers wait for approval. Turn on in production |
-| `tray.dev-mode` | `false` | Allows loopback worker addresses. Only for local tests |
+| `tray.mode` | `production` | `production` or `evaluation`. See [Production checklist](#production-checklist) |
+| `tray.http.allowed` | `false` | Production only: plain http on more than loopback, behind a TLS proxy on another machine. Warns at every start |
+| `tray.approval-required` | by mode | New workers wait for approval. On in production, off in evaluation |
+| `tray.dev-mode` | `false` | Allows loopback worker addresses. Only for local tests, in evaluation mode |
 | `tray.workers.allowed-cidrs` | empty | Address ranges of workers, comma-separated |
 | `tray.workers.connect-timeout` | `5s` | How long Tray waits to connect to a worker |
 | `tray.workers.read-timeout` | `30s` | How long Tray waits for a worker's answer |

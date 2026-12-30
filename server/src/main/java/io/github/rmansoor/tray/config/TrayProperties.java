@@ -19,7 +19,8 @@ import org.springframework.validation.annotation.Validated;
  * @param heartbeatSeconds interval granted to workers in every lease and heartbeat reply
  * @param leaseSeconds a worker goes OFFLINE when this long passes without a heartbeat
  * @param staleAfterMissedHeartbeats a worker goes STALE after this many missed heartbeats
- * @param approvalRequired new workers wait in PENDING until an admin approves them
+ * @param approvalRequired new workers wait in PENDING until an admin approves them; when not set, on in production
+ *     mode and off in evaluation mode (CWDI-462)
  * @param devMode allows loopback and link-local advertised URLs, for local testing only
  * @param eventRetention how long worker state history is kept
  * @param workers rules for the worker addresses Tray connects to
@@ -33,16 +34,19 @@ import org.springframework.validation.annotation.Validated;
  *     recorded as the submitter of the jobs its token queues, and only that submitter (or an admin) may read their
  *     live run events. They can do what the submit token can. The default {@code tray.submit-token} is the submitter
  *     named {@code submitter}
+ * @param mode production (the default) or evaluation (CWDI-462); see {@link Mode}
  */
 @Validated
 @ConfigurationProperties("tray")
 public record TrayProperties(
-    @NotBlank @Size(min = 16, message = "must be at least 16 characters") String registrationToken,
-    @NotBlank @Size(min = 16, message = "must be at least 16 characters") String adminToken,
+    @NotBlank(message = "must be set (TRAY_REGISTRATION_TOKEN); make one with: openssl rand -base64 32")
+    @Size(min = 16, message = "must be at least 16 characters") String registrationToken,
+    @NotBlank(message = "must be set (TRAY_ADMIN_TOKEN); make one with: openssl rand -base64 32")
+    @Size(min = 16, message = "must be at least 16 characters") String adminToken,
     @DefaultValue("15") @Min(1) int heartbeatSeconds,
     @DefaultValue("60") @Min(1) int leaseSeconds,
     @DefaultValue("3") @Min(1) int staleAfterMissedHeartbeats,
-    @DefaultValue("false") boolean approvalRequired,
+    Boolean approvalRequired,
     @DefaultValue("false") boolean devMode,
     @DefaultValue("90d") Duration eventRetention,
     @DefaultValue Workers workers,
@@ -51,7 +55,20 @@ public record TrayProperties(
     @DefaultValue Runs runs,
     @DefaultValue Carte carte,
     @DefaultValue Dispatch dispatch,
-    Map<String, String> submitters) {
+    Map<String, String> submitters,
+    @DefaultValue("production") Mode mode) {
+
+  /**
+   * How Tray is run (CWDI-462), as {@code tray.mode} or {@code TRAY_MODE}.
+   * <ul>
+   *   <li>{@code production} (the default): Tray on its own, for other machines. It needs https (or loopback only, or
+   *       {@code tray.http.allowed}), strong tokens, and approval of new workers unless that is turned off on purpose;
+   *       see {@link StartupSafety}.</li>
+   *   <li>{@code evaluation}: the Tray bundled with a Helix server, or a try-out on one machine. It answers on loopback
+   *       only and needs no approval; tokens need 16 characters, as before.</li>
+   * </ul>
+   */
+  public enum Mode { PRODUCTION, EVALUATION }
 
   /** A submitter's name, as recorded in a job's submittedBy (VARCHAR(32)). */
   public static final java.util.regex.Pattern SUBMITTER_NAME = java.util.regex.Pattern.compile("^[a-z0-9][a-z0-9-]{0,31}$");
@@ -63,6 +80,8 @@ public record TrayProperties(
    * and get full admin rights.
    */
   public TrayProperties {
+    mode = mode == null ? Mode.PRODUCTION : mode;
+    approvalRequired = approvalRequired != null ? approvalRequired : mode == Mode.PRODUCTION;
     if (registrationToken != null && !registrationToken.isBlank() && registrationToken.equals(adminToken)) {
       throw new IllegalArgumentException(
           "tray.registration-token and tray.admin-token must be different; with one value every worker would be an admin");

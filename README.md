@@ -49,7 +49,7 @@ cd server
 ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
 ```
 
-The `dev` profile uses an in-memory database, the tokens `dev-registration-token` and `dev-admin-token-0000`, and allows loopback worker addresses. Tray listens on port 8070.
+The `dev` profile uses an in-memory database, the tokens `dev-registration-token` and `dev-admin-token-0000`, and allows loopback worker addresses. It runs in evaluation mode on 127.0.0.1 (CWDI-462). Tray listens on port 8070.
 
 ```sh
 curl -X POST localhost:8070/api/v1/workers -H 'Authorization: Bearer dev-registration-token' \
@@ -57,20 +57,36 @@ curl -X POST localhost:8070/api/v1/workers -H 'Authorization: Bearer dev-registr
 curl localhost:8070/api/v1/environment -H 'Authorization: Bearer dev-admin-token-0000'
 ```
 
+### Modes (CWDI-462)
+
+Tray runs in one of two modes, set with `tray.mode` (`TRAY_MODE`). It says at start which one, and why.
+
+- **production** (the default): Tray on its own, for workers on other machines. Tray refuses to start, listing every problem, unless:
+  - every token is strong: at least 32 characters, at least 10 different ones, and no placeholder such as `changeme` or `test-`. Make each with `openssl rand -base64 32`;
+  - Tray serves https (`server.ssl.*`), or answers on loopback only (`server.address=127.0.0.1`) behind a TLS proxy on the same machine, or `tray.http.allowed=true` is set for a TLS proxy on another machine (a WARN at every start);
+  - `tray.dev-mode` is off.
+
+  Approval of new workers is on unless `tray.approval-required=false` (a WARN at every start).
+- **evaluation**: a try-out on one machine, and the Tray bundled with a Helix server. Tray must answer on loopback only (`server.address=127.0.0.1`), or it refuses to start. Approval is off unless set, and tokens need 16 characters.
+
+**Upgrading from an earlier Tray:** a Tray run on its own now starts in production mode. Before you upgrade, either give it https and strong tokens, or set `tray.mode=evaluation` with `server.address=127.0.0.1` if it only serves this machine. Approval of new workers is now on by default in production, so already registered workers stay approved but new ones wait.
+
 Outside dev, Tray won't start without both tokens:
 
 | Setting | Env var | Default |
 | --- | --- | --- |
-| `tray.registration-token` | `TRAY_REGISTRATION_TOKEN` | none (required, at least 16 characters) |
-| `tray.admin-token` | `TRAY_ADMIN_TOKEN` | none (required, at least 16 characters) |
+| `tray.mode` | `TRAY_MODE` | `production`; or `evaluation` (see Modes) |
+| `tray.http.allowed` | `TRAY_HTTP_ALLOWED` | false. Production only: serve plain http on more than loopback, behind a TLS proxy on another machine. Logs a WARN at every start |
+| `tray.registration-token` | `TRAY_REGISTRATION_TOKEN` | none (required; at least 32 characters in production, 16 in evaluation) |
+| `tray.admin-token` | `TRAY_ADMIN_TOKEN` | none (required; at least 32 characters in production, 16 in evaluation) |
 | `tray.submit-token` | `TRAY_SUBMIT_TOKEN` | empty: only the admin token can submit jobs. At least 16 characters, different from the other two. It can submit jobs and read and cancel its own, nothing else |
 | `tray.submitters.<name>` | `TRAY_SUBMITTERS_<NAME>`, for a name without dashes (an underscore there becomes a dot, which Tray refuses at startup) | none. A named submit token (CWDI-209), e.g. `tray.submitters.studio-pipelines=<token>`: it can do what the submit token can, and Tray records `<name>` as the submitter of the jobs it queues, so only it (and admins) can read their live run events. Names are 1-32 lower-case letters, digits and dashes; each token at least 16 characters and used by nothing else |
 | `spring.datasource.url` | `SPRING_DATASOURCE_URL` | `jdbc:h2:file:./data/tray`; use PostgreSQL in production |
 | `tray.heartbeat-seconds` | `TRAY_HEARTBEAT_SECONDS` | 15 |
 | `tray.lease-seconds` | `TRAY_LEASE_SECONDS` | 60 |
 | `tray.stale-after-missed-heartbeats` | `TRAY_STALE_AFTER_MISSED_HEARTBEATS` | 3 |
-| `tray.approval-required` | `TRAY_APPROVAL_REQUIRED` | false. Turn it on in production so a worker that knows the registration token still needs an admin's approval |
-| `tray.dev-mode` | `TRAY_DEV_MODE` | false |
+| `tray.approval-required` | `TRAY_APPROVAL_REQUIRED` | follows the mode: true in production, false in evaluation. False in production logs a WARN at every start |
+| `tray.dev-mode` | `TRAY_DEV_MODE` | false. Evaluation mode only: production refuses to start with it |
 | `tray.workers.allowed-cidrs` | `TRAY_WORKERS_ALLOWEDCIDRS` | empty: any address except loopback, link-local, wildcard and multicast. Set it to your worker subnets in production, e.g. `10.20.0.0/16,fd00:20::/64`. Checked at registration and on every connection |
 | `tray.workers.connect-timeout` | `TRAY_WORKERS_CONNECTTIMEOUT` | 5s |
 | `tray.workers.read-timeout` | `TRAY_WORKERS_READTIMEOUT` | 30s |
@@ -219,7 +235,8 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | --- | --- |
 | Heartbeat interval | 15 s (Tray can change it in each response) |
 | Lease | 60 s |
-| Approval for new workers | Off (`tray.approval-required`); recommended on in production |
+| Mode | Production (`tray.mode`): https, strong tokens and approval required |
+| Approval for new workers | On in production, off in evaluation (`tray.approval-required`) |
 | Run history and ended jobs | 14 days (configurable) |
 | Worker state history | 90 days |
 | Metrics | 1-minute buckets for 7 days, 1-hour roll-ups for 90 days |
@@ -239,7 +256,7 @@ A worker is `STALE` after 3 missed heartbeats and `OFFLINE` when its 60 s lease 
 | Browser → Pentaho Server | Existing session; `/pentaho/plugin/helix-tray/api/*` requires Administer Security |
 
 Tray rejects an `advertisedUrl` that points to a loopback, link-local, wildcard or multicast address unless it runs
-in dev mode, and with `tray.workers.allowed-cidrs` set, any address outside those ranges. It checks the address
+in dev mode (evaluation mode only), and with `tray.workers.allowed-cidrs` set, any address outside those ranges. It checks the address
 again on every connection and connects only to the address it checked (CWDI-183).
 
 ## License
