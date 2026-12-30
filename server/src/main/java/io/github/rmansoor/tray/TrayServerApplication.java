@@ -14,7 +14,8 @@ public class TrayServerApplication {
 
   public static void main(String[] args) {
     // CWDI-366: "plugins ..." is a client of a running Tray; it never starts one
-    if (args.length > 0 && io.github.rmansoor.tray.plugins.PluginsCli.COMMAND.equals(args[0])) {
+    if (args.length > 0 && (io.github.rmansoor.tray.plugins.PluginsCli.COMMAND.equals(args[0])
+        || io.github.rmansoor.tray.plugins.PluginsCli.STORE.equals(args[0]))) {
       System.exit(io.github.rmansoor.tray.plugins.PluginsCli.main(args));
     }
     SpringApplication.run(TrayServerApplication.class, args);

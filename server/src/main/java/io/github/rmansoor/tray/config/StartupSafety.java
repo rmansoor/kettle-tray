@@ -20,11 +20,14 @@ import org.springframework.stereotype.Component;
  *   <li>a token is weak: under 32 characters, under 10 different characters, or a placeholder;</li>
  *   <li>https is off and Tray answers on more than loopback, unless {@code tray.http.allowed=true} (then a WARN at
  *       every start);</li>
- *   <li>{@code tray.dev-mode} is on (it lets workers register loopback addresses).</li>
+ *   <li>{@code tray.dev-mode} is on (it lets workers register loopback addresses);</li>
+ *   <li>the database isn't PostgreSQL (CWDI-463): H2 is for evaluation only.</li>
  * </ul>
  * Turning approval off on purpose is allowed, with a WARN.
  *
- * <p>Evaluation mode refuses to start unless Tray answers on loopback only. Token values never appear in a message.
+ * <p>Evaluation mode refuses to start unless Tray answers on loopback only. In either mode, a database other than H2 or
+ * PostgreSQL is refused: Tray has migrations for those two only. Token values and database URLs never appear in a
+ * message.
  */
 @Component
 public class StartupSafety {
@@ -71,6 +74,12 @@ public class StartupSafety {
           + "of new workers.";
     }
 
+    String database = database(setting.apply("spring.datasource.url"));
+    if (database.equals("other")) {
+      problems.add("spring.datasource.url (SPRING_DATASOURCE_URL) names a database Tray can't use. Tray runs on "
+          + "PostgreSQL (jdbc:postgresql://host:5432/tray), or on H2 in evaluation mode.");
+    }
+
     if (evaluation) {
       if (!loopback) {
         problems.add("evaluation mode answers on this machine only, but Tray would answer on " + where
@@ -87,6 +96,12 @@ public class StartupSafety {
     for (Map.Entry<String, String> e : p.submitters().entrySet()) {
       token(problems, e.getValue(), "TRAY_SUBMITTERS_" + e.getKey().toUpperCase(Locale.ROOT).replace('-', '_'),
           "tray.submitters." + e.getKey());
+    }
+
+    if (database.equals("h2")) {
+      problems.add("the database is H2, which is for evaluation only. Production needs PostgreSQL: set "
+          + "SPRING_DATASOURCE_URL=jdbc:postgresql://host:5432/tray, SPRING_DATASOURCE_USERNAME and "
+          + "SPRING_DATASOURCE_PASSWORD (see \"Database\" in the admin guide).");
     }
 
     if (p.devMode()) {
@@ -111,6 +126,15 @@ public class StartupSafety {
           + "token is used without an administrator's approval.");
     }
     return new Result(modeLine, warnings, problems);
+  }
+
+  /** h2, postgresql or other, from the JDBC URL; never returns any part of the URL itself. */
+  static String database(String url) {
+    String u = url == null ? "" : url.trim().toLowerCase(Locale.ROOT);
+    if (u.isEmpty() || u.startsWith("jdbc:h2:")) {
+      return "h2";
+    }
+    return u.startsWith("jdbc:postgresql:") ? "postgresql" : "other";
   }
 
   /** Adds what is wrong with one token, naming it but never showing its value. */

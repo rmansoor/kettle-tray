@@ -118,4 +118,23 @@ class PluginsCliTest {
     assertThat(err.toString()).contains("https://");
     assertThat(run(Map.of(), "plugins")).isEqualTo(PluginsCli.USAGE);
   }
+
+  /** CWDI-463: store status says whether Tray may move to another database, and never shows the token. */
+  @Test
+  void storeStatusSaysWhetherItIsSafeToSwitch() throws Exception {
+    answer = "{\"database\":\"H2\",\"version\":\"2.3\",\"mode\":\"evaluation\",\"queued\":0,\"dispatched\":0,"
+        + "\"running\":0,\"safeToSwitch\":true}";
+    Path f = tokenFile("rw-------");
+    assertThat(run(Map.of(), "store", "status", "--url", url, "--token-file", f.toString())).isZero();
+    assertThat(seen).last().asString().startsWith("GET /api/v1/store Bearer " + TOKEN);
+    String said = out.toString(StandardCharsets.UTF_8);
+    assertThat(said).contains("database:    H2 2.3").contains("safe to switch: yes").doesNotContain(TOKEN);
+
+    answer = "{\"database\":\"H2\",\"version\":\"2.3\",\"mode\":\"evaluation\",\"queued\":2,\"dispatched\":0,"
+        + "\"running\":1,\"safeToSwitch\":false}";
+    assertThat(run(Map.of("TRAY_ADMIN_TOKEN", TOKEN), "store", "status", "--url", url)).isEqualTo(1);
+    assertThat(out.toString(StandardCharsets.UTF_8)).contains("queued:      2").contains("running:     1")
+        .contains("safe to switch: no").doesNotContain(TOKEN);
+    assertThat(err.toString(StandardCharsets.UTF_8)).doesNotContain(TOKEN);
+  }
 }

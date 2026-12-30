@@ -16,10 +16,15 @@ class ProductionModeStartTest {
   private static final String REG = "Qm7vX2pLk9sT4wZr8yN3bH6cJ1dF5gA0eRu";
   private static final String ADMIN = "zP4kW9mQ2xL7vN1rT8sY3bJ6cH0dF5gA-eU";
 
+  /**
+   * Production needs PostgreSQL (CWDI-463), so this runs where the suite has one: CI's PostgreSQL leg passes it as
+   * -Dspring.datasource.url (and username/password), which these arguments leave as they are.
+   */
   @Test
   void strongTokensOnLoopbackStartInProductionModeWithApproval() {
+    org.junit.jupiter.api.Assumptions.assumeTrue(
+        System.getProperty("spring.datasource.url", "").startsWith("jdbc:postgresql:"), "needs PostgreSQL");
     try (var ctx = new SpringApplicationBuilder(TrayServerApplication.class).run(
-        "--spring.datasource.url=jdbc:h2:mem:tray-prod-ok;DB_CLOSE_DELAY=-1",
         "--server.port=0", "--server.address=127.0.0.1", "--tray.reaper.enabled=false",
         "--tray.registration-token=" + REG, "--tray.admin-token=" + ADMIN)) {
       TrayProperties p = ctx.getBean(TrayProperties.class);
@@ -47,7 +52,7 @@ class ProductionModeStartTest {
     }
     assertThat(root).isInstanceOf(io.github.rmansoor.tray.config.StartupSafety.UnsafeSettingsException.class);
     assertThat(root.getMessage()).contains("TRAY_ADMIN_TOKEN (tray.admin-token) is too short")
-        .contains("tray.dev-mode (TRAY_DEV_MODE)").contains("https is off")
+        .contains("tray.dev-mode (TRAY_DEV_MODE)").contains("https is off").contains("H2, which is for evaluation only")
         .doesNotContain("admin-0123456789abc").doesNotContain(REG);
   }
 }
