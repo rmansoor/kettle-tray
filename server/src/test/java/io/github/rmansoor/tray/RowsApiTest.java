@@ -288,11 +288,13 @@ class RowsApiTest extends ApiTestSupport {
       for (int i = 0; i < 3; i++) { // 4 slots, 1 in use: 3 free
         running.add(pool.submit(() -> rows(SUBMIT_TOKEN, "{" + SOURCE + ",\"step\":\"out\"}").andReturn()));
       }
+      // A read takes its slot before it asks the worker, so wait for both: the slots and the worker's calls.
       long until = System.currentTimeMillis() + 10_000;
-      while (scans.readsNow() < 3 && System.currentTimeMillis() < until) {
+      while ((scans.readsNow() < 3 || carte.calls.size() < 3) && System.currentTimeMillis() < until) {
         Thread.sleep(20);
       }
       assertThat(scans.readsNow()).isEqualTo(3);
+      assertThat(carte.calls).hasSize(3);
       assertThat(scans.size()).as("reads aren't scans").isZero();
       assertThat(placement.loads().get(0).inFlight()).isEqualTo(3);
 
