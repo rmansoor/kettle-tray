@@ -263,6 +263,8 @@ The worker shows on the Tray page within seconds.
 
 **Out of memory:** start Carte with `-XX:+ExitOnOutOfMemoryError`, for example in `PENTAHO_DI_JAVA_OPTIONS` next to its `-Xmx`, and have something start it again when it ends (systemd `Restart=always`, a container's restart policy, Kubernetes). Without it, a worker that runs out of memory can stay up with its heartbeats stopped. Tray then takes it offline and loses every run on it, its neighbours' too, and the worker never comes back. With it, the worker ends and starts again, registers as a new process, and Tray queues its runs again if they allow more attempts. A run that needs more memory than one worker has fails again each time: give the worker more memory or fewer slots. The bundled worker of a Helix server already starts this way.
 
+**Why a run was lost:** Carte's start scripts (`carte.sh`, `Carte.bat`) also add `-XX:OnOutOfMemoryError`, which leaves an empty marker file, `tray-worker.oom`, in `$KETTLE_HOME/.kettle` (or where `TRAY_OOM_MARKER` says) just before the JVM exits. When the worker registers again it tells Tray, and Tray marks the runs it lost with `worker_out_of_memory` ("The worker ran out of memory and stopped; the run did not finish") instead of `worker_gone`. The marker is removed once Tray has taken it. A worker started another way needs the same flag pointing at that file, or its lost runs keep saying `worker_gone`. Lost runs are not tried again unless their job allows more attempts (`maxAttempts`).
+
 **Memory guard:** one run can't take its neighbours down by filling the worker's memory. All runs on a worker share one Java heap, and Java can't tell how much of it each run holds, so the worker looks at two figures every second (`TRAY_MEMORY_GUARD_PERIOD_MS`, 1000 by default; workers from before CWDI-450 looked every 2 seconds):
 
 - **A run's own limit:** a job may have a memory limit (`memoryLimitMb`, or `tray.runs.memory-limit-mb` on Tray for jobs without one; no limit by default). A run whose estimated memory goes over its limit is stopped.
@@ -285,6 +287,10 @@ The guard runs on the worker, so it needs a worker whose Tray plugin has it: bui
 ### Several workers on one machine
 
 Give each its own port and its own `KETTLE_HOME`. The worker id and secret are kept in files there, so two workers sharing one `KETTLE_HOME` would get in each other's way.
+
+### Restarting a stuck worker
+
+On the Tray page, **Restart worker** restarts a worker in place, without logging in to its machine (API: `POST /api/v1/workers/{id}/restart`, administrators). Tray sends the worker a signed call; the worker takes no new runs, stops its runs, and registers again as a new process with the same id and secret, so its approval holds. Its runs end as Lost (`worker_restarted`) and are queued again when their job allows more attempts. A second restart while one is under way is refused (`already_restarting`). The Java process itself keeps running: to give a worker more memory, restart its process instead.
 
 ### Stopping a worker
 
