@@ -284,6 +284,18 @@ While its heap is at `TRAY_MEMORY_GUARD_PERCENT` after garbage collection and it
 
 The guard runs on the worker, so it needs a worker whose Tray plugin has it: built from helix/11.1 or 10.1-spark with CWDI-444 or later. Such a worker's log says at start "The memory guard stops a run over its own memory limit…" (or that it is off). An older worker ignores `memoryLimitMb` and stops nothing, so set limits only once your workers are updated.
 
+**Logging limits (CWDI-642).** Kettle keeps a worker's log lines, each job's copy of its log and its ended runs in memory. Its own defaults keep a job's copy without limit and ended runs for a day, so a long job loop can run a worker out of memory, and the memory guard can't see that memory. A worker with the Tray plugin from CWDI-642 on starts with these limits, each only where you haven't set it yourself in the worker's `kettle.properties` or as a `-D` option:
+
+| Setting | Worker | Kettle's own |
+|---|---|---|
+| `KETTLE_MAX_LOG_BUFFER_SIZE_MB`: a job's copy of its log (keeps the end) | 4 | unlimited |
+| `KETTLE_MAX_LOG_SIZE_IN_LINES`: log lines kept, for all runs together | 50000 | 5000 |
+| `KETTLE_MAX_LOG_TIMEOUT_IN_MINUTES`: how long a log line is kept | 240 | 1440 |
+| `KETTLE_MAX_JOB_TRACKER_SIZE` / `KETTLE_MAX_JOB_ENTRIES_LOGGED`: a job's history | 500 / 500 | 5000 / 1000 |
+| `KETTLE_CARTE_OBJECT_TIMEOUT_MINUTES`: how long an ended run stays on the worker | 60 | 1440 |
+
+The worker's log lists the values in force at start ("Logging limits of this worker…"). `TRAY_LOGGING_DEFAULTS=false` leaves Kettle's own. Run pipelines at the Basic log level; keep Detailed, Debug and Rowlevel for one run you are looking into. For loops, use the Start entry's repeat or a Job or Transformation Executor step rather than a hop back to an earlier entry: a hop back keeps every pass in memory until the loop ends. Don't use "Log to file" on entries inside a loop; Tray keeps run logs.
+
 ### Several workers on one machine
 
 Give each its own port and its own `KETTLE_HOME`. The worker id and secret are kept in files there, so two workers sharing one `KETTLE_HOME` would get in each other's way.
