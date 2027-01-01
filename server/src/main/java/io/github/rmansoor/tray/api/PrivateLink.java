@@ -41,7 +41,7 @@ class PrivateLink {
         : !strategy.equalsIgnoreCase("none");
     if (rewritten) {
       log.warn("Spring handles forwarded headers here (server.forward-headers-strategy), so Tray can't tell which calls "
-          + "came over https, and there are no runs of the Pentaho Server. Set it to none, and name the proxy in "
+          + "came over https, and there are no runs of the server. Set it to none, and name the proxy in "
           + "tray.server-runs.trusted-proxies");
     }
   }

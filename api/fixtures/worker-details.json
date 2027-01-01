@@ -98,7 +98,7 @@
     },
     "serverRuns": {
       "state": "not_offered",
-      "reason": "The worker offers no keys for runs of the Pentaho Server."
+      "reason": "The worker offers no keys for runs of the server."
     },
     "events": [
       {
@@ -156,7 +156,7 @@
     },
     "serverRuns": {
       "state": "not_offered",
-      "reason": "The worker offers no keys for runs of the Pentaho Server."
+      "reason": "The worker offers no keys for runs of the server."
     },
     "events": [
       {
@@ -200,7 +200,7 @@
     "snapshot": null,
     "serverRuns": {
       "state": "not_offered",
-      "reason": "The worker offers no keys for runs of the Pentaho Server."
+      "reason": "The worker offers no keys for runs of the server."
     },
     "events": [
       {
@@ -256,7 +256,7 @@
     "snapshot": null,
     "serverRuns": {
       "state": "not_offered",
-      "reason": "The worker offers no keys for runs of the Pentaho Server."
+      "reason": "The worker offers no keys for runs of the server."
     },
     "events": [
       {
@@ -298,7 +298,7 @@
     "snapshot": null,
     "serverRuns": {
       "state": "not_offered",
-      "reason": "The worker offers no keys for runs of the Pentaho Server."
+      "reason": "The worker offers no keys for runs of the server."
     },
     "events": [
       {

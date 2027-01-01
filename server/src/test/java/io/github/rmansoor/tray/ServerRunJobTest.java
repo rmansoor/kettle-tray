@@ -315,7 +315,7 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(j.get("attempts").asInt()).isZero();
     assertThat(j.get("waitingCode").asText()).isEqualTo("server_unreachable");
     assertThat(j.get("placement").asText()).contains("asked again soon")
-        .startsWith("waiting: workers can't reach the Pentaho Server since 2026-12-08T10:00:00Z; Tray gives up at 2026-12-08T10:15:00Z");
+        .startsWith("waiting: workers can't reach the server since 2026-12-08T10:00:00Z; Tray gives up at 2026-12-08T10:15:00Z");
 
     clock.advance(java.time.Duration.ofSeconds(31));
     beatRuns("a", "");
@@ -346,7 +346,7 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(j.get("state").asText()).isEqualTo("QUEUED");
     assertThat(j.get("errorCode").asText()).isEqualTo("server_busy");
     assertThat(j.get("waitingCode").asText()).isEqualTo("all_busy");
-    assertThat(j.get("placement").asText()).contains("the Pentaho Server is busy").doesNotContain("can't reach");
+    assertThat(j.get("placement").asText()).contains("the server is busy").doesNotContain("can't reach");
     assertThat(jdbc.sql("SELECT COUNT(*) FROM tray_job WHERE server_unreachable_since IS NULL").query(Integer.class)
         .single()).as("no give-up clock").isEqualTo(1);
 
@@ -617,7 +617,7 @@ class ServerRunJobTest extends ApiTestSupport {
     assertThat(dispatcher.dispatchOnce()).isZero();
     assertThat(a.bodies).isEmpty();
     assertThat(job(id).get("state").asText()).isEqualTo("QUEUED");
-    assertThat(job(id).get("placement").asText()).contains("takes runs of the Pentaho Server only");
+    assertThat(job(id).get("placement").asText()).contains("takes runs of the server only");
     assertThat(job(id).get("waitingCode").asText()).isEqualTo("no_matching_worker");
   }
 

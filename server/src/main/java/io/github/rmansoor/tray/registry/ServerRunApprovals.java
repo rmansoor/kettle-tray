@@ -23,7 +23,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Whether a worker may get runs of the Pentaho Server. That needs a separate approval by an administrator, always.
+ * Whether a worker may get runs of the server. That needs a separate approval by an administrator, always.
  * It belongs to the worker's keys, its address and its labels: when one of them changes, or its secret is reset, the
  * approval ends, and an administrator approves again after comparing the fingerprint with the worker's log.
  */
@@ -78,26 +78,26 @@ public class ServerRunApprovals {
 
   private ServerRuns describe(WorkerRow w, ServerRunsRow sr) {
     if (sr.fingerprint() == null) {
-      return new ServerRuns(NOT_OFFERED, "The worker offers no keys for runs of the Pentaho Server, or "
+      return new ServerRuns(NOT_OFFERED, "The worker offers no keys for runs of the server, or "
           + "doesn't reach Tray over https.", null, null, null);
     }
     if (!w.can(SERVER_RUNS_ONLY)) {
-      return new ServerRuns(NOT_OFFERED, "The worker isn't set to take runs of the Pentaho Server only.",
+      return new ServerRuns(NOT_OFFERED, "The worker isn't set to take runs of the server only.",
           sr.fingerprint(), null, null);
     }
     if (!secure(w.advertisedUrl())) {
-      return new ServerRuns(NOT_SECURE, "The worker's address isn't https, so it gets no runs of the Pentaho Server.",
+      return new ServerRuns(NOT_SECURE, "The worker's address isn't https, so it gets no runs of the server.",
           sr.fingerprint(), null, null);
     }
     Approval a = read(sr.approvalJson());
     if (a == null) {
-      return new ServerRuns(NEEDS_APPROVAL, "An administrator approves runs of the Pentaho Server on this worker after "
+      return new ServerRuns(NEEDS_APPROVAL, "An administrator approves runs of the server on this worker after "
           + "comparing the fingerprint with the one in the worker's log.", sr.fingerprint(), null, null);
     }
     return new ServerRuns(APPROVED, null, sr.fingerprint(), a.by(), a.at());
   }
 
-  /** True when Tray may send the worker runs of the Pentaho Server now. */
+  /** True when Tray may send the worker runs of the server now. */
   public boolean approved(WorkerRow w) {
     return APPROVED.equals(describe(w).state());
   }
@@ -173,7 +173,7 @@ public class ServerRunApprovals {
     ServerRuns now = describe(w);
     if (!NEEDS_APPROVAL.equals(now.state())) {
       throw APPROVED.equals(now.state())
-          ? ApiException.invalidState("Runs of the Pentaho Server are already approved on " + w.workerId() + ".")
+          ? ApiException.invalidState("Runs of the server are already approved on " + w.workerId() + ".")
           : ApiException.invalidState(now.reason());
     }
     if (!normal(fingerprint).equals(normal(now.fingerprint()))) {

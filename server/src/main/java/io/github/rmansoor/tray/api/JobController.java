@@ -43,7 +43,7 @@ class JobController {
       HttpServletRequest request) {
     if (ServerRuns.SOURCE.equals(submission.source().type()) && !link.of(request)) {
       throw new ApiException(HttpStatus.CONFLICT, "link_not_secure",
-          "The Pentaho Server must send its runs to Tray over https.");
+          "The server must send its runs to Tray over https.");
     }
     JobService.Submitted s = jobs.submit(submission, caller(auth));
     Job job = s.job();
@@ -60,7 +60,7 @@ class JobController {
   ResponseEntity<Job> byRun(@PathVariable String runId, Authentication auth, HttpServletRequest request) {
     if (!link.of(request)) { // the answer has the keys the server seals the run with
       throw new ApiException(HttpStatus.CONFLICT, "link_not_secure",
-          "The Pentaho Server must ask Tray for its runs over https.");
+          "The server must ask Tray for its runs over https.");
     }
     return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(jobs.getByRunId(runId, auth.getName()));
   }

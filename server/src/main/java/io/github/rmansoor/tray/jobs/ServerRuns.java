@@ -14,15 +14,15 @@ public class ServerRuns {
   /** The source type of such a job. */
   public static final String SOURCE = "server";
   /** The worker can take the job once an administrator approves it, so the job waits. */
-  static final String NEEDS_APPROVAL = "needs an administrator's approval for runs of the Pentaho Server";
+  static final String NEEDS_APPROVAL = "needs an administrator's approval for runs of the server";
   /** The worker couldn't reach the server for this job; it is asked again after a pause. */
-  static final String PAUSED = "couldn't reach the Pentaho Server and is asked again soon";
+  static final String PAUSED = "couldn't reach the server and is asked again soon";
   /** The worker has another Kettle line than the run needs. */
   static final String OTHER_KETTLE = "has Kettle ";
-  static final String NOT_SECURE = "has an http:// address, so it gets no runs of the Pentaho Server";
-  static final String NOT_OFFERED = "takes no runs of the Pentaho Server";
+  static final String NOT_SECURE = "has an http:// address, so it gets no runs of the server";
+  static final String NOT_OFFERED = "takes no runs of the server";
   /** A job that isn't a server run, and a worker that takes only those: it would refuse the job. */
-  public static final String OTHER_JOBS = "takes runs of the Pentaho Server only";
+  public static final String OTHER_JOBS = "takes runs of the server only";
   private static final Pattern LINE = Pattern.compile("^(\\d{1,3}\\.\\d{1,3})(\\D.*)?$");
 
   private final ServerRunApprovals approvals;

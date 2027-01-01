@@ -68,7 +68,7 @@ public class StartupSafety {
           + "and server.address=127.0.0.1.";
     } else if (evaluation) {
       modeLine = "Tray runs in evaluation mode (tray.mode=evaluation): on this machine only, for a try-out or the "
-          + "Tray bundled with a Helix server. Use production mode for workers on other machines.";
+          + "Tray bundled with the server. Use production mode for workers on other machines.";
     } else {
       modeLine = "Tray runs in production mode (tray.mode=production): it needs https, strong tokens, and approval "
           + "of new workers.";

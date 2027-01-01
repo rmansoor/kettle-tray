@@ -189,7 +189,7 @@ public class JobService {
     }
     if (s.parameters() != null && !s.parameters().isEmpty() || s.variables() != null && !s.variables().isEmpty()) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "values_not_allowed", "A server source has no parameters or "
-          + "variables here: the worker gets them from the Pentaho Server.");
+          + "variables here: the worker gets them from the server.");
     }
     if (!servers.servers().containsKey(submittedBy)) {
       throw new ApiException(HttpStatus.CONFLICT, "server_unknown", "Tray doesn't know where workers find the runs of "
