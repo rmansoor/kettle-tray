@@ -702,7 +702,7 @@ public final class Dtos {
    * Workers never send {@code rows}.
    */
   public record PushedEvent(
-      @NotBlank @Pattern(regexp = "status|metrics|log|error|end") String kind,
+      @NotBlank @Pattern(regexp = "status|metrics|log|error|end|logline") String kind,
       @NotNull @Min(0) Long at,
       Map<String, Object> source,
       @Size(max = 50) Map<String, Object> data) {}

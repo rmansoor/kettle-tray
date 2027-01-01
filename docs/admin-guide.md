@@ -527,6 +527,7 @@ The worker's Tray plugin must support scans (CWDI-492).
 
   - **Back the key up, apart from the database.** Without it, nobody can read the kept logs.
   - **To change the key,** put the new one in the first line of the key file and the old one in the next line (or in `tray.runs.logs.old-keys`), for as long as logs are kept.
+  - Workers stream each run's log lines to Tray while it runs, and Tray keeps the log from them (CWDI-651): at most 5 MB per running run and 256 MB in all, in memory. Tray fetches from the worker only what the stream missed, or the whole log when a run is over those caps or Tray restarted while it ran. A line over 16 KiB is kept cut, with `[line truncated]`; the worker's file keeps it whole. Upgrade Tray before the workers.
   - Tray fetches a log when the run ends. If that fails, it tries again for 24 hours.
   - Kept logs are deleted after 14 days (`tray.runs.logs.retention-days`), and the oldest go first when they take more than 2 GB (`tray.runs.logs.total-size`). A log over 5 MB of text (`tray.runs.logs.max-size`) keeps its first fifth and its end.
   - Kept logs are only shown when the reading can be written to the audit log. Keep the logger `io.github.rmansoor.tray.audit` on.

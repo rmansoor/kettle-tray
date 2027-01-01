@@ -1,5 +1,6 @@
 package io.github.rmansoor.tray.jobs;
 
+import io.github.rmansoor.tray.runs.StreamedLogs;
 import io.github.rmansoor.tray.api.Dtos.Expected;
 import io.github.rmansoor.tray.config.ServerRunProperties;
 import io.github.rmansoor.tray.config.TrayProperties;
@@ -68,10 +69,13 @@ public class Dispatcher {
   static final String MEMORY_HIGH = "its memory is high; it takes no new runs for now";
   /** The memory limit of a job that names none, in MB; 0 for none (CWDI-444). */
   private final int defaultMemoryLimitMb;
+  /** Whether workers should stream the logs of the runs they start (CWDI-651). */
+  private final StreamedLogs streamed;
 
   public Dispatcher(JobRepository jobs, WorkerRepository workers, PlacementService placement, CarteClient carte,
       RegistryService registry, Clock clock, JsonMapper json, ServerRunProperties servers, PipelineHistory history,
-      WorkerRest rest, FairnessProperties fairness, TrayProperties props) {
+      WorkerRest rest, FairnessProperties fairness, TrayProperties props, StreamedLogs streamed) {
+    this.streamed = streamed;
     this.servers = servers;
     this.refusedRetry = props == null ? TrayProperties.Dispatch.REFUSED_RETRY : props.dispatch().refusedRetry();
     this.defaultMemoryLimitMb = props == null ? 0 : props.runs().memoryLimitMb();
@@ -203,7 +207,7 @@ public class Dispatcher {
     Outcome outcome = carte.start(worker.workerId(), worker.advertisedUrl(), job.jobId(), job.kind(), job.sourceType(), job.sourcePath(),
         job.sourceRepository(), parameters, variables, server ? new CarteClient.ServerStart(job.server().runId(),
             jobs.find(job.jobId()).orElseThrow().dispatches(), servers.servers().get(job.submittedBy())) : null,
-        jobs.memoryLimitMb(job.jobId()).orElse(defaultMemoryLimitMb));
+        jobs.memoryLimitMb(job.jobId()).orElse(defaultMemoryLimitMb), streamed != null && streamed.wanted());
     return switch (outcome) {
       case Started s -> {
         if (!pauses.isEmpty()) {

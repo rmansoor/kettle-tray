@@ -200,6 +200,17 @@ public class CarteClient {
   public Outcome start(String workerId, String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
       String repository, Map<String, String> parameters, Map<String, String> variables, ServerStart server,
       int memoryLimitMb) {
+    return start(workerId, advertisedUrl, trayJobId, kind, sourceType, path, repository, parameters, variables, server,
+        memoryLimitMb, false);
+  }
+
+  /**
+   * @param memoryLimitMb the run's memory limit for the worker's memory guard (CWDI-444); 0 for none
+   * @param keepLog       Tray keeps the run's log: the worker streams its lines (CWDI-651)
+   */
+  public Outcome start(String workerId, String advertisedUrl, String trayJobId, String kind, String sourceType, String path,
+      String repository, Map<String, String> parameters, Map<String, String> variables, ServerStart server,
+      int memoryLimitMb, boolean keepLog) {
     WorkerTarget target;
     try {
       target = dialer.target(advertisedUrl);
@@ -228,6 +239,9 @@ public class CarteClient {
     }
     if (memoryLimitMb > 0) {
       body.put("memoryLimitMb", memoryLimitMb); // a worker without the guard ignores it
+    }
+    if (keepLog) {
+      body.put("keepLog", true); // a worker that can't stream its log ignores it (CWDI-651)
     }
 
     Access access = access(workerId, advertisedUrl);

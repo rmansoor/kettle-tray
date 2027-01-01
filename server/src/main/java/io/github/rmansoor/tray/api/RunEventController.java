@@ -4,6 +4,7 @@ import io.github.rmansoor.tray.api.Dtos.EventBatch;
 import io.github.rmansoor.tray.events.PushSignatures;
 import io.github.rmansoor.tray.events.RunEvent;
 import io.github.rmansoor.tray.events.RunEventBuffer;
+import io.github.rmansoor.tray.runs.StreamedLogs;
 import io.github.rmansoor.tray.events.RunEventBuffer.Slice;
 import io.github.rmansoor.tray.jobs.JobRepository;
 import io.github.rmansoor.tray.jobs.JobRepository.JobRow;
@@ -62,19 +63,23 @@ class RunEventController {
   static final Duration HEARTBEAT = Duration.ofSeconds(15);
   static final int MAX_BODY = 1024 * 1024;
   static final int MAX_EVENT = 16 * 1024;
+  /** A line of the run's log, for keeping (CWDI-651). */
+  static final String LOG_LINE = "logline";
   private static final Set<JobState> ENDED =
       EnumSet.of(JobState.FINISHED, JobState.FAILED, JobState.CANCELLED, JobState.LOST);
 
   private final RunEventBuffer buffer;
+  private final StreamedLogs streamed;
   private final WorkerRepository workers;
   private final JobRepository jobs;
   private final PushSignatures signatures;
   private final JsonMapper json;
   private final Validator validator;
 
-  RunEventController(RunEventBuffer buffer, WorkerRepository workers, JobRepository jobs, PushSignatures signatures,
-      JsonMapper json, Validator validator) {
+  RunEventController(RunEventBuffer buffer, StreamedLogs streamed, WorkerRepository workers, JobRepository jobs,
+      PushSignatures signatures, JsonMapper json, Validator validator) {
     this.buffer = buffer;
+    this.streamed = streamed;
     this.workers = workers;
     this.jobs = jobs;
     this.signatures = signatures;
@@ -112,14 +117,22 @@ class RunEventController {
     List<RunEvent> events = batch.events().stream()
         .map(e -> new RunEvent(0, runId, e.at(), e.kind(), e.source(), e.data()))
         .toList();
+    List<RunEvent> live = new java.util.ArrayList<>(events.size());
+    int lines = 0;
     for (RunEvent e : events) {
+      if (LOG_LINE.equals(e.kind())) {
+        lines++; // a line of the run's log for keeping (CWDI-651): never in the live stream; a long one is cut
+        continue;
+      }
       // Tray holds up to RunEventBuffer.MAX_EVENTS per run in memory: each must stay small.
       if (json.writeValueAsBytes(e).length > MAX_EVENT) {
         throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",
             "An event can be at most " + MAX_EVENT / 1024 + " KiB; shorten its data.");
       }
+      live.add(e);
     }
-    return Map.of("accepted", buffer.push(runId, events));
+    streamed.accept(batch.workerId(), batch.carteId(), events);
+    return Map.of("accepted", buffer.push(runId, live) + lines);
   }
 
   @GetMapping

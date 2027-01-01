@@ -3144,11 +3144,19 @@ components:
     PushedEvent:
       type: object
       required: [kind, at]
-      description: One event in a push batch from a worker. Tray assigns the seq.
+      description: |
+        One event in a push batch from a worker. Tray assigns the seq.
+
+        `logline` (CWDI-651): one line of the run's log for Tray to keep, sent only when the dispatch asked for it
+        (`keepLog`). `data`: `text` (the line as the run's log file has it, without its line break; Tray cuts one over
+        16 KiB), `nr` (its number in the worker's log buffer) and `prev` (the number of the run's line streamed before
+        it, 0 for the first). Lines come in number order. They are never in the run's event stream. The run's `end`
+        event then also has `lastLine` (the number of the run's last line) and, when the worker stopped streaming the
+        run's lines, `gapFrom` (the first line it left out).
       properties:
         kind:
           type: string
-          enum: [status, metrics, log, error, end]
+          enum: [status, metrics, log, error, end, logline]
         at: { type: integer, description: Milliseconds since epoch. }
         source:
           type: [object, 'null']

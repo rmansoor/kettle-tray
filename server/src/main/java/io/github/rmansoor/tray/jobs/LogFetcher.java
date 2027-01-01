@@ -8,6 +8,8 @@ import io.github.rmansoor.tray.registry.ApiException;
 import io.github.rmansoor.tray.runs.KeptLogs;
 import io.github.rmansoor.tray.runs.KeptLogs.KeptPart;
 import io.github.rmansoor.tray.runs.KeptLogs.Wanted;
+import io.github.rmansoor.tray.runs.StreamedLogs;
+import io.github.rmansoor.tray.runs.StreamedLogs.Streamed;
 import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -23,6 +25,9 @@ import org.springframework.stereotype.Component;
  * Fetches the log of an ended run from its worker so that Tray can keep it (CWDI-250), with its final figures and its
  * diagram. The calls are those of the page (CWDI-230, CWDI-247), under the same rules: signed, only to allowed
  * addresses, and over https unless http is allowed.
+ * <p>
+ * When the worker streamed the run's log (CWDI-651, {@link StreamedLogs}), the log is kept from the stream: whole, or
+ * with only what the stream missed fetched from the worker, from the stream's last line on.
  */
 @Component
 public class LogFetcher {
@@ -38,11 +43,13 @@ public class LogFetcher {
   private final KeptLogs kept;
   private final RunLogClient logs;
   private final RunDetailsClient details;
+  private final StreamedLogs streams;
 
-  LogFetcher(KeptLogs kept, RunLogClient logs, RunDetailsClient details) {
+  LogFetcher(KeptLogs kept, RunLogClient logs, RunDetailsClient details, StreamedLogs streams) {
     this.kept = kept;
     this.logs = logs;
     this.details = details;
+    this.streams = streams;
   }
 
   /** Fetches one log that is due; false when there is none. */
@@ -57,22 +64,48 @@ public class LogFetcher {
   }
 
   void fetch(Wanted w) {
+    Optional<Streamed> streamed = streams == null ? Optional.empty() : streams.peek(w.workerId(), w.carteId());
     try {
+      LogText text = new LogText(kept.maxBytes());
+      if (streamed.isPresent() && streamed.get().complete()) {
+        text.add(streamed.get().text());
+        kept.keep(w, text.toString(), parts(w), text.shortened(), false);
+        streams.forget(w.workerId(), w.carteId());
+        log.debug("kept the log of run {} on worker {} from the stream", w.carteId(), w.workerId());
+        return;
+      }
       RunLog end = logs.read(w.workerId(), w.carteId(), 0);
       if (end.running()) {
         kept.failed(w, "still_running", false);
         return;
       }
-      LogText text = new LogText(kept.maxBytes());
       boolean truncated = false;
-      if (end.truncated()) {
-        truncated = fromTheStart(w, text, end);
+      if (streamed.isPresent()) {
+        text.add(streamed.get().text());
+        truncated = fromLine(w, text, end, streamed.get().lastNr() + 1);
+        log.debug("kept the log of run {} on worker {} from the stream and from line {} on the worker", w.carteId(),
+            w.workerId(), streamed.get().lastNr() + 1);
+      } else if (end.truncated()) {
+        truncated = fromLine(w, text, end, 1);
       } else {
         text.add(end.text());
       }
       kept.keep(w, text.toString(), parts(w), text.shortened(), truncated);
+      forget(w);
     } catch (ApiException e) {
-      kept.failed(w, e.code(), FINAL.contains(e.code()));
+      boolean last = FINAL.contains(e.code());
+      if (last && streamed.isPresent()) {
+        // the worker can't give the rest: keep what the stream has, said to be incomplete
+        LogText text = new LogText(kept.maxBytes());
+        text.add(streamed.get().text());
+        kept.keep(w, text.toString(), List.of(), text.shortened(), true);
+        forget(w);
+        return;
+      }
+      kept.failed(w, e.code(), last);
+      if (last) {
+        forget(w);
+      }
     } catch (RuntimeException e) {
       // Not its message: that could quote the log.
       log.error("couldn't keep the log of a run on worker {}: {}", w.workerId(), e.getClass().getSimpleName());
@@ -80,11 +113,21 @@ public class LogFetcher {
     }
   }
 
-  /** True when the worker says that lines are missing, or may be. */
-  private boolean fromTheStart(Wanted w, LogText text, RunLog end) {
+  private void forget(Wanted w) {
+    if (streams != null) {
+      streams.forget(w.workerId(), w.carteId());
+    }
+  }
+
+  /**
+   * Adds the log from a line on.
+   *
+   * @return true when the worker says that lines are missing, or may be
+   */
+  private boolean fromLine(Wanted w, LogText text, RunLog end, int first) {
     long stopAt = System.nanoTime() + TIME.toNanos();
     boolean truncated = false;
-    int from = 1;
+    int from = first;
     while (true) {
       RunLog page = logs.read(w.workerId(), w.carteId(), from);
       text.add(page.text());
