@@ -322,6 +322,7 @@ class DispatchTest extends ApiTestSupport {
     JsonNode second = w.bodies.stream().filter(b -> b.get("trayJobId").asText().equals(plain)).findFirst().orElseThrow();
     assertThat(first.get("memoryLimitMb").asInt()).isEqualTo(512);
     assertThat(second.has("memoryLimitMb")).as("no limit: none sent").isFalse();
+    assertThat(first.has("keepLog")).as("no key: Tray keeps no logs, so none are streamed (CWDI-651)").isFalse();
     mvc.perform(post("/api/v1/jobs").header("Authorization", "Bearer " + SUBMIT_TOKEN).contentType(MediaType.APPLICATION_JSON)
         .content("{\"kind\":\"trans\",\"source\":{\"type\":\"file\",\"path\":\"/etl/a.ktr\"},\"memoryLimitMb\":-1}"))
         .andExpect(status().isBadRequest());

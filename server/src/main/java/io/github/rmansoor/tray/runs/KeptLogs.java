@@ -108,6 +108,23 @@ public class KeptLogs {
         .map(r -> new Wanted(r.workerId(), r.carteId(), r));
   }
 
+  /**
+   * The worker is still streaming the run's log (CWDI-651): asks again after {@code pause}, without counting a try, as
+   * long as the run ended less than {@code longest} ago.
+   *
+   * @return false when it waited long enough: fetch now
+   */
+  @Transactional
+  public boolean waitForStream(Wanted w, Duration pause, Duration longest) {
+    Row r = (Row) w.row();
+    Instant now = clock.instant();
+    if (!now.isBefore(r.wantedAt().plus(longest))) {
+      return false;
+    }
+    repo.later(r, now.plus(pause), "log_streaming");
+    return true;
+  }
+
   /** @param last asking again can't help */
   @Transactional
   public void failed(Wanted w, String reason, boolean last) {

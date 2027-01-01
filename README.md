@@ -472,6 +472,16 @@ export TRAY_RUNS_LOGS_KEYFILE=/etc/tray/run-log-key   # then restart Tray
   above: signed calls, allowed addresses, https unless http is allowed. If that fails, it tries again after 15 seconds,
   then after ever longer pauses of up to an hour, for 24 hours. After that the log is "not available", with the reason. A
   log is lost when the worker restarts or drops the run before Tray got it.
+- **From the live stream (CWDI-651):** with a key set, Tray asks workers to stream the lines of each run's log as they
+  are written (`logline` events; a worker with an older Tray plugin doesn't, and its logs are fetched as above). Tray
+  holds them in memory, at most 5 MB per run and 256 MB in all, and keeps the log from them when the run ends, without
+  asking the worker for the log. The worker sends the stream's end once it has written the run's log file, a few seconds
+  after the run; Tray waits up to 30 seconds for it. Only workers that say they stream (capability `log-stream`) are
+  asked to, and only for them does Tray wait. When the stream missed lines (a push failed, the worker's queue was full) Tray fetches
+  only the rest, from the stream's last line on. A run over the memory caps, or streamed while Tray restarted, is
+  fetched whole, as before. A line over 16 KiB is cut there and ends with `[line truncated]`; the worker's own file
+  keeps it whole. Upgrade Tray before the workers: an older Tray refuses a push with `logline` events, and it never
+  asks workers for them.
 - **Reading** needs the admin token. Every reading is in the audit log, and the line is written before the log is sent:
   with that logger turned off (`logging.level.io.github.rmansoor.tray.audit`), Tray shows no kept log. Tray can't notice
   when the line is lost later, e.g. on a full disk.

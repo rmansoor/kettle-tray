@@ -589,6 +589,11 @@ public class RegistryService {
   public static final String RUN_CONTROL = "run-control";
   /** The worker runs a transformation and streams one step's rows back through a signed call (CWDI-332). */
   public static final String ROWS = "rows";
+  /**
+   * The worker streams the lines of a run's log when the dispatch asks ({@code keepLog}), as {@code logline} events
+   * (CWDI-651).
+   */
+  public static final String LOG_STREAM = "log-stream";
   /** The worker restarts in place, or says it is there, through a signed call (CWDI-459). */
   public static final String WORKER_RESTART = "worker-restart";
   /**
@@ -596,7 +601,8 @@ public class RegistryService {
    * set; Tray makes no call to it, but only a worker plugin that signs is new enough to do it.
    */
   private static final List<String> NEED_SIGNED_CALLS = List.of(RUN_LOG, RUN_DETAILS, RUN_CONTROL, ROWS,
-      ServerRunApprovals.SERVER_RUNS_ONLY, WORKER_RESTART, io.github.rmansoor.tray.plugins.PluginSync.CAPABILITY);
+      ServerRunApprovals.SERVER_RUNS_ONLY, WORKER_RESTART, io.github.rmansoor.tray.plugins.PluginSync.CAPABILITY,
+      LOG_STREAM);
 
   /** Known capabilities only, in a stable order, comma-separated; null for none. */
   static String writeCapabilities(List<String> capabilities) {

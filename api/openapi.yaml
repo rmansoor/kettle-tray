@@ -2100,7 +2100,10 @@ components:
         (CWDI-332): it runs a transformation and streams one step's rows back (`/kettle/trayRows/`), under the same
         https rule as `run-log`. `server-runs-only`: the worker is set to refuse jobs from a file or its own repository,
         so it takes only runs of the Pentaho Server; it needs `signed-dispatch` too, and without it the worker gets none
-        (see `serverRuns`). Unknown values are ignored.
+        (see `serverRuns`). `log-stream` (CWDI-651): the worker sends each run's log lines with its events
+        (`logline`) when the dispatch asks with `keepLog`, so Tray keeps the log without fetching it; it needs
+        `signed-dispatch` too. Tray asks only workers with it, and waits up to 30 s after a run ended for the end of its
+        stream before it fetches the log instead. Unknown values are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:
@@ -3144,11 +3147,19 @@ components:
     PushedEvent:
       type: object
       required: [kind, at]
-      description: One event in a push batch from a worker. Tray assigns the seq.
+      description: |
+        One event in a push batch from a worker. Tray assigns the seq.
+
+        `logline` (CWDI-651): one line of the run's log for Tray to keep, sent only when the dispatch asked for it
+        (`keepLog`). `data`: `text` (the line as the run's log file has it, without its line break; Tray cuts one over
+        16 KiB), `nr` (its number in the worker's log buffer) and `prev` (the number of the run's line streamed before
+        it, 0 for the first). Lines come in number order. They are never in the run's event stream. The run's `end`
+        event then also has `lastLine` (the number of the run's last line) and, when the worker stopped streaming the
+        run's lines, `gapFrom` (the first line it left out).
       properties:
         kind:
           type: string
-          enum: [status, metrics, log, error, end]
+          enum: [status, metrics, log, error, end, logline]
         at: { type: integer, description: Milliseconds since epoch. }
         source:
           type: [object, 'null']

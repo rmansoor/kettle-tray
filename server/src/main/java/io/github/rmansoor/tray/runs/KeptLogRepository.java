@@ -72,6 +72,12 @@ class KeptLogRepository {
         .params(ts(at), reason, r.workerId(), r.carteId(), ts(r.wantedAt())).update();
   }
 
+  /** Asks again at {@code at} without counting a try (CWDI-651). */
+  void later(Row r, Instant at, String reason) {
+    jdbc.sql("UPDATE tray_run_log SET next_try_at = ?, reason = ?" + STILL_WANTED)
+        .params(ts(at), reason, r.workerId(), r.carteId(), ts(r.wantedAt())).update();
+  }
+
   void giveUp(Row r, String reason) {
     jdbc.sql("UPDATE tray_run_log SET state = 'unavailable', tries = tries + 1, reason = ?" + STILL_WANTED)
         .params(reason, r.workerId(), r.carteId(), ts(r.wantedAt())).update();
