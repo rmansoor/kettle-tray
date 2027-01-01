@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 CrossWalk Data
+# SPDX-License-Identifier: LicenseRef-CrossWalk-Proprietary
+name: bump-label
+
+# Every pull request carries exactly one label: bump:major, bump:minor, bump:patch or bump:none (documentation only).
+# The check is the reusable workflow of pentaho-studio-common (CWBA-1306), pinned to a commit.
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  bump-label:
+    uses: rmansoor/pentaho-studio-common/.github/workflows/bump-label.yml@c420414b561586792ae5dd4f73414c3e3fa214ba

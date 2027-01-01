@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 CrossWalk Data
+# SPDX-License-Identifier: LicenseRef-CrossWalk-Proprietary
+name: version-check
+
+# package.json is the source of truth for the Tray version; package-lock.json and server/pom.xml must agree with it
+# (scripts/check-version.mjs, CWDI-609). Needs no install and no secret, runs on every pull request and push and is not
+# path-filtered, so it can be a required check ("version check") that never stays pending.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: version check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: package.json, package-lock.json and server/pom.xml agree
+        run: node scripts/check-version.mjs
