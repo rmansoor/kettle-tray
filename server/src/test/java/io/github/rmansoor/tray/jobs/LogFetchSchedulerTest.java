@@ -19,7 +19,7 @@ class LogFetchSchedulerTest {
     CountDownLatch done = new CountDownLatch(5);
     CountDownLatch bothIn = new CountDownLatch(2);
     CountDownLatch go = new CountDownLatch(1);
-    LogFetchScheduler s = new LogFetchScheduler(new LogFetcher(null, null, null, null) {
+    LogFetchScheduler s = new LogFetchScheduler(new LogFetcher(null, null, null, null, null) {
       @Override
       Optional<Wanted> claimNext() {
         return left.getAndUpdate(n -> Math.max(0, n - 1)) > 0 ? Optional.of(new Wanted("w", "c", null)) : Optional.empty();

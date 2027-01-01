@@ -202,6 +202,25 @@ public class StreamedLogs {
     }
   }
 
+  /**
+   * Whether the worker is streaming the run's log and hasn't sent its end yet, while nothing went wrong with it: the
+   * kept log is then best taken a few seconds later.
+   */
+  public boolean ending(String workerId, String carteId) {
+    Stream s = streams.get(key(workerId, carteId));
+    if (s == null) {
+      return false;
+    }
+    synchronized (s) {
+      return !s.ended && !s.full && !s.broken;
+    }
+  }
+
+  /** Whether any of the run's log came in a stream. */
+  public boolean has(String workerId, String carteId) {
+    return streams.containsKey(key(workerId, carteId));
+  }
+
   /** The run's log is kept, or won't be: drop its stream. */
   public void forget(String workerId, String carteId) {
     Stream s = streams.remove(key(workerId, carteId));

@@ -5,6 +5,8 @@ import io.github.rmansoor.tray.api.Dtos.RunEntry;
 import io.github.rmansoor.tray.api.Dtos.RunLog;
 import io.github.rmansoor.tray.api.Dtos.RunPart;
 import io.github.rmansoor.tray.registry.ApiException;
+import io.github.rmansoor.tray.registry.RegistryService;
+import io.github.rmansoor.tray.registry.WorkerRepository;
 import io.github.rmansoor.tray.runs.KeptLogs;
 import io.github.rmansoor.tray.runs.KeptLogs.KeptPart;
 import io.github.rmansoor.tray.runs.KeptLogs.Wanted;
@@ -39,13 +41,19 @@ public class LogFetcher {
   /** A job's sub-runs whose figures are kept. */
   static final int MAX_PARTS = 50;
   private static final int MAX_DEPTH = 20;
+  /** How long a run's streamed log may take to end after the run did, and how often Tray looks (CWDI-651). */
+  static final Duration STREAM_WAIT = Duration.ofSeconds(30);
+  static final Duration STREAM_PAUSE = Duration.ofSeconds(3);
 
   private final KeptLogs kept;
   private final RunLogClient logs;
   private final RunDetailsClient details;
   private final StreamedLogs streams;
+  private final WorkerRepository workers;
 
-  LogFetcher(KeptLogs kept, RunLogClient logs, RunDetailsClient details, StreamedLogs streams) {
+  LogFetcher(KeptLogs kept, RunLogClient logs, RunDetailsClient details, StreamedLogs streams,
+      WorkerRepository workers) {
+    this.workers = workers;
     this.kept = kept;
     this.logs = logs;
     this.details = details;
@@ -64,6 +72,10 @@ public class LogFetcher {
   }
 
   void fetch(Wanted w) {
+    if (streams != null && (streams.ending(w.workerId(), w.carteId()) || streamsLogs(w) && !streams.has(w.workerId(),
+        w.carteId())) && kept.waitForStream(w, STREAM_PAUSE, STREAM_WAIT)) {
+      return; // the run's end came before the end of its streamed log, or its first lines: those follow within seconds
+    }
     Optional<Streamed> streamed = streams == null ? Optional.empty() : streams.peek(w.workerId(), w.carteId());
     try {
       LogText text = new LogText(kept.maxBytes());
@@ -111,6 +123,11 @@ public class LogFetcher {
       log.error("couldn't keep the log of a run on worker {}: {}", w.workerId(), e.getClass().getSimpleName());
       kept.failed(w, "internal_error", false);
     }
+  }
+
+  /** Whether the run's worker streams the logs Tray keeps (CWDI-651). */
+  private boolean streamsLogs(Wanted w) {
+    return workers != null && workers.find(w.workerId()).map(r -> r.can(RegistryService.LOG_STREAM)).orElse(false);
   }
 
   private void forget(Wanted w) {

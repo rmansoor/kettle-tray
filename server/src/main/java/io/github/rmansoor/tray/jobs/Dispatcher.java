@@ -207,7 +207,7 @@ public class Dispatcher {
     Outcome outcome = carte.start(worker.workerId(), worker.advertisedUrl(), job.jobId(), job.kind(), job.sourceType(), job.sourcePath(),
         job.sourceRepository(), parameters, variables, server ? new CarteClient.ServerStart(job.server().runId(),
             jobs.find(job.jobId()).orElseThrow().dispatches(), servers.servers().get(job.submittedBy())) : null,
-        jobs.memoryLimitMb(job.jobId()).orElse(defaultMemoryLimitMb), streamed != null && streamed.wanted());
+        jobs.memoryLimitMb(job.jobId()).orElse(defaultMemoryLimitMb), streamed != null && streamed.wanted() && worker.can(RegistryService.LOG_STREAM));
     return switch (outcome) {
       case Started s -> {
         if (!pauses.isEmpty()) {

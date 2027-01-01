@@ -74,7 +74,7 @@ class StreamedKeptLogsApiTest extends ApiTestSupport {
     carte = new RunLogStub();
     carte.answers = this::answer;
     register(registration("w1", "w1", carte.url(), "{}").replace("\"startedAt\":",
-        "\"capabilities\":[\"signed-dispatch\",\"run-log\",\"run-details\"],\"startedAt\":")).andExpect(status().isOk());
+        "\"capabilities\":[\"signed-dispatch\",\"run-log\",\"run-details\",\"log-stream\"],\"startedAt\":")).andExpect(status().isOk());
   }
 
   @AfterEach
@@ -132,6 +132,54 @@ class StreamedKeptLogsApiTest extends ApiTestSupport {
   }
 
   @Test
+  void aHeartbeatBeforeTheStreamsEndWaitsAFewSecondsForIt() throws Exception {
+    String job = running("c1");
+    file = List.of("l1", "l2");
+    push(job, "c1", line(1, 0, "l1"), line(2, 1, "l2"));
+    endedNow("c1");
+
+    assertThat(fetcher.fetchNext()).as("claimed, and put off").isTrue();
+    assertThat(logCalls()).isEmpty();
+    assertThat(fetcher.fetchNext()).as("not due again yet").isFalse();
+
+    push(job, "c1", end(2, null));
+    clock.advance(java.time.Duration.ofSeconds(3));
+    assertThat(fetcher.fetchNext()).isTrue();
+    assertThat(kept("c1")).isEqualTo("l1\nl2\n");
+    assertThat(logCalls()).as("kept from the stream").isEmpty();
+  }
+
+  @Test
+  void aStreamWhoseEndNeverComesIsFetchedAfterHalfAMinute() throws Exception {
+    String job = running("c1");
+    file = List.of("l1", "l2", "l3");
+    push(job, "c1", line(1, 0, "l1"));
+    endedNow("c1");
+    assertThat(fetcher.fetchNext()).isTrue();
+    assertThat(logCalls()).isEmpty();
+
+    clock.advance(java.time.Duration.ofSeconds(31));
+    assertThat(fetcher.fetchNext()).isTrue();
+    assertThat(kept("c1")).isEqualTo("l1\nl2\nl3\n");
+    assertThat(logCalls().stream().anyMatch(c -> c.body().contains("\"fromLine\":2"))).isTrue();
+  }
+
+  @Test
+  void aRunThatEndedBeforeItsFirstLinesCameWaitsForThem() throws Exception {
+    String job = running("c1");
+    file = List.of("l1");
+    endedNow("c1"); // the run's status went before its lines, which wait half a second on the worker
+    assertThat(fetcher.fetchNext()).isTrue();
+    assertThat(logCalls()).as("put off").isEmpty();
+
+    push(job, "c1", line(1, 0, "l1"), end(1, null));
+    clock.advance(java.time.Duration.ofSeconds(3));
+    assertThat(fetcher.fetchNext()).isTrue();
+    assertThat(kept("c1")).isEqualTo("l1\n");
+    assertThat(logCalls()).isEmpty();
+  }
+
+  @Test
   void aLogNeverStreamedIsFetchedAsBefore() throws Exception {
     running("c1");
     file = List.of("l1", "l2");
@@ -154,10 +202,35 @@ class StreamedKeptLogsApiTest extends ApiTestSupport {
   }
 
   @Test
+  void aWorkerThatCantStreamIsFetchedAtOnce() throws Exception {
+    RunLogStub old = new RunLogStub();
+    old.answers = this::answer;
+    try {
+      register(registration("w3", "w3", old.url(), "{}").replace("\"startedAt\":",
+          "\"capabilities\":[\"signed-dispatch\",\"run-log\",\"run-details\"],\"startedAt\":"))
+          .andExpect(status().isOk());
+      String jobId = submit("\"requiredLabels\":{\"nowhere\":\"x\"}");
+      Timestamp now = Timestamp.from(clock.instant());
+      jdbc.sql("UPDATE tray_job SET state = 'RUNNING', worker_id = 'w3', carte_id = 'c3', dispatched_at = ?, started_at = ?,"
+          + " attempts = attempts + 1 WHERE job_id = ?").params(now, now, jobId).update();
+      file = List.of("old");
+      beat("w3", """
+          {"seq":1,"at":"2026-12-08T10:00:15Z","metrics":{"heapUsedBytes":1,"heapMaxBytes":2,"threadCount":1,"uptimeMs":1,
+           "slotsInUse":0},"runs":[{"carteId":"c3","kind":"trans","name":"load_dw","status":"Finished",
+           "startedAt":"2026-12-08T09:00:00Z","endedAt":"%s"}]}""".formatted(T0.minusSeconds(5))).andExpect(status().isOk());
+      assertThat(fetcher.fetchNext()).isTrue();
+      assertThat(old.calls).as("fetched at once").isNotEmpty();
+    } finally {
+      old.close();
+    }
+  }
+
+  @Test
   void workersAreToldToStreamTheLogsTrayKeeps() throws Exception {
     DispatchTest.StubCarte w = new DispatchTest.StubCarte();
     try {
-      register(registration("w2", "w2", w.url(), "{\"pool\":\"w2\"}")).andExpect(status().isOk());
+      register(registration("w2", "w2", w.url(), "{\"pool\":\"w2\"}").replace("\"startedAt\":",
+          "\"capabilities\":[\"signed-dispatch\",\"log-stream\"],\"startedAt\":")).andExpect(status().isOk());
       submit("\"requiredLabels\":{\"pool\":\"w2\"}");
       dispatcher.dispatchOnce();
       assertThat(w.bodies).hasSize(1);
@@ -189,12 +262,16 @@ class StreamedKeptLogsApiTest extends ApiTestSupport {
   }
 
   private void ended(String carteId) throws Exception {
+    endedNow(carteId);
+    clock.advance(java.time.Duration.ofMinutes(1)); // past the first pause
+  }
+
+  private void endedNow(String carteId) throws Exception {
     beat("w1", """
         {"seq":%d,"at":"2026-12-08T10:00:15Z","metrics":{"heapUsedBytes":1,"heapMaxBytes":2,"threadCount":1,"uptimeMs":1,
          "slotsInUse":0},"runs":[{"carteId":"%s","kind":"trans","name":"load_dw","status":"Finished",
          "startedAt":"2026-12-08T09:00:00Z","endedAt":"%s"}]}""".formatted(++seq, carteId, T0.minusSeconds(5)))
         .andExpect(status().isOk());
-    clock.advance(java.time.Duration.ofMinutes(1)); // past the first pause
   }
 
   private String kept(String carteId) throws Exception {

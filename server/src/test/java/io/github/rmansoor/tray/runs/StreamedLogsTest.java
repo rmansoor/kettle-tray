@@ -71,6 +71,18 @@ class StreamedLogsTest {
   }
 
   @Test
+  void aStreamIsEndingUntilItsEndOrABreak() {
+    assertThat(logs.ending("w1", "c1")).as("no stream").isFalse();
+    push(line(10, 0, "a"));
+    assertThat(logs.ending("w1", "c1")).isTrue();
+    push(line(14, 12, "c"));
+    assertThat(logs.ending("w1", "c1")).as("broken: nothing to wait for").isFalse();
+    logs.forget("w1", "c1");
+    push(line(10, 0, "a"), end(10, null));
+    assertThat(logs.ending("w1", "c1")).isFalse();
+  }
+
+  @Test
   void aLostPushStopsTheStreamAtItsLastLine() {
     push(line(10, 0, "a"), line(12, 10, "b"));
     // the push with line 15 was lost

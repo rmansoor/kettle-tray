@@ -2100,7 +2100,10 @@ components:
         (CWDI-332): it runs a transformation and streams one step's rows back (`/kettle/trayRows/`), under the same
         https rule as `run-log`. `server-runs-only`: the worker is set to refuse jobs from a file or its own repository,
         so it takes only runs of the Pentaho Server; it needs `signed-dispatch` too, and without it the worker gets none
-        (see `serverRuns`). Unknown values are ignored.
+        (see `serverRuns`). `log-stream` (CWDI-651): the worker sends each run's log lines with its events
+        (`logline`) when the dispatch asks with `keepLog`, so Tray keeps the log without fetching it; it needs
+        `signed-dispatch` too. Tray asks only workers with it, and waits up to 30 s after a run ended for the end of its
+        stream before it fetches the log instead. Unknown values are ignored.
       items: { type: string, maxLength: 64 }
 
     Worker:

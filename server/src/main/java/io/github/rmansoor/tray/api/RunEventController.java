@@ -131,6 +131,7 @@ class RunEventController {
       }
       live.add(e);
     }
+    // the lines first: an end in the live events may have the log fetched at once
     streamed.accept(batch.workerId(), batch.carteId(), events);
     return Map.of("accepted", buffer.push(runId, live) + lines);
   }
