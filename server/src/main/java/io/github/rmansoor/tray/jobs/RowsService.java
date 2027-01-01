@@ -376,7 +376,7 @@ public class RowsService {
         "trans", "scan " + cut(r.scan().service()), r.source(), List.of(), List.of(), Map.of(), 0, null, 1, 1, now,
         caller, workerId, null, now, now, null, null, null, null, null, null, Map.of(), owner, project, null, runId,
         null, r.requestedBy(), "scan",
-        new io.github.rmansoor.tray.api.Dtos.Assignment(workerId, 1, keys.enc(), keys.sig()), null, null, null);
+        new io.github.rmansoor.tray.api.Dtos.Assignment(workerId, 1, keys.enc(), keys.sig()), null, null, null, null);
     return new ActiveScans.ServerScan(caller, runId, job);
   }
 

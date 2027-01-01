@@ -2779,6 +2779,13 @@ components:
             and the rows kept by Sort rows, Memory group by, Stream lookup, Database lookup's cache and Join rows; other
             memory a step keeps isn't counted. Without it, `tray.runs.memory-limit-mb` applies; 0 is no limit. Workers
             without the guard (a Tray plugin older than CWDI-444) ignore it.
+        longRun:
+          type: boolean
+          description: |
+            The run is a long one (CWDI-652). While any worker has the label `pool=long`, a long run goes only to such
+            workers (it waits with `no_long_run_worker` while none of them is online), and other runs never go there.
+            A run of a pipeline whose last runs took longer than `tray.long-runs.hours` (4) at the median is a long run
+            too, tagged or not. Without workers labelled `pool=long` it changes nothing.
 
     JobPlugin:
       type: object
@@ -2947,7 +2954,7 @@ components:
 
     WaitingCode:
       type: string
-      enum: [no_worker, all_busy, no_matching_worker, missing_plugins, held_fair_share, workers_refused, setting_missing, server_unreachable, memory_high]
+      enum: [no_worker, all_busy, no_matching_worker, missing_plugins, held_fair_share, workers_refused, setting_missing, server_unreachable, memory_high, no_long_run_worker]
       description: |
         Why a queued job waits (CWDI-328); present only while it is queued. A job never fails for want of a worker:
         it waits until its caller's waiting limit. Callers put the code into their own words for anyone who may see
@@ -2969,6 +2976,8 @@ components:
           and are asked again after a pause; Tray gives up after `tray.server-runs.give-up-after`.
         - `memory_high`: the workers that could run it have high memory and take no new runs for now (CWDI-445). Each
           is asked again after the pause it gave (15 s). A job never fails for this.
+        - `no_long_run_worker`: a long run (CWDI-652): it runs only on the workers labelled `pool=long`, and none of
+          them is online. It starts once one is.
 
     ExpectedWait:
       type: object

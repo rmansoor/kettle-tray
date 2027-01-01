@@ -173,7 +173,7 @@ public class Dispatcher {
       // CWDI-328: never failed for want of a worker. It waits, says why, and its caller decides how long it may.
       // Only the code reaches the person who started it; the details, which name workers and settings, are for
       // administrators.
-      WaitReason why = why(d, job.waitingCode());
+      WaitReason why = placement.waitsForLongRunWorker(job) ? WaitReason.NO_LONG_RUN_WORKER : why(d, job.waitingCode());
       String last = why == WaitReason.WORKERS_REFUSED || why == WaitReason.SETTING_MISSING
           ? (job.error() == null ? "" : "; last refusal: " + job.error() + "; asked again " + human(refusedRetry)
               + " after it")

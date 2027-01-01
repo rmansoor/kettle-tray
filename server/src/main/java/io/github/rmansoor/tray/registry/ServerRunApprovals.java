@@ -141,7 +141,8 @@ public class ServerRunApprovals {
    * exactly the fingerprint written at the first start. Anything else leaves it to an administrator, and says why.
    */
   void approveBundled(WorkerRow w, boolean fromThisMachine) {
-    if (!bundled.configured() || !bundled.workerId().equals(w.workerId())) {
+    String expected = bundled.fingerprintOf(w.workerId());
+    if (expected.isEmpty()) {
       return;
     }
     ServerRunsRow sr = repo.findServerRuns(w.workerId());
@@ -153,9 +154,9 @@ public class ServerRunApprovals {
       why = "it didn't register from this machine";
     } else if (!loopbackAddress(w.advertisedUrl())) {
       why = "its address isn't a loopback address";
-    } else if (!bundled.fingerprint().equals(normal(sr.fingerprint()))) {
+    } else if (!expected.equals(normal(sr.fingerprint()))) {
       why = "its keys aren't the ones made when the server was installed";
-    } else if (!repo.claimBundledApproval(bundled.fingerprint(), w.workerId(), clock.instant())) {
+    } else if (!repo.claimBundledApproval(expected, w.workerId(), clock.instant())) {
       why = "Tray approved these keys by itself once already";
     }
     if (why != null) {

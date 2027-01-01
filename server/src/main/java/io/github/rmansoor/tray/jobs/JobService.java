@@ -123,13 +123,17 @@ public class JobService {
         s.maxAttempts() == null ? 1 : s.maxAttempts(), 0, clock.instant(), submittedBy, null, null, null, null, null,
         null, null, null, null, null, preferred.isEmpty() ? null : json.writeValueAsString(preferred),
         onBehalf ? trimmed(s.owner()) : null, onBehalf ? trimmed(s.project()) : null, null, 0, server, preview,
-        s.plugins() == null || s.plugins().isEmpty() ? null : json.writeValueAsString(s.plugins()), null);
+        s.plugins() == null || s.plugins().isEmpty() ? null : json.writeValueAsString(s.plugins()), null,
+        Boolean.TRUE.equals(s.longRun()));
     JobRow first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
     if (first == null) {
       try {
         repo.insert(row);
         if (s.memoryLimitMb() != null) {
           repo.setMemoryLimit(row.jobId(), s.memoryLimitMb()); // CWDI-444
+        }
+        if (row.longRun()) {
+          repo.setLongRun(row.jobId()); // CWDI-652
         }
       } catch (DuplicateKeyException race) {
         first = server == null ? null : repo.findByRunId(submittedBy, server.runId()).orElse(null);
@@ -420,7 +424,8 @@ public class JobService {
         j.state() == JobState.QUEUED ? j.waitingCode() : null, sp == null ? null : sp.runId(),
         sp == null ? null : sp.needsAllSteps(), sp == null ? null : sp.requestedBy(), sp == null ? null : sp.origin(),
         assignment, j.preview() ? Boolean.TRUE : null, plugins(j.pluginsJson()),
-        j.state() == JobState.QUEUED || j.state() == JobState.FAILED ? strings(j.missingPluginsJson()) : null);
+        j.state() == JobState.QUEUED || j.state() == JobState.FAILED ? strings(j.missingPluginsJson()) : null,
+        j.longRun() ? Boolean.TRUE : null);
   }
 
   private List<Dtos.JobPlugin> plugins(String text) {

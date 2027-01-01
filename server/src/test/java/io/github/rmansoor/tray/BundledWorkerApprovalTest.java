@@ -29,11 +29,15 @@ class BundledWorkerApprovalTest extends ApiTestSupport {
   private static final ObjectMapper JSON = new ObjectMapper();
   private static final Jwk ENC;
   private static final Jwk SIG;
+  private static final Jwk LONG_ENC;
+  private static final Jwk LONG_SIG;
 
   static {
     try {
       ENC = ServerRunApprovalTest.newKey();
       SIG = ServerRunApprovalTest.newKey();
+      LONG_ENC = ServerRunApprovalTest.newKey();
+      LONG_SIG = ServerRunApprovalTest.newKey();
     } catch (Exception e) {
       throw new IllegalStateException(e);
     }
@@ -48,6 +52,8 @@ class BundledWorkerApprovalTest extends ApiTestSupport {
     r.add("tray.bundled-worker.worker-id", () -> "bundled");
     // Written as the worker logs it: groups with spaces.
     r.add("tray.bundled-worker.fingerprint", () -> RunKeys.fingerprint(ENC.kid(), SIG.kid()));
+    // CWDI-652: the launcher's second worker, for long runs
+    r.add("tray.bundled-worker.others.bundled-long", () -> RunKeys.fingerprint(LONG_ENC.kid(), LONG_SIG.kid()));
   }
 
   private static String worker(String id, String url, String caps, Jwk enc, Jwk sig) {
@@ -101,6 +107,18 @@ class BundledWorkerApprovalTest extends ApiTestSupport {
     // Registering again with the same keys, e.g. after a restart, keeps it.
     registerAs(worker(LOOPBACK, ENC, SIG), r -> {});
     assertThat(detail("bundled").path("serverRuns").path("state").asText()).isEqualTo("approved");
+  }
+
+  @Test
+  void theLaunchersWorkerForLongRunsIsApprovedByTrayItselfWithItsOwnKeys() throws Exception {
+    registerAs(worker("bundled-long", "http://127.0.0.1:8097", CAPS, LONG_ENC, LONG_SIG), r -> {});
+    assertThat(detail("bundled-long").path("serverRuns").path("state").asText()).isEqualTo("approved");
+  }
+
+  @Test
+  void theWorkerForLongRunsIsntApprovedWithTheFirstWorkersKeys() throws Exception {
+    registerAs(worker("bundled-long", "http://127.0.0.1:8097", CAPS, ENC, SIG), r -> {});
+    assertNotApproved("bundled-long", "its keys aren't the ones made when the server was installed");
   }
 
   @Test

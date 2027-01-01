@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import io.github.rmansoor.tray.jobs.LongRuns;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -53,6 +54,26 @@ public class PlacementService {
   @org.springframework.beans.factory.annotation.Autowired(required = false)
   void pluginSync(io.github.rmansoor.tray.plugins.PluginSync pluginSync) {
     this.pluginSync = pluginSync;
+  }
+
+  /** CWDI-652: long runs on workers of their own. Null in tests that build this by hand. */
+  private LongRuns longRuns;
+
+  @org.springframework.beans.factory.annotation.Autowired(required = false)
+  void longRuns(LongRuns longRuns) {
+    this.longRuns = longRuns;
+  }
+
+  /** Whether the job is a long run waiting for a worker for long runs, as none of them is online (CWDI-652). */
+  @Transactional(readOnly = true)
+  public boolean waitsForLongRunWorker(JobRow job) {
+    if (longRuns == null) {
+      return false;
+    }
+    List<WorkerRow> pool = longRuns.pool(workers.findAll());
+    return !pool.isEmpty() && !LongRuns.anyOnline(pool)
+        && LongRuns.VALUE.equals(LongRuns.required(labels(job.requiredLabelsJson()), longRuns.isLong(job))
+            .get(LongRuns.LABEL));
   }
 
   /** Workers updating their plugins (CWDI-366), as reasons not to place a job on them. */
@@ -100,7 +121,18 @@ public class PlacementService {
     Map<String, String> cannot = new HashMap<>(paused);
     updating(cannot);
     Set<String> forServerRuns = new java.util.HashSet<>();
-    for (WorkerRow w : workers.findAll()) {
+    List<WorkerRow> all = workers.findAll();
+    Map<String, String> required = labels(job.requiredLabelsJson());
+    // CWDI-652: with workers for long runs, long runs go only there and the others never do
+    List<WorkerRow> longPool = longRuns == null ? List.of() : longRuns.pool(all);
+    if (!longPool.isEmpty()) {
+      boolean longRun = longRuns.isLong(job);
+      required = LongRuns.required(required, longRun);
+      if (!LongRuns.VALUE.equals(required.get(LongRuns.LABEL))) {
+        longPool.forEach(w -> cannot.putIfAbsent(w.workerId(), LongRuns.KEPT));
+      }
+    }
+    for (WorkerRow w : all) {
       String why = problem(job, w);
       if (why != null) {
         cannot.put(w.workerId(), why);
@@ -114,7 +146,7 @@ public class PlacementService {
       keptForPreviews(loads.stream().filter(l -> forServerRuns.contains(l.workerId())).toList(),
           jobs.findActiveDispatches()).forEach(cannot::putIfAbsent);
     }
-    PlacementDecision d = policy.place(labels(job.requiredLabelsJson()), labels(job.preferredLabelsJson()), loads,
+    PlacementDecision d = policy.place(required, labels(job.preferredLabelsJson()), loads,
         excluded, expectedHeapBytes, cannot);
     log.debug("placement of {} -> {}", job.jobId(), d.reason());
     return d;

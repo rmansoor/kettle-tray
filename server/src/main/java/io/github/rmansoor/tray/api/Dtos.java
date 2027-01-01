@@ -568,7 +568,19 @@ public final class Dtos {
       @Pattern(regexp = "[A-Z][A-Z_]{0,31}") String origin,
       Boolean preview,
       @Size(max = 64) List<@NotNull @Valid JobPlugin> plugins,
-      @Min(0) @Max(1_048_576) Integer memoryLimitMb) {
+      @Min(0) @Max(1_048_576) Integer memoryLimitMb,
+      Boolean longRun) {
+
+    /** Not tagged as a long run (CWDI-652). */
+    public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
+        Map<String, String> variables, Map<String, String> requiredLabels, Integer priority, Integer timeoutSeconds,
+        Integer maxAttempts, Map<String, String> preferredLabels, String owner, String project, String runId,
+        Boolean needsAllSteps, String requestedBy, String origin, Boolean preview, List<JobPlugin> plugins,
+        Integer memoryLimitMb) {
+      this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
+          preferredLabels, owner, project, runId, needsAllSteps, requestedBy, origin, preview, plugins, memoryLimitMb,
+          null);
+    }
 
     /** Without a memory limit (CWDI-444). */
     public JobSubmission(String kind, JobSource source, String name, Map<String, String> parameters,
@@ -576,7 +588,7 @@ public final class Dtos {
         Integer maxAttempts, Map<String, String> preferredLabels, String owner, String project, String runId,
         Boolean needsAllSteps, String requestedBy, String origin, Boolean preview, List<JobPlugin> plugins) {
       this(kind, source, name, parameters, variables, requiredLabels, priority, timeoutSeconds, maxAttempts,
-          preferredLabels, owner, project, runId, needsAllSteps, requestedBy, origin, preview, plugins, null);
+          preferredLabels, owner, project, runId, needsAllSteps, requestedBy, origin, preview, plugins, null, null);
     }
 
     /** Without plugins (CWDI-365). */
@@ -658,7 +670,8 @@ public final class Dtos {
       @JsonInclude(JsonInclude.Include.NON_NULL) Assignment assignment,
       @JsonInclude(JsonInclude.Include.NON_NULL) Boolean preview,
       @JsonInclude(JsonInclude.Include.NON_EMPTY) List<JobPlugin> plugins,
-      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> missingPlugins) {}
+      @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> missingPlugins,
+      @JsonInclude(JsonInclude.Include.NON_NULL) Boolean longRun) {}
 
   /** Who has a server run now; only for its submitter. {@code attempt} is the job's dispatch number. */
   public record Assignment(String workerId, int attempt, RunKey encryptionKey, RunKey signingKey) {}
