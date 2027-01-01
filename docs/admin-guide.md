@@ -423,6 +423,7 @@ A run never fails because no worker is free: it waits, and the Tray page says wh
 | `workers_refused` | The workers that could run it refused; they are asked again after 2 minutes | See each worker's log |
 | `setting_missing` | Tray may not use those workers until a setting changes or a worker is approved for server runs | See **Placement** on the Tray page |
 | `server_unreachable` | Workers can't reach the Helix server | Check the network and the server's certificate |
+| `no_long_run_worker` | A long run, and no worker for long runs (`pool=long`) is online | Start the worker for long runs |
 
 **Resting:** a worker that fails 3 runs in a row through its own fault (restart, gone, unreachable) rests for 5 minutes, then twice as long each time, up to 1 hour. While it rests, it gets runs only when no other worker can take them. A run that finishes there ends the rest. Errors in the pipeline itself don't count.
 
@@ -432,6 +433,13 @@ A run never fails because no worker is free: it waits, and the Tray page says wh
 - If the job hasn't been sent anywhere else, Tray follows the worker's run again. The lost attempt stays in the history, not counted.
 - If the job was already sent again and the old run is still going, Tray asks the worker to stop it.
 - If the old run had already ended, its attempt says the pipeline may have run twice.
+
+**Long runs (CWDI-652):** a long or looping job shares its worker's memory with every other run there; when it runs out of memory, its neighbours go with it. Give long runs workers of their own: start one or more workers with the label `pool=long` (the launcher's second bundled worker has it). While any such worker is registered:
+- a **long run** goes only to them, and waits (`no_long_run_worker`) while none of them is online;
+- every **other run** stays off them, even when they are idle;
+- a run is long when its submitter says so (`longRun: true` in the job API), or when its pipeline's last runs (up to 20, finished ones) took longer than `tray.long-runs.hours` (4) at the median. A run that names a `pool` label of its own keeps it.
+
+Without a worker labelled `pool=long` nothing changes. A worker for long runs on the same machine runs under the same account as the first worker; keep it on its own machine or account when runs of different people must not see each other's files.
 
 **Preview slots:** on workers for server runs, `tray.dispatch.preview-slots` (1) slots are kept free for previews from the designer, so a preview doesn't wait behind long loads. A preview may run at most `tray.dispatch.preview-max-seconds` (120 seconds).
 
@@ -589,6 +597,7 @@ Every setting can be an environment variable: upper case, with `.` and `-` repla
 | `tray.workers.connect-timeout` | `5s` | How long Tray waits to connect to a worker |
 | `tray.workers.read-timeout` | `30s` | How long Tray waits for a worker's answer |
 | `tray.bundled-worker.worker-id`, `tray.bundled-worker.fingerprint` | empty | Set by a Helix server for its bundled worker. Leave them empty otherwise |
+| `tray.bundled-worker.others.<worker id>` | none | Set by a Helix server for its second bundled worker, the one for long runs (CWDI-652): the fingerprint of its keys |
 
 ### Heartbeats and states
 
@@ -616,6 +625,7 @@ Every setting can be an environment variable: upper case, with `.` and `-` repla
 | `tray.placement.heap-weight` | `0.25` | Weight of free heap |
 | `tray.placement.rest-after` | `3` | Failures in a row before a worker rests |
 | `tray.placement.rest-min`, `tray.placement.rest-max` | `5m`, `1h` | First and longest rest |
+| `tray.long-runs.hours` | `4` | With workers labelled `pool=long`: a pipeline whose runs take longer than this at the median runs only there (CWDI-652) |
 | `tray.history.prune-interval` | `1h` | How often run-time history of pipelines not run for 90 days is dropped |
 | `tray.plugins.dir` | `data/plugin-packages` | Where uploaded plugin packages are kept |
 | `tray.plugins.max-package-mb` | `200` | Largest plugin package an admin may upload |

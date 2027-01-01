@@ -101,6 +101,7 @@ Outside dev, Tray won't start without both tokens:
 | `tray.dispatch.ack-timeout` | `TRAY_DISPATCH_ACKTIMEOUT` | 2m: a dispatched job its worker hasn't reported by then is lost |
 | `tray.dispatch.values-allow-http` | `TRAY_DISPATCH_VALUESALLOWHTTP` | false: a job with parameter or variable values only goes to a worker with an `https://` address, or on this machine (loopback). Until one is free it waits and says why. `true` sends the values unencrypted to `http://` workers too, with a warning at start-up. Jobs without values go anywhere |
 | `tray.dispatch.refused-retry` | `TRAY_DISPATCH_REFUSEDRETRY` | 2m: a worker that refused a job is asked again for it after this long (CWDI-328) |
+| `tray.long-runs.hours` | `TRAY_LONGRUNS_HOURS` | 4: with a worker labelled `pool=long`, long runs go only to such workers and other runs never do (CWDI-652). A run is long when it is submitted with `longRun: true`, or when its pipeline's last runs took longer than this at the median. Without such a worker nothing changes. See "Long runs" in the admin guide |
 | `tray.dispatch.preview-slots` | `TRAY_DISPATCH_PREVIEWSLOTS` | 1: slots of each worker for runs of the Pentaho Server (`server_runs_only`) kept free for previews of its designer (0 to 64), so a preview doesn't wait behind long loads. Other runs leave them free; previews may use any slot. A worker always keeps one slot for other runs; other workers keep all theirs. Previews also go first in the queue and aren't held back by fair sharing (CWDI-329) |
 | `tray.dispatch.preview-max-seconds` | `TRAY_DISPATCH_PREVIEWMAXSECONDS` | 120: the longest a preview may run (1 to 3600). A preview without `timeoutSeconds` gets this; one asking for more is refused with 400. Tray ends it at that time, as any job at its timeout (CWDI-329) |
 | `tray.runs.retention-days` | `TRAY_RUNS_RETENTIONDAYS` | 14: runs not updated for this many days are deleted with their kept logs, and so are jobs that ended this long ago |
@@ -366,6 +367,9 @@ tray.bundled-worker.worker-id=<the bundled worker's id>
 tray.bundled-worker.fingerprint=<fingerprint of its keys>
 tray.workers.allowed-cidrs=127.0.0.1/32
 ```
+
+With the launcher's second worker for long runs turned on (CWDI-652), it is approved the same way, with keys of its
+own: `tray.bundled-worker.others.<its worker id>=<fingerprint of its keys>`.
 
 Tray then approves runs of the Pentaho Server on that worker by itself, with `approvedBy: bundled setup` in the
 approval and an audit line, when all of this holds:

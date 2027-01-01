@@ -34,7 +34,12 @@ public enum WaitReason {
    * The workers that could run it have high memory and take no new runs for now (CWDI-445); they are asked again
    * after a short pause.
    */
-  MEMORY_HIGH;
+  MEMORY_HIGH,
+  /**
+   * A long run (CWDI-652): it runs only on the workers for long runs (label {@code pool=long}), and none of them is
+   * online.
+   */
+  NO_LONG_RUN_WORKER;
 
   public String wire() {
     return name().toLowerCase(Locale.ROOT);

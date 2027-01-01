@@ -61,7 +61,8 @@ public class JobRepository {
       ServerPart server,
       boolean preview,
       String pluginsJson,
-      String missingPluginsJson) {
+      String missingPluginsJson,
+      boolean longRun) {
 
     /** Whom the job counts for (CWDI-334): its owner, else its submitter. */
     public String ownerOrSubmitter() {
@@ -85,7 +86,7 @@ public class JobRepository {
       required_labels, priority, timeout_seconds, max_attempts, attempts, submitted_at, submitted_by, worker_id,
       carte_id, dispatched_at, started_at, ended_at, placement, error, error_code, source_id, pipeline_key,
       preferred_labels, owner_name, project_name, waiting_code, dispatches, run_id, source_kettle, needs_all_steps,
-      requested_by, origin, preview, plugins, missing_plugins""";
+      requested_by, origin, preview, plugins, missing_plugins, long_run""";
 
   /** Previews first (CWDI-329): they are short, and someone waits for them. */
   static final String PREVIEWS_FIRST = "COALESCE(preview, FALSE) DESC";
@@ -482,6 +483,11 @@ public class JobRepository {
         .list();
   }
 
+  /** Tags the job as a long run (CWDI-652). */
+  public void setLongRun(String jobId) {
+    jdbc.sql("UPDATE tray_job SET long_run = TRUE WHERE job_id = ?").param(jobId).update();
+  }
+
   /** The job's own memory limit in MB (CWDI-444); null keeps Tray's default. */
   public void setMemoryLimit(String jobId, Integer memoryLimitMb) {
     jdbc.sql("UPDATE tray_job SET memory_limit_mb = ? WHERE job_id = ?").params(memoryLimitMb, jobId).update();
@@ -678,7 +684,7 @@ public class JobRepository {
         rs.getString("project_name"), rs.getString("waiting_code"), rs.getInt("dispatches"),
         rs.getString("run_id") == null ? null : new ServerPart(rs.getString("run_id"), rs.getString("source_kettle"),
             rs.getBoolean("needs_all_steps"), rs.getString("requested_by"), rs.getString("origin")),
-        rs.getBoolean("preview"), rs.getString("plugins"), rs.getString("missing_plugins"));
+        rs.getBoolean("preview"), rs.getString("plugins"), rs.getString("missing_plugins"), rs.getBoolean("long_run"));
   }
 
   private static Instant instant(ResultSet rs, String column) throws SQLException {
