@@ -548,3 +548,5 @@ until `tray.carte.allow-http=true`. A worker with a newer plugin on a Carte engi
 because that engine asks for a login Tray no longer sends; upgrade the engine. Upgrading the plugin and engine fixes
 every case. Keep the worker clocks in sync (NTP): the signature allows 60 s of drift.
 
+
+<!-- CWDI-608 probe: docs-only change, do not merge -->
