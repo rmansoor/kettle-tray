@@ -160,7 +160,7 @@ const eventsFor = (w) => {
 // Server runs (CWDI-325): the main worker is approved, a second one waits for an administrator.
 for (const w of workers) {
   if (w.legacy) continue;
-  w.serverRuns = { state: 'not_offered', reason: 'The worker offers no keys for runs of the Pentaho Server.' };
+  w.serverRuns = { state: 'not_offered', reason: 'The worker offers no keys for runs of the server.' };
 }
 workers[0].capabilities = [...workers[0].capabilities, 'server-runs-only'];
 workers[0].serverRuns = { state: 'approved', fingerprint: '43dc 98f0 7d96 aed3 dd38 6a32 efc8 7ccb', approvedBy: 'admin', approvedAt: workers[0].registeredAt };
@@ -273,7 +273,7 @@ const files = {
     ...main,
     serverRuns: {
       state: 'needs_approval',
-      reason: 'An administrator approves runs of the Pentaho Server on this worker after comparing the fingerprint of its keys with the worker\'s log.',
+      reason: 'An administrator approves runs of the server on this worker after comparing the fingerprint of its keys with the worker\'s log.',
       fingerprint: main.serverRuns.fingerprint,
       stillGoing: [
         { jobId: '5d1e0c2a-6a3b-4c8e-9f10-2b3c4d5e6f70', runId: '8f6d2c1e-5b7a-4e3d-9c2f-1a0b3c4d5e6f', name: 'load_dw', ownerName: 'suzy', state: 'running', since: main.registeredAt },
