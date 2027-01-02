@@ -179,8 +179,8 @@ public class Dispatcher {
               + " after it")
           : "";
       Instant since = paused.containsValue(ServerRuns.PAUSED) ? jobs.findUnreachable(job.jobId()).since() : null;
-      jobs.setWaitingReason(job.jobId(), why, cap("waiting: " + (since == null ? "" : "workers can't reach the Pentaho "
-          + "Server since " + since.truncatedTo(ChronoUnit.SECONDS) + "; Tray gives up at "
+      jobs.setWaitingReason(job.jobId(), why, cap("waiting: " + (since == null ? "" : "workers can't reach the "
+          + "server since " + since.truncatedTo(ChronoUnit.SECONDS) + "; Tray gives up at "
           + since.plus(servers.giveUpAfter()).truncatedTo(ChronoUnit.SECONDS) + ". ") + d.reason() + last),
           why == WaitReason.MISSING_PLUGINS ? missingPlugins(d) : null);
       return false;
@@ -291,7 +291,7 @@ public class Dispatcher {
     Instant before = jobs.findUnreachable(job.jobId()).since();
     Instant since = before == null ? now : before;
     Instant end = since.plus(servers.giveUpAfter());
-    String message = "the worker couldn't reach the Pentaho Server";
+    String message = "the worker couldn't reach the server";
     if (!now.isBefore(end)) {
       Why why = Why.of(Why.SERVER_UNREACHABLE, message);
       if (jobs.finish(job.jobId(), JobState.DISPATCHED, JobState.FAILED, now, why)) {
@@ -317,7 +317,7 @@ public class Dispatcher {
     next.put(workerId, new Pause(now.plusSeconds(seconds), last == null ? 0 : last.times()));
     jobs.setUnreachable(job.jobId(), json.writeValueAsString(next), jobs.findUnreachable(job.jobId()).since());
     backInTheQueue(job, workerId, excluded, Why.SERVER_BUSY,
-        "the Pentaho Server is busy; the worker is asked again in " + seconds + " s", WaitReason.ALL_BUSY);
+        "the server is busy; the worker is asked again in " + seconds + " s", WaitReason.ALL_BUSY);
   }
 
   /** 30 s, then twice as long each time, at most 5 minutes; never past the moment Tray gives up. */

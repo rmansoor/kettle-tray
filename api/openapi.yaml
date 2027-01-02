@@ -2,14 +2,14 @@ openapi: 3.1.0
 info:
   title: Tray worker registry API
   version: 1.0.0
-  summary: Carte workers register with Tray; Pentaho Server reads the registry for the Helix Console.
+  summary: Carte workers register with Tray; the server reads the registry for its console.
   description: |
     Tray is the single source of truth for a Kettle (PDI) execution environment.
 
     * **Worker endpoints** (`POST /workers`, `PUT /workers/{id}/heartbeat`, `DELETE /workers/{id}`)
       are called by Carte 10.1+ and authenticated with the per-environment **registration token**, plus the
       worker's own **secret** in `X-Tray-Worker-Secret` (see below).
-    * **Admin endpoints** (everything else) are called by the Pentaho Server proxy
+    * **Admin endpoints** (everything else) are called by the server proxy
       (`/api/tray/*`) and authenticated with the **admin service token**. The proxy only
       forwards requests from users with the Administer Security permission.
     * **Job endpoints** (`/jobs`, CWDI-186): a scheduler or pipeline submits Kettle jobs and transformations with
@@ -45,7 +45,7 @@ tags:
   - name: worker
     description: Called by Carte with the registration token.
   - name: admin
-    description: Called by the Pentaho Server proxy with the admin service token.
+    description: Called by the server proxy with the admin service token.
   - name: legacy
     description: Old `<masters>` registration from PDI 9.x and 10.0 (phase 3).
   - name: jobs
@@ -246,7 +246,7 @@ paths:
     put:
       tags: [admin]
       operationId: approveServerRuns
-      summary: Approve runs of the Pentaho Server on a worker
+      summary: Approve runs of the server on a worker
       description: |
         For the keys whose fingerprint the administrator compared with the one in the worker's log. A different
         fingerprint is refused (409 `fingerprint_mismatch`), as is a worker whose `serverRuns.state` isn't
@@ -274,9 +274,9 @@ paths:
     delete:
       tags: [admin]
       operationId: endServerRuns
-      summary: End the approval of runs of the Pentaho Server on a worker
+      summary: End the approval of runs of the server on a worker
       description: |
-        Nothing changes when there is no approval. Audited. The worker gets no new runs of the Pentaho Server; the ones
+        Nothing changes when there is no approval. Audited. The worker gets no new runs of the server; the ones
         it holds go on, and `serverRuns.stillGoing` lists them (CWDI-384), read after the approval's end is saved.
       responses:
         '200':
@@ -1332,7 +1332,7 @@ paths:
     get:
       tags: [jobs]
       operationId: getJobByRunId
-      summary: One's own run of the Pentaho Server, by the id it was submitted with
+      summary: One's own run of the server, by the id it was submitted with
       description: |
         For the submitter only. While a worker has the run, the answer says which one, with the dispatch number and the
         public keys the server needs to answer that worker (`assignment`). It is there from before Tray calls the worker.
@@ -1369,7 +1369,7 @@ paths:
     get:
       tags: [jobs]
       operationId: getPreviewRows
-      summary: The rows of one's own preview of the Pentaho Server
+      summary: The rows of one's own preview of the server
       description: |
         For a job submitted with `preview: true` (CWDI-329). The worker collects the preview step's rows from the run
         itself, masked and up to the preview's row count, and keeps them for Tray. Tray asks the worker the job went to,
@@ -1427,7 +1427,7 @@ paths:
     get:
       tags: [jobs]
       operationId: getJobLog
-      summary: The log of a job, or of one's own run of the Pentaho Server
+      summary: The log of a job, or of one's own run of the server
       description: |
         For administrators any job; for a submitter only its own jobs with a `server` source, and only over https. From the
         worker while it has the run, then the one Tray keeps, if it keeps any. Never cached. Every call is written
@@ -1757,7 +1757,7 @@ components:
     adminToken:
       type: http
       scheme: bearer
-      description: Admin service token, held by Pentaho Server in `tray.properties`.
+      description: Admin service token, held by the server in `tray.properties`.
     basicAuth:
       type: http
       scheme: basic
@@ -1888,7 +1888,7 @@ components:
           type: array
           maxItems: 2
           description: |
-            The worker's two public keys for runs of the Pentaho Server: one to receive a run's package (`use: enc`),
+            The worker's two public keys for runs of the server: one to receive a run's package (`use: enc`),
             one to sign its claims (`use: sig`). Both are P-256 JWKs with their thumbprint (RFC 7638) as `kid`. A key
             with a private part, on another curve, with a wrong `kid`, or one key for both uses is refused (400), and
             nothing is stored. Omit them when the worker takes no server runs.
@@ -1921,7 +1921,7 @@ components:
       type: object
       required: [state]
       description: |
-        Whether Tray may send the worker runs of the Pentaho Server. That needs an administrator's approval, always,
+        Whether Tray may send the worker runs of the server. That needs an administrator's approval, always,
         given for the worker's keys, its address and its labels. When one of them changes, or the worker's secret is
         reset, the approval ends.
       properties:
@@ -1940,7 +1940,7 @@ components:
           type: array
           maxItems: 200
           description: |
-            Only in the answer to `DELETE /workers/{id}/server-runs` (CWDI-384): the worker's runs of the Pentaho Server
+            Only in the answer to `DELETE /workers/{id}/server-runs` (CWDI-384): the worker's runs of the server
             still dispatched or running once the approval has ended, oldest first, at most 200. Ending the approval stops
             none of them; stop one with `POST /jobs/{jobId}/cancel`. Left out when there are none.
           items: { $ref: '#/components/schemas/StillGoing' }
@@ -1951,7 +1951,7 @@ components:
       required: [jobId, state]
       properties:
         jobId: { type: string }
-        runId: { type: string, description: The Pentaho Server's run id. }
+        runId: { type: string, description: The server's run id. }
         name: { type: string, description: The pipeline's name. }
         ownerName: { type: string, description: Who started the run. }
         state: { type: string, enum: [dispatched, running] }
@@ -2099,7 +2099,7 @@ components:
         it can stop, pause and resume a run for Tray and say how the run is then (`/kettle/trayControl/`). `rows`
         (CWDI-332): it runs a transformation and streams one step's rows back (`/kettle/trayRows/`), under the same
         https rule as `run-log`. `server-runs-only`: the worker is set to refuse jobs from a file or its own repository,
-        so it takes only runs of the Pentaho Server; it needs `signed-dispatch` too, and without it the worker gets none
+        so it takes only runs of the server; it needs `signed-dispatch` too, and without it the worker gets none
         (see `serverRuns`). `log-stream` (CWDI-651): the worker sends each run's log lines with its events
         (`logline`) when the dispatch asks with `keepLog`, so Tray keeps the log without fetching it; it needs
         `signed-dispatch` too. Tray asks only workers with it, and waits up to 30 s after a run ended for the end of its
@@ -2469,7 +2469,7 @@ components:
           again on another worker.
         * `not_reported`: Tray sent the job, and its worker didn't report the run within `tray.dispatch.ack-timeout`.
 
-        A run of the Pentaho Server has no sentence in Tray, only a code, so these come for it as well:
+        A run of the server has no sentence in Tray, only a code, so these come for it as well:
 
         * `run_failed`: the run ended with errors; its log says which.
         * `run_stopped`: it was stopped on the worker.
@@ -2479,18 +2479,18 @@ components:
           initialize (the worker's log says which). The job fails at once rather than going to another worker
           (CWDI-387). `run_cannot_start` is the same for a reason this Tray doesn't know.
         * `start_connector_off`: a connection of the pipeline has a connector type the worker took back, because its
-          plugin is turned off or removed on the Pentaho Server (CWBA-817). `missingPlugins` names the types. The job
+          plugin is turned off or removed on the server (CWBA-817). `missingPlugins` names the types. The job
           fails at once, like the codes above.
         * `start_connector_unavailable`: a connection of the pipeline has a connector type the worker doesn't have and
-          couldn't fetch from the Pentaho Server, for example because the run's grant covers no connection of that type,
+          couldn't fetch from the server, for example because the run's grant covers no connection of that type,
           plain http isn't allowed or a file failed its check (CWBA-818). `missingPlugins` names the types; the job's
           error and the worker's log say why. The job fails at once, like the codes above.
         * `run_refused`: a worker didn't start it. The job waits (`waitingCode`), and Tray tries another worker, or
           the same one again after `tray.dispatch.refused-retry`.
         * `no_worker_left`: no longer sent; older Trays failed a job that every worker refused. Readers may keep it.
-        * `server_unreachable`: no worker could reach the Pentaho Server. While the job is queued, Tray tries again after a
+        * `server_unreachable`: no worker could reach the server. While the job is queued, Tray tries again after a
           pause; it fails after `tray.server-runs.give-up-after` (15 minutes).
-        * `server_busy`: the Pentaho Server was over its limit and asked to try again later (CWDI-435). The job waits
+        * `server_busy`: the server was over its limit and asked to try again later (CWDI-435). The job waits
           (`waitingCode` `all_busy`) and the worker is asked again after the server's Retry-After. Nothing is down, so
           `tray.server-runs.give-up-after` doesn't apply.
         * `memory_high`: a worker's memory was high and it didn't start the run (CWDI-445). Only on an attempt: the
@@ -2537,7 +2537,7 @@ components:
           enum: [file, repository, server]
           description: |
             `file`: a .ktr/.kjb path or URL the worker can read. `repository`: a path in the PDI repository. `server`: the
-            worker fetches the run from the Pentaho Server that submits the job, at the address in
+            worker fetches the run from the server that submits the job, at the address in
             `tray.server-runs.servers.<submitter>`. `path` is then only for lists.
         path: { type: string, minLength: 1, maxLength: 1024, examples: [/etl/load_dw.kjb, /public/etl/load_dw] }
         repository: { type: string, maxLength: 255, description: 'Repository name, for `repository` sources.' }
@@ -2597,7 +2597,7 @@ components:
           type: string
           format: uuid
           description: |
-            Only for a scan run of the Pentaho Server (CWDI-513), with a `server` source, `source.kettle` and
+            Only for a scan run of the server (CWDI-513), with a `server` source, `source.kettle` and
             `requestedBy`: the server's own id for the run. Only a submitter named in `tray.server-runs.servers` sends
             one. The scan goes to a worker approved for runs of the server, which claims the pipeline from the server;
             while the rows flow, `GET /jobs/by-run/{runId}` answers with that worker (`origin: scan`). A run id is used
@@ -2605,7 +2605,7 @@ components:
         requestedBy:
           type: string
           maxLength: 255
-          description: Only for a scan run of the Pentaho Server; the person the server reads for.
+          description: Only for a scan run of the server; the person the server reads for.
 
     ScanSpec:
       type: object
@@ -2738,7 +2738,7 @@ components:
             The person the job is for (CWDI-334); without it the job counts as the submitter's. Fair sharing works
             per owner: within one priority, owners take turns in the queue, and `tray.fairness.max-running-per-owner`
             limits how many of one owner's jobs run at once. Only callers with the submit-on-behalf right
-            (`tray.fairness.submit-on-behalf`, by default the admin token the Pentaho Server holds) may set it, and
+            (`tray.fairness.submit-on-behalf`, by default the admin token the server holds) may set it, and
             `project`; from anyone else both are ignored, and the job is the caller's. Tray logs that.
         project:
           type: string
@@ -2836,17 +2836,17 @@ components:
       type: string
       format: uuid
       description: |
-        The id the Pentaho Server gave the run. Required for a `server` source, and only for that. It is unique per
+        The id the server gave the run. Required for a `server` source, and only for that. It is unique per
         submitter for as long as Tray keeps the job.
     RequestedBy:
       type: string
       maxLength: 255
-      description: Who started the run on the Pentaho Server; required for a `server` source. For lists and audit only, never for rights.
+      description: Who started the run on the server; required for a `server` source. For lists and audit only, never for rights.
     RunOrigin:
       type: string
       pattern: '^[A-Z][A-Z_]{0,31}$'
       examples: [DESIGNER]
-      description: What started the run on the Pentaho Server. For lists and audit only.
+      description: What started the run on the server. For lists and audit only.
 
     PlacementPreview:
       type: object
@@ -2962,7 +2962,7 @@ components:
         - `no_worker`: no worker is connected.
         - `all_busy`: every worker that could run it is busy, or resting after failed runs.
         - `no_matching_worker`: workers are connected, but none has the job's required labels (for a run of the
-          Pentaho Server: its Kettle line).
+          server: its Kettle line).
         - `missing_plugins`: the workers that could run it lack plugins it needs (CWDI-365); `missingPlugins` names
           them. Unlike the other codes, a job with `timeoutSeconds` fails (`error` says why) once that time has passed
           since it was submitted.
@@ -2970,9 +2970,9 @@ components:
         - `workers_refused`: the workers that could run it didn't start it; after `tray.dispatch.refused-retry`
           (2 minutes) they are asked again.
         - `setting_missing`: Tray's settings keep it from using those workers (for example
-          `tray.workers.allowed-cidrs`), or, for a run of the Pentaho Server, no such worker is approved for it yet;
+          `tray.workers.allowed-cidrs`), or, for a run of the server, no such worker is approved for it yet;
           an administrator must act, and the job starts once they have.
-        - `server_unreachable`: a run of the Pentaho Server: the workers that could run it couldn't reach the server,
+        - `server_unreachable`: a run of the server: the workers that could run it couldn't reach the server,
           and are asked again after a pause; Tray gives up after `tray.server-runs.give-up-after`.
         - `memory_high`: the workers that could run it have high memory and take no new runs for now (CWDI-445). Each
           is asked again after the pause it gave (15 s). A job never fails for this.

@@ -97,7 +97,7 @@ public class RowsService {
     this.reads = new Semaphore(this.props.maxConcurrent());
   }
 
-  /** For scan runs of the Pentaho Server (CWDI-513); absent in tests that build this by hand. */
+  /** For scan runs of the server (CWDI-513); absent in tests that build this by hand. */
   private ServerRuns serverRuns;
   private io.github.rmansoor.tray.registry.ServerRunApprovals approvals;
   private io.github.rmansoor.tray.config.ServerRunProperties servers;
@@ -126,7 +126,7 @@ public class RowsService {
     }
     if (ServerRuns.SOURCE.equals(r.source().type())) {
       throw new ApiException(HttpStatus.BAD_REQUEST, "invalid_request",
-          "Rows are read here from file and repository sources only. A preview of the Pentaho Server is a job: "
+          "Rows are read here from file and repository sources only. A preview of the server is a job: "
               + "submit it with preview set, then read its rows at /api/v1/jobs/{jobId}/rows.");
     }
     SubmissionRules.Checked checked = SubmissionRules.check(r.source(), r.parameters(), r.variables(),
@@ -339,7 +339,7 @@ public class RowsService {
   private String checkServerScan(RowsRequest r, String caller) {
     if (serverRuns == null || servers == null || !servers.servers().containsKey(caller)) {
       throw new ApiException(HttpStatus.FORBIDDEN, "server_runs_not_allowed",
-          "Only a Pentaho Server named in tray.server-runs.servers sends scans of its own pipelines.");
+          "Only a server named in tray.server-runs.servers sends scans of its own pipelines.");
     }
     if (r.runId() == null || r.source().kettle() == null || r.requestedBy() == null || r.requestedBy().isBlank()) {
       throw SubmissionRules.invalid("runId, source.kettle and requestedBy are required for a server source");
@@ -369,7 +369,7 @@ public class RowsService {
     io.github.rmansoor.tray.registry.RunKeys.Pair keys = approvals.approvedKeys(w, approvals.describe(w).fingerprint());
     if (keys == null) {
       throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "no_worker",
-          "The worker Tray picked has no approved keys for runs of the Pentaho Server now; try again.");
+          "The worker Tray picked has no approved keys for runs of the server now; try again.");
     }
     java.time.Instant now = java.time.Instant.now();
     io.github.rmansoor.tray.api.Dtos.Job job = new io.github.rmansoor.tray.api.Dtos.Job(readId, JobState.RUNNING,
@@ -384,7 +384,7 @@ public class RowsService {
    * A worker with a free slot that offers rows; waits for one up to tray.rows.scan-wait-seconds.
    *
    * @param kettle for a scan run of the Pentaho Server, the Kettle line it needs: only workers approved for such runs
-   *     take it. Null for every other scan, which workers that take only runs of the Pentaho Server would refuse.
+   *     take it. Null for every other scan, which workers that take only runs of the server would refuse.
    */
   private String pickForScan(SubmissionRules.Checked checked, String kettle) {
     long until = System.nanoTime() + Duration.ofSeconds(props.scanWaitSeconds()).toNanos();
